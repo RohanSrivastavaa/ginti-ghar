@@ -2,58 +2,143 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ghar Ginti</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Ginti घर</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>Ghar Ginti</h1>
-    <p class="tag">Talk with the family. The census sheet fills itself.</p>
-  </header>
+  <!-- Text comes from i18n.js: each data-t names the line to show in the chosen language. -->
 
-  <p id="notice" class="notice" hidden></p>
+  <!-- Beside the phone on a wide screen. On a real phone only the app shows. -->
+  <aside class="stage">
+    <img class="logo" src="logo.svg" alt="">
+    <p class="stagename">Ginti घर</p>
+    <p class="stagetag" data-t="tagline"></p>
+    <ol class="steps">
+      <li><strong data-t="s1t"></strong><span data-t="s1"></span></li>
+      <li><strong data-t="s2t"></strong><span data-t="s2"></span></li>
+      <li><strong data-t="s3t"></strong><span data-t="s3"></span></li>
+    </ol>
+    <p class="about" data-t="about"></p>
+  </aside>
 
-  <main id="main">
-    <section class="talk" aria-label="Conversation">
-      <button id="mic" class="mic" type="button">Start listening</button>
-      <p class="consent">Tell the family the phone is listening and will note their ID numbers, and start only if they agree. No audio is kept.</p>
-      <div id="heard" class="heard" aria-live="polite"></div>
-      <p id="status" class="status" aria-live="polite"></p>
-      <form id="typeForm">
-        <input id="typeBox" aria-label="Type instead of speaking" placeholder="Or type what was said" autocomplete="off">
-        <button type="submit">Add</button>
-      </form>
-      <button id="demoBtn" type="button" hidden>Play a demo visit</button>
+  <div class="phone">
+    <div id="screen" class="screen signedout">
+      <div class="glow" aria-hidden="true"><i></i></div>
 
-      <h2 class="askhead">Still to ask <span id="progress"></span></h2>
-      <div id="ask"></div>
-    </section>
+      <!-- A stand-in for a real sign-in: any ID opens the app and nothing is checked. -->
+      <section id="login" class="login">
+        <img class="logo" src="logo.svg" alt="">
+        <p class="loginname">Ginti घर</p>
+        <p class="logintag" data-t="tagline"></p>
+        <form id="loginForm" class="logincard">
+          <h2 data-t="loginTitle"></h2>
+          <label><span data-t="loginId"></span><input id="loginId" autocomplete="off" placeholder="EN-2027-0001"></label>
+          <label><span data-t="loginPin"></span><input id="loginPin" type="password" inputmode="numeric" autocomplete="off" placeholder="••••"></label>
+          <label><span data-t="language"></span><select class="lang" data-t-aria="language"></select></label>
+          <button type="submit" class="primary" data-t="loginBtn"></button>
+          <p class="hint" data-t="loginNote"></p>
+        </form>
+        <p class="loginabout" data-t="disclaimer"></p>
+      </section>
 
-    <section class="sheet" aria-label="Household sheet">
-      <h2>Household sheet</h2>
-      <p class="hint">Tap any answer to correct it.</p>
-      <div id="sheet"></div>
-      <p id="says" class="says" hidden></p>
-      <button id="readBtn" type="button" hidden>Read back to the family</button>
-      <button id="finishBtn" type="button" hidden>Finish this visit</button>
-    </section>
-  </main>
+      <header class="appbar">
+        <div class="barrow">
+          <img class="logo" src="logo.svg" alt="">
+          <div class="title">
+            <h1>Ginti घर</h1>
+            <p id="enumerator" class="enumerator"></p>
+          </div>
+          <select class="lang" data-t-aria="language"></select>
+          <button id="signOut" class="iconbtn" type="button" data-t-aria="signOut" data-t-title="signOut">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg>
+          </button>
+        </div>
+        <div id="meter" class="meter" hidden>
+          <span id="meterText"></span>
+          <div class="track"><span id="meterBar"></span></div>
+        </div>
+      </header>
 
-  <section id="share" class="share" hidden>
-    <h2>Sheet for this household</h2>
-    <p id="shareNote">Print or save this sheet, then enter it into the official census app. The code opens the same sheet on another phone. The answers, ID numbers included, travel inside the code itself and are not kept on any server, so show the code and the printout only to people who should see them.</p>
-    <div id="qr"></div>
-    <div id="shareSheet"></div>
-    <button id="printBtn" type="button">Print or save as PDF</button>
-    <button id="nextBtn" type="button">Next household</button>
-  </section>
+      <p id="notice" class="notice" hidden></p>
 
-  <footer>
-    This is not an official census app and it submits nothing to the government. It helps an enumerator note answers to the 40 questions
-    of the Census 2027 population count while talking with a family, including the mobile, Aadhaar, voter ID, passport and driving licence
-    numbers the census asks for. The sheet stays on this phone and is not kept on any server.
-  </footer>
+      <div id="pages" class="pages">
+        <section class="page talk" data-page="talk">
+          <button id="next" class="next" type="button" hidden><small id="nextWho"></small><span id="nextText"></span></button>
+          <div id="welcome" class="welcome">
+            <div id="introBlock">
+              <p class="welcomehead" data-t="introHead"></p>
+              <p data-t="introTap"></p>
+              <p class="say" data-t="introSay"></p>
+              <p data-t="introThen"></p>
+            </div>
+            <div id="readyBlock" hidden>
+              <p class="welcomehead" data-t="readyHead"></p>
+              <p data-t="readyTap"></p>
+            </div>
+            <p data-t="consent"></p>
+          </div>
+          <div id="heard" class="heard" aria-live="polite" hidden></div>
+          <div id="noted" class="noted" hidden></div>
+          <form id="typeForm">
+            <input id="typeBox" data-t-aria="typePlaceholder" data-t-placeholder="typePlaceholder" autocomplete="off">
+            <button type="submit" data-t="add"></button>
+          </form>
+          <button id="demoBtn" type="button" hidden></button>
+        </section>
+
+        <section class="page" data-page="ask" hidden>
+          <h2><span data-t="askTitle"></span><span id="progress" class="badge"></span></h2>
+          <div id="ask" class="box"></div>
+          <button id="toSheet" type="button" data-t="toSheet" hidden></button>
+        </section>
+
+        <section class="page" data-page="sheet" hidden>
+          <h2 data-t="sheetTitle"></h2>
+          <p class="hint" data-t="sheetHint"></p>
+          <div id="sheet"></div>
+          <button id="readBtn" type="button" data-t="readBack" hidden></button>
+          <p id="says" class="says" hidden></p>
+          <button id="finishBtn" type="button" class="primary" data-t="finish" hidden></button>
+        </section>
+
+        <section id="share" class="page share" data-page="share" hidden>
+          <h2 data-t="shareTitle"></h2>
+          <p id="shareNote" class="hint" data-t="shareNote"></p>
+          <div id="qr"></div>
+          <div id="shareSheet"></div>
+          <button id="printBtn" type="button" data-t="print"></button>
+          <button id="nextBtn" type="button" class="primary" data-t="nextHouse"></button>
+        </section>
+      </div>
+
+      <!-- The mic stays on every page. It says what it is doing by colour and by the ring
+           around it; words appear beside it only when there is something to tell. -->
+      <div id="dock" class="dock">
+        <p id="status" class="status" aria-live="polite"></p>
+        <button id="mic" class="mic" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 0 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6-3.5a6 6 0 0 1-12 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+        <p id="faint" class="faint" data-t="faint" hidden></p>
+      </div>
+
+      <nav id="tabs" class="tabs">
+        <button type="button" data-page="talk" class="on">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
+          <span data-t="tabTalk"></span>
+        </button>
+        <button type="button" data-page="ask">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
+          <span data-t="tabAsk"></span><span id="askCount" class="badge"></span>
+        </button>
+        <button type="button" data-page="sheet">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/></svg>
+          <span data-t="tabSheet"></span><span id="sheetCount" class="badge"></span>
+        </button>
+      </nav>
+    </div>
+  </div>
 
   <script type="module" src="app.js"></script>
 </body>

@@ -1,0 +1,229 @@
+// Every piece of text the app shows, and the language switch.
+// English lives here. Each other language is one file in lang/, loaded when
+// chosen. Hindi and Punjabi were written by hand; the rest were produced with
+// Sarvam's translation service (scripts/translate.mjs) and have not been checked
+// by a native speaker.
+import { FIELDS, SECTIONS } from './schema.js';
+
+// The 22 Indian languages Sarvam's speech and translation models cover, plus
+// English: [code, name in its own script, name in English].
+export const LANGS = [
+  ['en', 'English', 'English'],
+  ['hi', 'हिन्दी', 'Hindi'],
+  ['pa', 'ਪੰਜਾਬੀ', 'Punjabi'],
+  ['bn', 'বাংলা', 'Bengali'],
+  ['mr', 'मराठी', 'Marathi'],
+  ['te', 'తెలుగు', 'Telugu'],
+  ['ta', 'தமிழ்', 'Tamil'],
+  ['gu', 'ગુજરાતી', 'Gujarati'],
+  ['ur', 'اردو', 'Urdu'],
+  ['kn', 'ಕನ್ನಡ', 'Kannada'],
+  ['od', 'ଓଡ଼ିଆ', 'Odia'],
+  ['ml', 'മലയാളം', 'Malayalam'],
+  ['as', 'অসমীয়া', 'Assamese'],
+  ['mai', 'मैथिली', 'Maithili'],
+  ['ne', 'नेपाली', 'Nepali'],
+  ['sa', 'संस्कृतम्', 'Sanskrit'],
+  ['kok', 'कोंकणी', 'Konkani'],
+  ['doi', 'डोगरी', 'Dogri'],
+  ['sd', 'सिन्धी', 'Sindhi'],
+  ['ks', 'کٲشُر', 'Kashmiri'],
+  ['mni', 'ꯃꯩꯇꯩꯂꯣꯟ', 'Manipuri'],
+  ['brx', 'बड़ो', 'Bodo'],
+  ['sat', 'ᱥᱟᱱᱛᱟᱲᱤ', 'Santali'],
+];
+
+const UI = {
+  tagline: 'Talk with the family. The census sheet fills itself.',
+  s1t: 'Talk',
+  s1: 'The phone listens while the enumerator and the family talk the way they normally would.',
+  s2t: 'To ask',
+  s2: 'It lists only what is still missing, as questions ready to read out.',
+  s3t: 'Sheet',
+  s3: 'Check it, read it back to the family, and finish with a printable sheet and a code.',
+  about: 'Not an official census app. It submits nothing to the government and keeps nothing on a server.',
+
+  loginTitle: 'Enumerator sign in',
+  loginId: 'Enumerator ID',
+  loginPin: 'PIN',
+  loginBtn: 'Sign in',
+  loginNote: 'Demo sign-in. Any ID works, and nothing is checked or saved.',
+  signOut: 'Sign out',
+  signOutConfirm: 'Sign out? The sheet on screen will be cleared.',
+  language: 'Language',
+
+  introHead: 'First, introduce yourself.',
+  introTap: 'Tap the mic and say:',
+  introSay: '“I am the enumerator, my name is …, and I will be talking to this family.”',
+  introThen: 'Then talk with the family the way you normally would. The app works out who is asking and who is answering.',
+  readyHead: 'Ready for the next household.',
+  readyTap: 'Tap the mic and start talking with the family.',
+  consent: 'Tell the family the phone is listening and will note their ID numbers, and start only if they agree. No audio is saved. Your introduction stays on this phone until you close the app, so the app can recognise your voice.',
+  disclaimer: 'This is not an official census app. It submits nothing to the government, and the sheet is not kept on any server.',
+
+  typePlaceholder: 'Or type what was said',
+  add: 'Add',
+  demo1: 'Play a demo visit',
+  demo2: 'Play the follow-up questions',
+
+  askTitle: 'Still to ask',
+  left: '{n} left',
+  askEmpty: 'Once the family starts talking, whatever is still missing shows up here.',
+  askDone: 'Nothing left to ask. Read it back to the family, then finish.',
+  wholeFamily: 'Whole family',
+  askNext: 'Ask next',
+  toSheet: 'Review the sheet',
+
+  sheetTitle: 'Household sheet',
+  sheetHint: 'Tap a name to open it. Tap any answer to correct it.',
+  nobody: 'Nobody added yet.',
+  newMember: 'New member',
+  years: '{n} years',
+  ofCount: '{a} of {b}',
+  remove: 'Remove from the sheet',
+  removeConfirm: 'Remove {name} from the sheet?',
+  digits: '(should be {n} digits, check)',
+  readBack: 'Read back to the family',
+  finish: 'Finish this household',
+
+  shareTitle: 'Sheet for this household',
+  shareNote: 'Print or save this sheet, then enter it into the official census app. The code opens the same sheet on another phone. The answers, ID numbers included, travel inside the code itself and are not kept on any server, so show the code and the printout only to people who should see them.',
+  print: 'Print or save as PDF',
+  nextHouse: 'Next household',
+  nextConfirm: 'Start the next household? This sheet is not kept, so print or save it first.',
+  qrAlt: 'QR code that opens this sheet on another phone',
+  qrTooBig: 'This family is too large to fit in one code. Use print instead.',
+
+  micStart: 'Start listening',
+  micIntro: 'Tap and introduce yourself',
+  micOn: 'Listening. Tap to pause',
+  faint: 'Can’t hear clearly. Bring the phone closer.',
+  filling: 'Filling the sheet…',
+
+  filled: '{a} of {b} filled',
+  voiceKnown: 'voice known',
+  enumerator: 'Enumerator',
+  family: 'Family',
+  noted: 'Enumerator noted: {name}. Now talk with the family.',
+  justNoted: 'Just noted',
+  hide: 'Tap to hide.',
+
+  tabTalk: 'Talk',
+  tabAsk: 'To ask',
+  tabSheet: 'Sheet',
+
+  micDenied: 'Could not use the microphone. Allow microphone access and try again.',
+  micProblem: 'Microphone problem: {error}',
+  noServer: 'Could not reach the server.',
+  badLink: 'This shared link is damaged. Ask for the code again.',
+
+  noClaude: 'Claude key not set: play the demo visit to see the flow. Add ANTHROPIC_API_KEY to fill the sheet from live speech.',
+  noSarvamToo: ' Sarvam key not set: using the browser’s own speech recognition.',
+  noSarvam: 'Sarvam key not set: using the browser’s own speech recognition, which is weaker on mixed languages.',
+  noClaudeTyped: 'Claude key not set, so the app can write down what it hears but cannot fill the sheet. Play the demo visit to see the flow.',
+  noSpeech: 'Sarvam key not set, and this browser has no built-in speech recognition. Type in the box, or open the app in Chrome.',
+};
+
+// These are for whoever sets the app up, so they stay in English in every language.
+export const ENGLISH_ONLY = ['noClaude', 'noSarvamToo', 'noSarvam', 'noClaudeTyped', 'noSpeech'];
+
+// Each field as a question the enumerator can read out. Our own wording, not the official schedule's.
+const QUESTIONS = {
+  name: 'What is the full name?',
+  relation: 'What is the relation to the head of the household?',
+  sex: 'Male, female or other?',
+  age: 'What is the age?',
+  dob: 'What is the date of birth?',
+  marital_status: 'Ever married? Currently married, widowed, separated or divorced?',
+  age_at_marriage: 'What was the age at marriage?',
+  spouse_name: 'What is the name of the husband or wife?',
+  nationality: 'What is the nationality? Indian?',
+  religion: 'What is the religion?',
+  sc_st: 'Scheduled Caste or Scheduled Tribe?',
+  caste: 'What is the caste?',
+  father_name: 'What is the father’s name?',
+  mother_name: 'What is the mother’s name?',
+  disability: 'Any disability?',
+  mother_tongue: 'What is the mother tongue?',
+  other_languages: 'Which other languages are known?',
+  literate: 'Can read and write?',
+  digital_literate: 'Can use a mobile phone or the internet?',
+  attending: 'Going to school or college now, went before, or never went?',
+  education_level: 'What is the highest level studied?',
+  education_stream: 'Which subject was studied?',
+  work_status: 'Worked in the last one year? For how many months?',
+  work_category: 'Farming, farm labour, household industry, or other work?',
+  occupation: 'What work is done?',
+  industry: 'Which trade or service is that work in?',
+  worker_class: 'An employee, working on own account, or an employer?',
+  non_work_activity: 'If not working, then what? Study, housework, pension?',
+  seeking_work: 'Looking for work? Full-time or part-time?',
+  work_travel: 'How far is the place of work, and how long does it take?',
+  work_travel_mode: 'How is the travel to work? On foot, cycle, motorbike, bus?',
+  birthplace: 'Where was the birth? Village or town, and district?',
+  last_residence: 'Where was the home before this, or always here?',
+  last_residence_type: 'Was that place a village or a town?',
+  migration_reason: 'Why the move here? Work, study, marriage?',
+  years_here: 'How many years living here?',
+  permanent_address: 'Is the permanent address this one, or another?',
+  children_surviving: 'How many children are living? How many sons, how many daughters?',
+  children_born: 'How many children were born in all? How many sons, how many daughters?',
+  children_last_year: 'Any child born in the last one year?',
+  covid_vaccine: 'Had the COVID vaccine? In India or abroad?',
+  bank_accounts: 'How many bank accounts? Only the count, not the numbers.',
+  mobile: 'What is the mobile number?',
+  aadhaar: 'What is the Aadhaar number?',
+  voter_id: 'What is the voter ID number?',
+  passport: 'Is there a passport? What is the number?',
+  driving_licence: 'Is there a driving licence? What is the number?',
+};
+
+// One flat list: screen text, then "f.<field>" labels, "q.<field>" questions and "s.<n>" section titles.
+export const EN = {
+  ...UI,
+  ...Object.fromEntries(FIELDS.map((field) => [`f.${field.key}`, field.label])),
+  ...Object.fromEntries(FIELDS.map((field) => [`q.${field.key}`, QUESTIONS[field.key]])),
+  ...Object.fromEntries(SECTIONS.map((section) => [`s.${section.from}`, section.title])),
+};
+
+let code = 'en';
+let words = EN;
+
+export const language = () => code;
+
+export function savedLanguage() {
+  try {
+    return localStorage.getItem('language');
+  } catch {
+    return null;
+  }
+}
+
+// Loads the language and remembers the choice. Falls back to English if its file cannot be read.
+export async function setLanguage(next) {
+  let loaded = EN;
+  if (next !== 'en') {
+    try {
+      const reply = await fetch(`lang/${next}.json`);
+      if (!reply.ok) throw new Error('missing');
+      loaded = await reply.json();
+    } catch {
+      next = 'en';
+    }
+  }
+  code = next;
+  words = loaded;
+  try {
+    localStorage.setItem('language', code);
+  } catch { /* the choice just will not be remembered */ }
+}
+
+// Text for a key in the chosen language, with {name}-style blanks filled in.
+export function t(key, blanks = {}) {
+  let text = words[key] ?? EN[key] ?? key;
+  for (const [name, value] of Object.entries(blanks)) text = text.replaceAll(`{${name}}`, value);
+  return text;
+}
+
+// Urdu and Kashmiri come in a right-to-left script.
+export const rightToLeft = () => /[؀-ۿ]/.test(t('tabTalk'));

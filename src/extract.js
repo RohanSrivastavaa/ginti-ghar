@@ -16,6 +16,7 @@ const PersonUpdate = z.object({
 
 // `turns` comes first so Claude settles who said what before it fills anything.
 const Changes = z.object({
+  enumerator_name: z.string().nullable(),
   turns: z.array(z.object({ who: z.enum(['enumerator', 'family']), text: z.string() })),
   updates: z.array(PersonUpdate),
   remove_ids: z.array(z.string()),
@@ -29,15 +30,22 @@ const FIELD_GUIDE = FIELDS.map((f) => {
 const SYSTEM = `You help a Census 2027 enumerator in India. The enumerator is sitting with a family in their home and talking with them the way people normally talk. A phone on the table writes down the conversation. Your job is to turn what the family says into entries on that household's census sheet, so the enumerator does not have to type while listening. The enumerator checks everything you fill before it is used, and a wrong census answer is worse than an empty one, so enter only what was actually said.
 
 Each message gives you:
+- enumerator: the enumerator's name, once they have introduced themselves. Empty until then.
 - household: every person on the sheet so far, with an id, the fields already filled, and a "missing" list of fields still needed.
 - earlier: the last part of the conversation, which has already been processed. Use it only to understand the new part, for example which question an answer belongs to or who "inki" refers to. Do not enter facts from it again.
 - new: the next stretch of the conversation. This is what you process.
 
 About the transcript:
-- It has no speaker labels. The enumerator's questions and the answers of several family members run together, in Hindi, Hinglish, Bhojpuri, Punjabi or other Indian languages, often mixed in one sentence. Work out who is speaking from what is said.
+- It usually has no speaker labels. The enumerator's questions and the answers of several family members run together, in Hindi, Hinglish, Bhojpuri, Punjabi or other Indian languages, often mixed in one sentence. Work out who is speaking from what is said.
+- Sometimes the phone has recognised the voices. Each piece then starts with a label in square brackets: [enumerator], [family], or [family 2], [family 3] for further family voices. These labels come from the sound of the voices and are usually right, so follow them. They can slip in one way: a short reply is sometimes joined to the question before it, or a question to the reply before it. When one labelled piece plainly holds both a question and its answer, such as a request for a number followed by the number, split it into two turns and give each to the speaker the words fit. The family numbers only tell voices apart inside one stretch, so [family 2] in one stretch need not be the same person in the next. Leave the labels out of the text of each turn. If an [enumerator] piece begins by repeating the enumerator's introduction, leave that repeat out.
 - Enter a fact when a family member states it or agrees to it ("haan", "ji", "sahi hai"). A question from the enumerator establishes nothing on its own.
 - Speech recognition wrote it, so expect spelling slips and misheard words. The recording is cut into pieces, so a stretch may start or stop in the middle of a sentence. If a fact is cut off, leave it out. It will arrive complete in the next piece.
 - Ignore small talk that is not about the household.
+
+The enumerator's introduction:
+- The app asks the enumerator to begin by introducing themselves, for example "I am the enumerator, my name is Asha Singh, and I will be talking to this family", or the same in Hindi ("main praganak hoon", "main janganana se aayi hoon, mera naam ... hai"). When the new stretch contains such an introduction, put the enumerator's name in enumerator_name, in Roman letters. In every other case set enumerator_name to null.
+- Whoever gives that introduction is the enumerator, and their turns are "enumerator".
+- The enumerator is not part of the household. Never add the enumerator to the sheet, and never enter anything they say about themselves.
 
 Fields per person:
 ${FIELD_GUIDE}
@@ -78,9 +86,9 @@ export const hasKey = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env
 
 let client;
 
-// Returns { turns, updates, remove_ids }. The browser applies them to the sheet, so
+// Returns { enumerator_name, turns, updates, remove_ids }. The browser applies them to the sheet, so
 // anything the enumerator corrected by hand in the meantime is not lost.
-export async function extractChanges({ persons, context, utterance }) {
+export async function extractChanges({ persons, context, utterance, enumerator }) {
   client ||= new Anthropic();
   const household = persons.map((p) => ({ ...p, missing: missingFor(p).map((f) => f.key) }));
 
@@ -89,15 +97,16 @@ export async function extractChanges({ persons, context, utterance }) {
     max_tokens: 16000,
     system: SYSTEM,
     output_config: { effort: 'low', format: zodOutputFormat(Changes) },
-    messages: [{ role: 'user', content: JSON.stringify({ household, earlier: context, new: utterance }) }],
+    messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier: context, new: utterance }) }],
   });
 
-  if (response.stop_reason === 'refusal' || !response.parsed_output) return { turns: [], updates: [], remove_ids: [] };
-  const { turns, updates, remove_ids } = response.parsed_output;
+  if (response.stop_reason === 'refusal' || !response.parsed_output) return { enumerator_name: null, turns: [], updates: [], remove_ids: [] };
+  const { enumerator_name, turns, updates, remove_ids } = response.parsed_output;
   // Back to one flat object per person, which is what the sheet code applies.
   // A value outside a field's fixed options is dropped rather than entered.
   const allowed = ({ field, value }) => !ENUMS[field] || ENUMS[field].includes(value);
   return {
+    enumerator_name,
     turns,
     updates: updates.map((u) => ({ id: u.id, ...Object.fromEntries(u.set.filter(allowed).map((c) => [c.field, c.value])) })),
     remove_ids,

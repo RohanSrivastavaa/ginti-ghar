@@ -1,4 +1,4 @@
-# Ghar Ginti
+# Ginti घर
 
 Talk with the family, and the Census 2027 sheet fills itself.
 
@@ -30,11 +30,21 @@ Copy `.env.example` to `.env`.
 3. Code in `public/schema.js`, not the model, decides what is still missing and who each question applies to (work details only for workers, children only for married women, voter ID only for adults). Anything no member has answered is listed once for the whole family.
 4. ID numbers are written exactly as heard and never repaired. Code checks that a mobile number has 10 digits and an Aadhaar number 12, and marks any other count for the enumerator to check.
 5. The enumerator can tap any answer to correct it, have the sheet read back to the family in Hindi, and finish with a sheet and QR code.
+6. When the enumerator introduces themselves by voice at the start, the app keeps that as a sample of their voice. Later clips go to Sarvam's batch service with the introduction in front, so each line comes back marked with whose voice it is. If that fails, the app falls back to step 2's reading of the words.
+
+## Languages
+
+The screen text and the question guide are in English and the 22 Indian languages Sarvam's models cover. English is in `public/i18n.js` and each other language is one file in `public/lang/`. Hindi and Punjabi were written by hand. The other 20 were produced with Sarvam's translation service by `scripts/translate.mjs` and have not been checked by native speakers, so expect mistakes in them. Answers on the sheet stay in the short English form Claude writes, and the read-back is in Hindi.
+
+## Sign-in
+
+The sign-in screen is a stand-in to show where a real one would go. It accepts any ID, checks nothing and stores nothing.
 
 ## Privacy
 
 - The enumerator is asked to tell the family the phone is listening before starting.
 - The server stores and logs nothing that is said. Audio is sent for transcription and not kept.
+- To tell the enumerator's voice from the family's, the app keeps the enumerator's spoken introduction in the browser's memory and sends it along with each clip. It stays there across households until the page is closed or reloaded. Without an introduction the app tells speakers apart by their words alone.
 - With keys set, the audio goes to Sarvam and the transcript to Claude to be understood. That includes any ID number said aloud. A real deployment would need this to run inside the census office's own systems.
 - The sheet, ID numbers included, lives in the browser and is gone when the page is closed. The share link carries the answers inside the link itself, in the part browsers never send to a server. Anyone who scans the code or holds the printout can read them.
 - Bank account numbers, card numbers, PINs and OTPs are never recorded, even if someone says them aloud. The census asks only how many accounts a person has.
@@ -46,6 +56,8 @@ Copy `.env.example` to `.env`.
 - Who each question is asked of (for example, children only of married women) follows the 2011 census and may differ in 2027.
 - Some sub-parts are not separate fields yet: a parent's date of birth, birthplace and religion (questions 11 and 12), and the type of disability (13b) is noted as free text.
 - The Bhojpuri lines in the demo are approximate.
+- Telling voices apart has only been tried with computer voices, not with real people in a real room.
+- The 20 machine-translated languages have not been read by anyone who speaks them.
 
 ## Tests
 

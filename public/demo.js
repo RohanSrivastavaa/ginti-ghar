@@ -1,7 +1,8 @@
 // A scripted visit for when no Claude key is set, so the main flow can still be
 // seen. `talk` is the open conversation at the door. `followUp` is the
 // enumerator asking for what the sheet still lacks. Each family line carries
-// updates shaped like what the language model returns.
+// updates shaped like what the language model returns, and the enumerator's
+// opening line carries her name the same way.
 // The family is invented. The Bhojpuri lines are approximate and need a native check.
 // Every ID number is made up: the Aadhaar numbers start with 1, which no real one does.
 
@@ -13,6 +14,7 @@ const F = 'Family';
 
 export const DEMO = {
   talk: [
+    { who: E, heard: 'मैं जनगणना प्रगणक हूँ, मेरा नाम आशा सिंह है, और मैं इस परिवार से बात करूँगी।', enumerator: 'Asha Singh' },
     { who: E, heard: 'नमस्ते, मैं जनगणना के लिए आई हूँ। यह फ़ोन हमारी बात सुनकर फ़ॉर्म भरेगा, ठीक है?' },
     {
       who: F,

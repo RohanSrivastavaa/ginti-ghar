@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="170 170 914 914">
+  <!-- Ginti Ghar: sound bars that make a house, in saffron, white and green. Redrawn from Rohan's artwork. -->
+  <defs>
+    <linearGradient id="tall" gradientUnits="userSpaceOnUse" x1="0" y1="332" x2="0" y2="896">
+      <stop offset="0" stop-color="#ff6d00"/>
+      <stop offset="0.3" stop-color="#ff8a14"/>
+      <stop offset="0.45" stop-color="#ffffff"/>
+      <stop offset="0.63" stop-color="#ffffff"/>
+      <stop offset="0.75" stop-color="#1fd655"/>
+      <stop offset="1" stop-color="#00b41e"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff8a14"/>
+      <stop offset="0.75" stop-color="#ffffff"/>
+    </linearGradient>
+    <linearGradient id="tip" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff9a30"/>
+      <stop offset="1" stop-color="#ffe9d2"/>
+    </linearGradient>
+    <linearGradient id="door" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#63e58a"/>
+      <stop offset="0.5" stop-color="#12cc3c"/>
+      <stop offset="1" stop-color="#00b41e"/>
+    </linearGradient>
+  </defs>
+  <rect x="170" y="170" width="914" height="914" fill="#000"/>
+  <rect x="241" y="603" width="40" height="69" rx="20" fill="url(#tip)"/>
+  <rect x="301" y="557" width="46" height="154" rx="23" fill="url(#side)"/>
+  <rect x="367" y="502" width="54" height="394" rx="27" fill="url(#tall)"/>
+  <rect x="440" y="453" width="57" height="443" rx="28.5" fill="url(#tall)"/>
+  <rect x="518" y="391" width="58" height="311" rx="29" fill="url(#tall)"/>
+  <rect x="522" y="727" width="50" height="169" rx="25" fill="url(#door)"/>
+  <rect x="598" y="332" width="59" height="370" rx="29.5" fill="url(#tall)"/>
+  <rect x="679" y="391" width="58" height="311" rx="29" fill="url(#tall)"/>
+  <rect x="683" y="727" width="50" height="169" rx="25" fill="url(#door)"/>
+  <rect x="757" y="453" width="57" height="443" rx="28.5" fill="url(#tall)"/>
+  <rect x="834" y="502" width="54" height="394" rx="27" fill="url(#tall)"/>
+  <rect x="908" y="557" width="46" height="154" rx="23" fill="url(#side)"/>
+  <rect x="973" y="603" width="40" height="69" rx="20" fill="url(#tip)"/>
+</svg>

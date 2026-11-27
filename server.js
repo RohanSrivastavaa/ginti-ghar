@@ -1,9 +1,10 @@
-// Ghar Ginti server: serves the app and two stateless endpoints.
+// Ginti Ghar server: serves the app and two stateless endpoints.
 // Nothing a family says is stored or logged here.
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractChanges, describeError, hasKey } from './src/extract.js';
+import { transcribeWithVoices } from './src/voices.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
@@ -24,6 +25,19 @@ app.get('/api/config', (req, res) => {
 app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
   if (!SARVAM_KEY) return res.status(503).json({ error: 'key_not_set', message: 'Sarvam key not set.' });
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
+
+  // When the clip arrives with the enumerator's introduction in front, the
+  // voices can be told apart. If that fails, the browser sends the clip again
+  // without it and gets a plain transcript.
+  const introSeconds = Number(req.query.intro);
+  if (introSeconds > 0) {
+    try {
+      const turns = await transcribeWithVoices(req.body, introSeconds, Number(req.query.gap) || 0, SARVAM_KEY);
+      return res.json({ transcript: turns.map((turn) => turn.text).join(' '), turns });
+    } catch {
+      return res.status(502).json({ error: 'voices_failed', message: 'Could not tell the voices apart.' });
+    }
+  }
 
   // Browsers label a clip like "audio/webm;codecs=opus". Sarvam accepts only the plain type.
   const type = req.get('content-type').split(';')[0].trim();
@@ -53,12 +67,17 @@ app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), asyn
 // The sheet so far plus a stretch of conversation in; the changes to the sheet out.
 app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
   if (!hasKey()) return res.status(503).json({ error: 'key_not_set', message: 'Claude key not set.' });
-  const { persons, context, utterance } = req.body || {};
+  const { persons, context, utterance, enumerator } = req.body || {};
   if (!Array.isArray(persons) || typeof utterance !== 'string' || !utterance.trim()) {
     return res.status(400).json({ error: 'bad_request', message: 'Send persons and an utterance.' });
   }
   try {
-    res.json(await extractChanges({ persons, context: typeof context === 'string' ? context : '', utterance }));
+    res.json(await extractChanges({
+      persons,
+      context: typeof context === 'string' ? context : '',
+      utterance,
+      enumerator: typeof enumerator === 'string' ? enumerator : '',
+    }));
   } catch (error) {
     const { status, message } = describeError(error);
     res.status(status).json({ error: 'extract_failed', message });
@@ -66,6 +85,6 @@ app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`Ghar Ginti is running on http://localhost:${PORT}`);
+  console.log(`Ginti Ghar is running on http://localhost:${PORT}`);
   console.log(`Claude key: ${hasKey() ? 'set' : 'not set'} | Sarvam key: ${SARVAM_KEY ? 'set' : 'not set'}`);
 });

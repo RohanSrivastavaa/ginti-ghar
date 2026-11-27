@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { EN, ENGLISH_ONLY, LANGS } from '../public/i18n.js';
+import { FIELDS } from '../public/schema.js';
+
+const read = (code) => JSON.parse(fs.readFileSync(new URL(`../public/lang/${code}.json`, import.meta.url)));
+const blanks = (text) => (text.match(/\{\w+\}/g) || []).sort().join();
+const wanted = Object.keys(EN).filter((key) => !ENGLISH_ONLY.includes(key));
+
+test('English has a label and a question for every field', () => {
+  for (const field of FIELDS) {
+    assert.ok(EN[`f.${field.key}`], `label for ${field.key}`);
+    assert.ok(EN[`q.${field.key}`], `question for ${field.key}`);
+  }
+});
+
+test('there are 22 Indian languages besides English, each with a file', () => {
+  assert.equal(LANGS.length, 23);
+  for (const [code] of LANGS.slice(1)) assert.ok(read(code), code);
+});
+
+test('the hand-written languages are complete', () => {
+  for (const code of ['hi', 'pa']) {
+    assert.deepEqual(Object.keys(read(code)).sort(), [...wanted].sort(), code);
+  }
+});
+
+test('every language keeps the blanks, such as {name}, that the English line has', () => {
+  for (const [code] of LANGS.slice(1)) {
+    const words = read(code);
+    for (const [key, text] of Object.entries(words)) {
+      assert.ok(key in EN, `${code} has a line the app does not use: ${key}`);
+      assert.equal(blanks(text), blanks(EN[key]), `${code} ${key}`);
+    }
+    // A machine-translated file may leave a few lines to English, but not many.
+    assert.ok(Object.keys(words).length >= wanted.length * 0.9, `${code} is missing too many lines`);
+  }
+});
