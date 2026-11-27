@@ -1,0 +1,71 @@
+// Ghar Ginti server: serves the app and two stateless endpoints.
+// Nothing a family says is stored or logged here.
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { extractChanges, describeError, hasKey } from './src/extract.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const PORT = process.env.PORT || 8080;
+const SARVAM_KEY = process.env.SARVAM_API_KEY || '';
+
+const app = express();
+app.use(express.static(path.join(here, 'public')));
+app.get('/vendor/qrcode.mjs', (req, res) => {
+  res.sendFile(path.join(here, 'node_modules/qrcode-generator/dist/qrcode.mjs'));
+});
+
+// Tells the browser which features have a key, so it can say "key not set".
+app.get('/api/config', (req, res) => {
+  res.json({ llm: hasKey(), stt: Boolean(SARVAM_KEY) });
+});
+
+// Audio in, transcript out, through Sarvam speech-to-text.
+app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
+  if (!SARVAM_KEY) return res.status(503).json({ error: 'key_not_set', message: 'Sarvam key not set.' });
+  if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
+
+  // Browsers label a clip like "audio/webm;codecs=opus". Sarvam accepts only the plain type.
+  const type = req.get('content-type').split(';')[0].trim();
+  const extension = type.split('/')[1];
+  const form = new FormData();
+  form.append('file', new Blob([req.body], { type }), `speech.${extension}`);
+  form.append('model', 'saaras:v4');
+  form.append('mode', 'codemix');
+  form.append('language_code', 'unknown');
+
+  try {
+    const reply = await fetch('https://api.sarvam.ai/speech-to-text', {
+      method: 'POST',
+      headers: { 'api-subscription-key': SARVAM_KEY },
+      body: form,
+    });
+    const data = await reply.json();
+    if (!reply.ok) {
+      return res.status(502).json({ error: 'stt_failed', message: data?.error?.message || 'Speech recognition failed.' });
+    }
+    res.json({ transcript: data.transcript || '', language: data.language_code || null });
+  } catch {
+    res.status(502).json({ error: 'stt_unreachable', message: 'Could not reach speech recognition.' });
+  }
+});
+
+// The sheet so far plus a stretch of conversation in; the changes to the sheet out.
+app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
+  if (!hasKey()) return res.status(503).json({ error: 'key_not_set', message: 'Claude key not set.' });
+  const { persons, context, utterance } = req.body || {};
+  if (!Array.isArray(persons) || typeof utterance !== 'string' || !utterance.trim()) {
+    return res.status(400).json({ error: 'bad_request', message: 'Send persons and an utterance.' });
+  }
+  try {
+    res.json(await extractChanges({ persons, context: typeof context === 'string' ? context : '', utterance }));
+  } catch (error) {
+    const { status, message } = describeError(error);
+    res.status(status).json({ error: 'extract_failed', message });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`Ghar Ginti is running on http://localhost:${PORT}`);
+  console.log(`Claude key: ${hasKey() ? 'set' : 'not set'} | Sarvam key: ${SARVAM_KEY ? 'set' : 'not set'}`);
+});

@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { FIELDS, applyUpdates, missingFor, looksWrong, askList, readback, encodeShare, decodeShare, progress } from '../public/schema.js';
+import { DEMO } from '../public/demo.js';
+
+const keys = (person) => missingFor(person).map((f) => f.key);
+const play = (persons, lines) => lines.reduce((list, line) => applyUpdates(list, line.updates).persons, persons);
+
+test('a new person gets an id and only the fields that were said', () => {
+  const { persons, changed } = applyUpdates([], [{ id: null, name: 'Ramesh', age: '52', religion: null }]);
+  assert.equal(persons.length, 1);
+  assert.equal(persons[0].id, 'p1');
+  assert.equal(persons[0].religion, undefined);
+  assert.deepEqual(changed.p1, ['name', 'age']);
+});
+
+test('null fields never erase what is already on the sheet', () => {
+  const start = [{ id: 'p1', name: 'Ramesh', age: '52' }];
+  const { persons } = applyUpdates(start, [{ id: 'p1', name: null, age: null, religion: 'Hindu' }]);
+  assert.equal(persons[0].age, '52');
+  assert.equal(persons[0].religion, 'Hindu');
+});
+
+test('an update without an id joins the person with the same name', () => {
+  const start = [{ id: 'p1', name: 'Sunita Devi' }];
+  const { persons } = applyUpdates(start, [{ id: null, name: 'sunita devi', age: '47' }]);
+  assert.equal(persons.length, 1);
+  assert.equal(persons[0].age, '47');
+});
+
+test('a person the family says does not live here is removed', () => {
+  const start = [{ id: 'p1', name: 'Ramesh' }, { id: 'p2', name: 'Guddu' }];
+  const { persons } = applyUpdates(start, [], ['p2']);
+  assert.deepEqual(persons.map((p) => p.id), ['p1']);
+});
+
+test('marriage questions are asked only of people who have married', () => {
+  assert.ok(!keys({ marital_status: 'never married' }).includes('spouse_name'));
+  assert.ok(keys({ marital_status: 'widowed' }).includes('spouse_name'));
+  assert.ok(keys({ marital_status: 'widowed' }).includes('age_at_marriage'));
+});
+
+test('education level is skipped for someone who never studied', () => {
+  assert.ok(!keys({ literate: 'no', attending: 'never attended' }).includes('education_level'));
+  assert.ok(keys({ literate: 'yes' }).includes('education_level'));
+});
+
+test('literacy is not asked of a child under seven', () => {
+  assert.ok(!keys({ age: '4' }).includes('literate'));
+  assert.ok(keys({ age: '9' }).includes('literate'));
+});
+
+test('what nobody has answered is listed once for the whole family', () => {
+  const persons = [
+    { id: 'p1', name: 'Ramesh', religion: 'Hindu' },
+    { id: 'p2', name: 'Sunita', religion: 'Hindu', nationality: 'Indian' },
+  ];
+  const { everyone, people } = askList(persons);
+  const shared = everyone.map((f) => f.key);
+  assert.ok(shared.includes('caste'));
+  assert.ok(!shared.includes('religion'));
+  assert.ok(!shared.includes('nationality'));
+  const ramesh = people.find((g) => g.person.id === 'p1').fields.map((f) => f.key);
+  assert.ok(ramesh.includes('nationality'));
+  assert.ok(!ramesh.includes('caste'));
+});
+
+test('the demo conversation leaves gaps, and the follow-up questions close them', () => {
+  const afterTalk = play([], DEMO.talk);
+  assert.equal(afterTalk.length, 5);
+  const gaps = askList(afterTalk);
+  assert.deepEqual(gaps.everyone.map((f) => f.key), [
+    'nationality', 'sc_st', 'disability', 'digital_literate', 'birthplace', 'permanent_address',
+    'covid_vaccine', 'bank_accounts', 'mobile', 'aadhaar', 'passport',
+  ]);
+  assert.ok(gaps.people.length > 0);
+
+  const afterFollowUp = play(afterTalk, DEMO.followUp);
+  const { done, total } = progress(afterFollowUp);
+  assert.equal(done, total);
+  assert.deepEqual(askList(afterFollowUp), { everyone: [], people: [] });
+});
+
+test('the read-back skips what is not known yet', () => {
+  const text = readback([{ id: 'p1', name: 'Ramesh Kumar', age: '52', relation: 'head' }, { id: 'p2', name: 'Sunita Devi' }]);
+  assert.match(text, /कुल 2 लोग/);
+  assert.match(text, /Ramesh Kumar, 52 साल, head/);
+  assert.doesNotMatch(text, /undefined/);
+});
+
+test('the share link round-trips the sheet, including Hindi text', async () => {
+  const persons = [{ id: 'p1', name: 'रमेश', age: '52' }, { id: 'p2', name: 'Sunita', caste: 'not stated', aadhaar: '123456789012' }];
+  assert.deepEqual(await decodeShare(await encodeShare(persons)), persons);
+});
+
+test('work, moving and children questions are asked only of the people they apply to', () => {
+  assert.ok(keys({ work_status: 'main worker' }).includes('occupation'));
+  assert.ok(!keys({ work_status: 'main worker' }).includes('seeking_work'));
+  assert.ok(keys({ work_status: 'non-worker' }).includes('non_work_activity'));
+  assert.ok(!keys({ work_status: 'non-worker' }).includes('occupation'));
+  assert.ok(!keys({ last_residence: 'always lived here' }).includes('migration_reason'));
+  assert.ok(keys({ last_residence: 'Bansdih, Ballia' }).includes('migration_reason'));
+  assert.ok(keys({ sex: 'female', marital_status: 'widowed' }).includes('children_born'));
+  assert.ok(!keys({ sex: 'female', marital_status: 'widowed' }).includes('children_last_year'));
+  assert.ok(!keys({ sex: 'male', marital_status: 'currently married' }).includes('children_born'));
+  assert.ok(!keys({ age: '17' }).includes('voter_id'));
+  assert.ok(keys({ age: '17' }).includes('aadhaar'));
+});
+
+test('a mobile or Aadhaar number with the wrong count of digits is flagged', () => {
+  const field = (key) => FIELDS.find((f) => f.key === key);
+  assert.ok(looksWrong(field('aadhaar'), '1234 5678 901'));
+  assert.ok(!looksWrong(field('aadhaar'), '1234 5678 9012'));
+  assert.ok(looksWrong(field('mobile'), '98765'));
+  assert.ok(!looksWrong(field('mobile'), 'none'));
+  assert.ok(!looksWrong(field('voter_id'), 'ABC1234567'));
+});

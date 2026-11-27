@@ -1,0 +1,75 @@
+:root {
+  --bg: #f6f4ee;
+  --card: #ffffff;
+  --ink: #1d1c1a;
+  --soft: #63615b;
+  --line: #dcd9cf;
+  --accent: #185fa5;
+  --accent-bg: #e6f1fb;
+  --new-bg: #eaf3de;
+  --new-ink: #27500a;
+  --warn-bg: #faeeda;
+  --warn-ink: #633806;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Noto Sans", "Noto Sans Devanagari", sans-serif;
+}
+header, main, footer, .notice, .share { max-width: 980px; margin: 0 auto; padding: 0 16px; }
+header { padding-top: 16px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 17px; margin: 0 0 10px; }
+.tag { margin: 0; color: var(--soft); font-size: 14px; }
+.notice { margin-top: 12px; padding: 10px 14px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 8px; font-size: 14px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 16px; padding-top: 16px; padding-bottom: 16px; align-items: start; }
+section.talk, section.sheet, .share { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+.says { background: var(--accent-bg); color: var(--accent); border-radius: 8px; padding: 12px; margin: 12px 0 0; }
+.mic {
+  width: 100%; padding: 22px; font-size: 20px; border: 0; border-radius: 12px;
+  background: var(--accent); color: #fff; cursor: pointer;
+}
+.mic.on { background: #a32d2d; }
+.consent, .hint { color: var(--soft); font-size: 13px; margin: 8px 0 0; }
+.hint { margin: -6px 0 10px; }
+.heard { color: var(--soft); min-height: 96px; margin: 12px 0 0; font-size: 15px; }
+.heard p { margin: 0 0 4px; }
+.heard p:last-child, .heard p.family { color: var(--ink); }
+.heard p.enumerator strong { color: var(--accent); }
+.status { color: var(--accent); min-height: 24px; margin: 4px 0 8px; font-size: 14px; }
+form { display: flex; gap: 8px; }
+#typeBox { flex: 1; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+button { font: inherit; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: wait; }
+#demoBtn, #readBtn, #finishBtn, #printBtn, #nextBtn { margin-top: 12px; width: 100%; }
+#finishBtn { background: var(--new-bg); color: var(--new-ink); border-color: var(--new-ink); }
+.askhead { margin-top: 20px; }
+#progress { float: right; font-weight: 400; color: var(--soft); font-size: 14px; }
+.askrow { margin: 0 0 10px; font-size: 14px; }
+.askrow strong { display: block; }
+.ask { display: inline-block; padding: 2px 8px; margin: 2px 4px 2px 0; border-radius: 8px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; }
+.person { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 8px; }
+.person h3 { margin: 0 0 6px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.person h4 { margin: 8px 0 2px; font-size: 12px; font-weight: 600; color: var(--soft); }
+.remove { padding: 0 8px; font-size: 13px; color: var(--soft); }
+.chip { display: inline-block; font-size: 13px; padding: 2px 8px; margin: 2px 4px 2px 0; border-radius: 8px; background: #f1efe8; color: #888780; }
+.chip.on { color: var(--ink); }
+.chip.new { background: var(--new-bg); color: var(--new-ink); }
+.chip.warn { background: var(--warn-bg); color: var(--warn-ink); }
+button.chip { border: 0; cursor: pointer; }
+.edit { font: inherit; font-size: 13px; padding: 2px 6px; margin: 2px 4px 2px 0; border: 1px solid var(--accent); border-radius: 8px; max-width: 100%; }
+.empty { color: var(--soft); margin: 0; }
+.share { margin-top: 16px; margin-bottom: 16px; }
+#qr { margin: 12px 0; }
+#qr img { max-width: 100%; height: auto; image-rendering: pixelated; }
+footer { color: var(--soft); font-size: 13px; padding-bottom: 24px; }
+
+@media (max-width: 720px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+}
+@media print {
+  header, main, footer, .notice, #printBtn, #nextBtn, #shareNote { display: none; }
+  .share { border: 0; }
+}
