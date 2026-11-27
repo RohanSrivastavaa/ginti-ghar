@@ -120,6 +120,18 @@ export function looksWrong(field, value) {
   return String(value).replace(/\D/g, '').length !== field.digits;
 }
 
+// Every saved household as one spreadsheet file: a row per person, a column per answer.
+export function toCsv(households) {
+  // A cell that starts like a formula gets a leading apostrophe, so a spreadsheet shows it as text.
+  const cell = (value) => {
+    const text = String(value ?? '');
+    return `"${(/^[=+\-@]/.test(text) ? `'${text}` : text).replaceAll('"', '""')}"`;
+  };
+  const head = ['House no.', 'Building no.', 'Block', 'Status', ...FIELDS.map((f) => `Q${f.q} ${f.label}`)];
+  const rows = households.flatMap((h) => h.persons.map((p) => [h.house, h.building, h.block, h.status, ...FIELDS.map((f) => p[f.key])]));
+  return [head, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
+}
+
 export function progress(persons) {
   let total = 0;
   let done = 0;

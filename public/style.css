@@ -80,7 +80,7 @@ body {
 .signedout > .appbar, .signedout > .notice, .signedout > .pages, .signedout > .dock, .signedout > .tabs { opacity: 0; transform: translateY(14px); pointer-events: none; }
 
 /* the glass panes */
-.appbar, .tabs, .logincard, .welcome, .noted, .box, .person, .says, .turn, #typeBox, button, .lang, .logincard input {
+.appbar, .tabs, .logincard, .home, .house input, .welcome, .noted, .box, .person, .says, .turn, #typeBox, button, .lang, .logincard input {
   background: var(--glass); border: 1px solid var(--edge);
   -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); box-shadow: var(--lift);
 }
@@ -182,6 +182,22 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 .ask { display: grid; grid-template-columns: 38px 1fr; gap: 0 8px; margin: 0 0 10px; }
 .ask .qno { grid-row: span 2; align-self: start; padding: 2px 0; border-radius: 8px; background: rgba(20, 33, 61, 0.07); color: var(--soft); font-size: 11px; font-weight: 700; text-align: center; }
 .ask small { color: var(--soft); font-size: 12px; }
+
+/* the households saved on this phone */
+.home { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 10px; margin-top: 10px; padding: 12px 14px; border-radius: 20px; }
+.home.current { border-color: var(--accent); }
+.homeopen { grid-row: span 2; padding: 0; border: 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; text-align: start; font-weight: 400; }
+.homeopen strong { display: block; font-size: 15px; }
+.homeopen span { color: var(--soft); font-size: 13px; }
+.mark { padding: 4px 10px; border-radius: 999px; font-size: 12px; background: var(--warn-bg); color: var(--warn-ink); border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.mark.entered { background: var(--new-bg); color: var(--new-ink); }
+.home .remove { justify-self: end; margin: 0; }
+#newHouseBtn, #exportBtn, #deleteAllBtn { width: 100%; margin-top: 10px; padding: 13px 16px; border-radius: 18px; }
+.danger { color: #b42318; }
+/* which house this sheet belongs to */
+.house { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.house label { display: grid; gap: 3px; font-size: 12px; font-weight: 600; color: var(--soft); }
+.house input { width: 100%; min-width: 0; padding: 8px 10px; border-radius: 12px; font: inherit; color: var(--ink); }
 
 /* one fold-away card per person */
 .person { margin-bottom: 10px; border-radius: 20px; }

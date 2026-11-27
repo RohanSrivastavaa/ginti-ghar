@@ -1,4 +1,4 @@
-import { FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, progress, applyUpdates, askList, readback, encodeShare, decodeShare } from './schema.js';
+import { FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, progress, applyUpdates, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO } from './demo.js';
 import qrcode from '/vendor/qrcode.mjs';
@@ -35,8 +35,47 @@ const state = {
   read: '',        // already read by Claude
   filling: false,  // a request to Claude is in flight
   demoPart: 'talk', // then 'followUp', then 'done'
+  household: null, // which house the sheet on screen belongs to
+  saved: [],       // every household kept on this phone
+  viewing: false,  // true when the page shows a sheet shared by code
 };
-const PAGES = ['talk', 'ask', 'sheet', 'share']; // in the order a visit goes through them
+const PAGES = ['homes', 'talk', 'ask', 'sheet', 'share']; // in the order a visit goes through them
+
+// ---------- households saved on this phone ----------
+
+// Each household is { id, house, building, block, status, persons }, kept in the
+// browser's own storage on this phone and nowhere else. status is 'pending' until
+// the enumerator marks it 'entered' in the official census app.
+const STORE = 'households';
+const newHousehold = () => ({ id: `h${Date.now()}`, house: '', building: '', block: '', status: 'pending' });
+
+function loadHouseholds() {
+  try {
+    return JSON.parse(localStorage.getItem(STORE)) || [];
+  } catch {
+    return [];
+  }
+}
+
+function storeHouseholds() {
+  try {
+    localStorage.setItem(STORE, JSON.stringify(state.saved));
+  } catch { /* storage is full or switched off: the sheet still works, it just is not kept */ }
+}
+
+// Keeps the household on screen in the saved list. A new one nothing has been put in is not saved.
+function saveHousehold() {
+  if (state.viewing) return; // a sheet opened from someone's code is only being looked at
+  const home = state.household;
+  const record = { ...home, persons: state.persons };
+  const at = state.saved.findIndex((h) => h.id === home.id);
+  const empty = !state.persons.length && !home.house && !home.building && !home.block;
+  if (at >= 0 && empty) state.saved.splice(at, 1);
+  else if (at >= 0) state.saved[at] = record;
+  else if (!empty) state.saved.unshift(record);
+  else return;
+  storeHouseholds();
+}
 let stopListening = null;
 let demoTimers = []; // the demo visit's lines still waiting to play
 
@@ -224,6 +263,50 @@ function drawNoted() {
   box.hidden = !box.children.length;
 }
 
+// The Homes page: every household saved on this phone, newest first.
+function drawHomes() {
+  const box = $('homes');
+  box.textContent = '';
+  const people = state.saved.reduce((sum, h) => sum + h.persons.length, 0);
+  $('homesCount').textContent = state.saved.length ? t('homesCount', { a: state.saved.length, b: people }) : '';
+  $('homesTab').textContent = state.saved.length || '';
+  $('exportBtn').hidden = $('deleteAllBtn').hidden = !state.saved.length;
+  if (!state.saved.length) box.append(note(t('homesEmpty')));
+  for (const home of state.saved) {
+    const card = el('div', 'home' + (home.id === state.household.id ? ' current' : ''));
+    const head = home.persons.find((p) => p.relation === 'head') || home.persons[0];
+    const { done, total } = progress(home.persons);
+    const open = el('button', 'homeopen');
+    open.type = 'button';
+    open.append(
+      el('strong', '', [home.house && t('houseLabel', { n: home.house }), head?.name || t('noHead')].filter(Boolean).join(' · ')),
+      el('span', '', t('peopleFilled', { a: home.persons.length, b: done, c: total })),
+    );
+    open.addEventListener('click', () => openHousehold(home.id));
+    // Tap the mark once the household has been typed into the official app.
+    const mark = el('button', `mark ${home.status}`, t(home.status));
+    mark.type = 'button';
+    mark.addEventListener('click', () => {
+      home.status = home.status === 'pending' ? 'entered' : 'pending';
+      if (home.id === state.household.id) state.household.status = home.status;
+      storeHouseholds();
+      drawHomes();
+    });
+    const remove = el('button', 'remove', t('deleteHouse'));
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      if (!confirm(t('deleteHouseConfirm'))) return;
+      state.saved = state.saved.filter((h) => h.id !== home.id);
+      storeHouseholds();
+      if (home.id === state.household.id) clearVisit();
+      drawTranscript();
+      render();
+    });
+    card.append(open, mark, remove);
+    box.append(card);
+  }
+}
+
 function showPage(name) {
   // A page later in the visit slides in from the right, an earlier one from the left.
   $('pages').dataset.dir = PAGES.indexOf(name) < PAGES.indexOf(state.page) ? 'back' : 'forward';
@@ -234,6 +317,11 @@ function showPage(name) {
 }
 
 function render() {
+  saveHousehold();
+  drawHomes();
+  for (const [id, key] of [['houseNo', 'house'], ['buildingNo', 'building'], ['blockNo', 'block']]) {
+    if (document.activeElement !== $(id)) $(id).value = state.household[key];
+  }
   // Leave the sheet alone while the enumerator is typing a correction.
   if (!document.querySelector('.edit')) drawSheet($('sheet'), true);
   drawAsk();
@@ -589,24 +677,56 @@ async function showShare() {
   }
 }
 
-// Forgets the household on screen: the sheet, the conversation, and a demo visit still playing.
+// Takes the household off the screen and starts a blank one: the sheet, the
+// conversation, and a demo visit still playing. What was on screen stays saved.
 function clearVisit() {
   demoTimers.forEach(clearTimeout);
   demoTimers = [];
   $('demoBtn').disabled = false;
-  Object.assign(state, { persons: [], fresh: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, demoPart: 'talk' });
+  Object.assign(state, { persons: [], fresh: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, demoPart: 'talk', household: newHousehold() });
   $('says').hidden = true;
 }
 
-// Clears the sheet for the next household without reloading. The enumerator
-// stays signed in and the app keeps their name and voice, so they do not have
-// to introduce themselves again.
+// Starts the next household without reloading. The enumerator stays signed in
+// and the app keeps their name and voice, so they do not introduce themselves again.
 function nextHousehold() {
-  if (!confirm(t('nextConfirm'))) return;
+  if (state.listening) toggleListening();
   clearVisit();
   drawTranscript();
   render();
   showPage('talk');
+}
+
+// Puts a saved household back on screen, to check, correct or carry on with it.
+function openHousehold(id) {
+  const home = state.saved.find((h) => h.id === id);
+  if (!home) return;
+  if (state.listening) toggleListening();
+  clearVisit();
+  const { persons, ...details } = home;
+  state.household = details;
+  state.persons = persons.map((p) => ({ ...p }));
+  drawTranscript();
+  render();
+  showPage('sheet');
+}
+
+function exportAll() {
+  const link = document.createElement('a');
+  // The mark at the front tells a spreadsheet the file is Unicode, so Hindi names open correctly.
+  link.href = URL.createObjectURL(new Blob(['\ufeff', toCsv(state.saved)], { type: 'text/csv' }));
+  link.download = 'ginti-ghar-households.csv';
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+function deleteAll() {
+  if (!confirm(t('deleteAllConfirm', { n: state.saved.length }))) return;
+  state.saved = [];
+  storeHouseholds();
+  clearVisit();
+  drawTranscript();
+  render();
 }
 
 // ---------- language and sign-in ----------
@@ -652,10 +772,9 @@ function openApp(atOnce) {
   else setTimeout(settle, 600);
 }
 
-// Back to the sign-in screen, with nothing of the visit left behind: the sheet,
-// the conversation, and the enumerator's name and voice sample all go.
+// Back to the sign-in screen. The screen is cleared, along with the enumerator's
+// name and voice sample. Saved households stay on the phone.
 function signOut() {
-  if (state.persons.length && !confirm(t('signOutConfirm'))) return;
   if (state.listening) toggleListening();
   clearVisit();
   state.enumerator = '';
@@ -678,6 +797,7 @@ async function start() {
   if (location.hash.startsWith('#s=')) {
     try {
       state.persons = await decodeShare(location.hash.slice(3));
+      state.viewing = true;
       openApp(true);
       showPage('share');
       $('tabs').hidden = true;
@@ -703,6 +823,17 @@ async function start() {
   for (const tab of document.querySelectorAll('.tabs button')) tab.addEventListener('click', () => showPage(tab.dataset.page));
   $('next').addEventListener('click', () => showPage('ask'));
   $('toSheet').addEventListener('click', () => showPage('sheet'));
+  $('newHouseBtn').addEventListener('click', nextHousehold);
+  $('exportBtn').addEventListener('click', exportAll);
+  $('deleteAllBtn').addEventListener('click', deleteAll);
+  for (const [id, key] of [['houseNo', 'house'], ['buildingNo', 'building'], ['blockNo', 'block']]) {
+    $(id).addEventListener('input', () => {
+      state.household[key] = $(id).value.trim();
+      saveHousehold();
+      drawHomes();
+    });
+  }
+  if (state.saved.length) showPage('homes'); // carry on from the list when there is saved work
   $('mic').addEventListener('click', toggleListening);
   $('demoBtn').addEventListener('click', playDemo);
   $('readBtn').addEventListener('click', readToFamily);
@@ -733,6 +864,8 @@ for (const pick of document.querySelectorAll('.lang')) {
     applyLanguage();
   });
 }
+state.household = newHousehold();
+state.saved = loadHouseholds();
 await setLanguage(savedLanguage() || 'en');
 applyLanguage();
 start();

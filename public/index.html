@@ -64,6 +64,15 @@
       <p id="notice" class="notice" hidden></p>
 
       <div id="pages" class="pages">
+        <section class="page" data-page="homes" hidden>
+          <h2><span data-t="homesTitle"></span><span id="homesCount" class="badge"></span></h2>
+          <p class="hint" data-t="savedNote"></p>
+          <button id="newHouseBtn" type="button" class="primary" data-t="newHouse"></button>
+          <div id="homes"></div>
+          <button id="exportBtn" type="button" data-t="exportAll" hidden></button>
+          <button id="deleteAllBtn" type="button" class="danger" data-t="deleteAll" hidden></button>
+        </section>
+
         <section class="page talk" data-page="talk">
           <button id="next" class="next" type="button" hidden><small id="nextWho"></small><span id="nextText"></span></button>
           <div id="welcome" class="welcome">
@@ -96,6 +105,11 @@
 
         <section class="page" data-page="sheet" hidden>
           <h2 data-t="sheetTitle"></h2>
+          <div class="house">
+            <label><span data-t="houseNo"></span><input id="houseNo" inputmode="numeric" autocomplete="off"></label>
+            <label><span data-t="buildingNo"></span><input id="buildingNo" autocomplete="off"></label>
+            <label><span data-t="blockNo"></span><input id="blockNo" autocomplete="off"></label>
+          </div>
           <p class="hint" data-t="sheetHint"></p>
           <div id="sheet"></div>
           <button id="readBtn" type="button" data-t="readBack" hidden></button>
@@ -124,6 +138,10 @@
       </div>
 
       <nav id="tabs" class="tabs">
+        <button type="button" data-page="homes">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>
+          <span data-t="tabHomes"></span><span id="homesTab" class="badge"></span>
+        </button>
         <button type="button" data-page="talk" class="on">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
           <span data-t="tabTalk"></span>

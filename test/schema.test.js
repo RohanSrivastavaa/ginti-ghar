@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIELDS, applyUpdates, missingFor, looksWrong, askList, readback, encodeShare, decodeShare, progress } from '../public/schema.js';
+import { FIELDS, applyUpdates, missingFor, looksWrong, askList, readback, encodeShare, decodeShare, progress, toCsv } from '../public/schema.js';
 import { DEMO } from '../public/demo.js';
 
 const keys = (person) => missingFor(person).map((f) => f.key);
@@ -118,4 +118,18 @@ test('a mobile or Aadhaar number with the wrong count of digits is flagged', () 
   assert.ok(looksWrong(field('mobile'), '98765'));
   assert.ok(!looksWrong(field('mobile'), 'none'));
   assert.ok(!looksWrong(field('voter_id'), 'ABC1234567'));
+});
+
+test('saved households export as a spreadsheet with a row per person', () => {
+  const csv = toCsv([
+    { house: '12', building: '7', block: '101', status: 'pending', persons: [{ name: 'Ramesh "Raju" Kumar', age: '45' }, { name: '=SUM(A1)', aadhaar: '123456789012' }] },
+    { house: '13', building: '', block: '101', status: 'entered', persons: [{ name: 'Sunita' }] },
+  ]);
+  const lines = csv.split('\r\n');
+  assert.equal(lines.length, 4); // the headings, then three people
+  assert.ok(lines[0].startsWith('"House no.","Building no.","Block","Status","Q1 Name"'));
+  assert.equal(lines[0].split('","').length, 4 + FIELDS.length);
+  assert.ok(lines[1].startsWith('"12","7","101","pending","Ramesh ""Raju"" Kumar"'));
+  assert.ok(lines[2].includes(`"'=SUM(A1)"`)); // not left to run as a formula
+  assert.ok(lines[3].startsWith('"13","","101","entered","Sunita"'));
 });
