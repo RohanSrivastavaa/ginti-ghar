@@ -75,7 +75,11 @@ Notes on particular fields:
 - children_surviving, children_born and children_last_year are counts of a woman's own children, written like "1 son, 2 daughters" or "none".
 - bank_accounts is how many accounts the person has, as a number.
 
-ID numbers (mobile, aadhaar, voter_id, passport, driving_licence):
+- driving_licence is only whether the person holds a driving licence: "yes" or "no". The census does not ask for the licence number, so never record it, even if someone says it aloud.
+- passport is the number of an Indian passport. A foreign passport is not asked for.
+- non_work_activity is asked of everyone who is not a main worker, so of marginal and semi-marginal workers too: what they do in the months they do not work.
+
+ID numbers (mobile, aadhaar, voter_id, passport):
 - The census asks for these, so record them when a family member gives them. Write digits and letters exactly as said, with no spaces. People say numbers digit by digit, in pairs, or in words in any language. Turn them into digits.
 - Never repair a number. If a digit was unclear or the count seems wrong, write only what was heard. The app checks the length and asks the enumerator to look again. A made-up digit is far worse than a short number.
 - Make sure each number goes to the person it belongs to. If you cannot tell whose it is, leave it out.

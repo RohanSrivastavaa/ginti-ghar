@@ -156,7 +156,7 @@ const QUESTIONS = {
   occupation: 'What work is done?',
   industry: 'Which trade or service is that work in?',
   worker_class: 'An employee, working on own account, or an employer?',
-  non_work_activity: 'If not working, then what? Study, housework, pension?',
+  non_work_activity: 'When not working, then what? Study, housework, pension?',
   seeking_work: 'Looking for work? Full-time or part-time?',
   work_travel: 'How far is the place of work, and how long does it take?',
   work_travel_mode: 'How is the travel to work? On foot, cycle, motorbike, bus?',
@@ -174,8 +174,8 @@ const QUESTIONS = {
   mobile: 'What is the mobile number?',
   aadhaar: 'What is the Aadhaar number?',
   voter_id: 'What is the voter ID number?',
-  passport: 'Is there a passport? What is the number?',
-  driving_licence: 'Is there a driving licence? What is the number?',
+  passport: 'Is there an Indian passport? What is the number?',
+  driving_licence: 'Is there a driving licence?',
 };
 
 // One flat list: screen text, then "f.<field>" labels, "q.<field>" questions and "s.<n>" section titles.

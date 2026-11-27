@@ -97,6 +97,10 @@ test('work, moving and children questions are asked only of the people they appl
   assert.ok(keys({ work_status: 'main worker' }).includes('occupation'));
   assert.ok(!keys({ work_status: 'main worker' }).includes('seeking_work'));
   assert.ok(keys({ work_status: 'non-worker' }).includes('non_work_activity'));
+  // The gazette asks questions 23 and 24 of marginal and semi-marginal workers too.
+  assert.ok(keys({ work_status: 'marginal worker' }).includes('non_work_activity'));
+  assert.ok(keys({ work_status: 'semi-marginal worker' }).includes('seeking_work'));
+  assert.ok(!keys({ work_status: 'main worker' }).includes('non_work_activity'));
   assert.ok(!keys({ work_status: 'non-worker' }).includes('occupation'));
   assert.ok(!keys({ last_residence: 'always lived here' }).includes('migration_reason'));
   assert.ok(keys({ last_residence: 'Bansdih, Ballia' }).includes('migration_reason'));

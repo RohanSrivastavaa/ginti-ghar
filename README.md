@@ -4,7 +4,7 @@ Talk with the family, and the Census 2027 sheet fills itself.
 
 A census enumerator sits down with a family and they talk the way people normally do, in Hindi, Hinglish or another Indian language. The phone listens to the whole conversation and fills the census answers for every member while they speak. The enumerator then sees what is still missing, asks only those questions, corrects anything by hand, reads the sheet back to the family, and saves it to enter into the official census app.
 
-This is an unofficial helper. It does not submit anything to the government. It covers all 40 questions notified for the population count, listed in `QUESTIONS.md`: who each person is, schooling, work, moving, children, vaccination, bank accounts, and the mobile, Aadhaar, voter ID, passport and driving licence numbers.
+This is an unofficial helper. It does not submit anything to the government. It covers all 40 questions notified for the population count, listed in `QUESTIONS.md`: who each person is, schooling, work, moving, children, vaccination, bank accounts, whether the person has a driving licence, and the mobile, Aadhaar, voter ID and Indian passport numbers.
 
 ## Run it
 
@@ -52,7 +52,7 @@ The sign-in screen is a stand-in to show where a real one would go. It accepts a
 
 ## Not yet verified
 
-- The question list and answer options come from a teacher's helper app and news reports of the 14 Aug 2026 notification, not the official schedule.
+- The list of 40 questions was checked on 28 Nov 2026 against the official gazette notification (S.O. 4505(E), 14 Aug 2026, on censusindia.gov.in) and matches it item for item. The answer options under each question were not checked: the gazette gives titles only, and the official form and enumerator manual were not public when we looked. Our options come from a teacher's helper app.
 - Who each question is asked of (for example, children only of married women) follows the 2011 census and may differ in 2027.
 - Some sub-parts are not separate fields yet: a parent's date of birth, birthplace and religion (questions 11 and 12), and the type of disability (13b) is noted as free text.
 - The Bhojpuri lines in the demo are approximate.

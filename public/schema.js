@@ -1,10 +1,11 @@
 // The census sheet: fields, rules for what still needs asking, and how a
 // stretch of conversation changes the sheet. Shared by the browser and the server.
 //
-// Fields cover all 40 questions notified on 14 Aug 2026 for the Census 2027
-// population enumeration (see QUESTIONS.md). Wording is paraphrased, not copied
-// from the official schedule. Who each question is asked of (the `when` rules)
-// follows the 2011 census where the 2027 rule is not known to us.
+// Fields cover the 40 items the government notified for the Census 2027
+// population enumeration (gazette S.O. 4505(E), 14 Aug 2026; see QUESTIONS.md).
+// The item list was checked against that gazette. The answer options were not:
+// the gazette gives titles only. Who each question is asked of (the `when`
+// rules) follows the gazette where it says, and the 2011 census where it does not.
 
 export const ENUMS = {
   sex: ['male', 'female', 'other'],
@@ -22,6 +23,7 @@ export const ENUMS = {
   last_residence_type: ['rural', 'urban'],
   migration_reason: ['work or employment', 'business', 'education', 'marriage', 'moved after birth', 'moved with family', 'natural disaster', 'other'],
   covid_vaccine: ['yes, in India', 'yes, outside India', 'no'],
+  driving_licence: ['yes', 'no'],
 };
 
 // Shown as small headings on each person's card. `from` is a question number.
@@ -41,7 +43,6 @@ const everMarried = (p) => Boolean(p.marital_status) && p.marital_status !== 'ne
 const sevenOrOlder = (p) => !p.age || Number(p.age) >= 7;
 const hasSchooling = (p) => p.literate === 'yes' || (Boolean(p.attending) && p.attending !== 'never attended');
 const worker = (p) => Boolean(p.work_status) && p.work_status !== 'non-worker';
-const nonWorker = (p) => p.work_status === 'non-worker';
 const notMainWorker = (p) => Boolean(p.work_status) && p.work_status !== 'main worker';
 const moved = (p) => Boolean(p.last_residence) && p.last_residence !== ALWAYS_HERE;
 const marriedWoman = (p) => p.sex === 'female' && everMarried(p);
@@ -78,7 +79,7 @@ export const FIELDS = [
   { key: 'occupation', q: 20, label: 'Occupation', when: worker },
   { key: 'industry', q: 21, label: 'Industry or trade', when: worker },
   { key: 'worker_class', q: 22, label: 'Class of worker', when: worker },
-  { key: 'non_work_activity', q: 23, label: 'If not working', when: nonWorker },
+  { key: 'non_work_activity', q: 23, label: 'Other activity', when: notMainWorker },
   { key: 'seeking_work', q: 24, label: 'Looking for work', when: notMainWorker },
   { key: 'work_travel', q: 25, label: 'Distance and time to work', when: worker },
   { key: 'work_travel_mode', q: 25, label: 'Travels to work by', when: worker },
@@ -91,13 +92,13 @@ export const FIELDS = [
   { key: 'children_surviving', q: 31, label: 'Children living', when: marriedWoman },
   { key: 'children_born', q: 32, label: 'Children ever born', when: marriedWoman },
   { key: 'children_last_year', q: 33, label: 'Born in the last year', when: (p) => p.sex === 'female' && p.marital_status === 'currently married' },
-  { key: 'covid_vaccine', q: 34, label: 'COVID vaccine' },
+  { key: 'covid_vaccine', q: 34, label: 'Place of COVID vaccination' },
   { key: 'bank_accounts', q: 35, label: 'Bank accounts' },
   { key: 'mobile', q: 36, label: 'Mobile number', digits: 10 },
   { key: 'aadhaar', q: 37, label: 'Aadhaar number', digits: 12 },
   { key: 'voter_id', q: 38, label: 'Voter ID', when: adult },
-  { key: 'passport', q: 39, label: 'Passport' },
-  { key: 'driving_licence', q: 40, label: 'Driving licence', when: adult },
+  { key: 'passport', q: 39, label: 'Indian passport number' },
+  { key: 'driving_licence', q: 40, label: 'Has a driving licence', when: adult },
 ];
 
 export const KEYS = FIELDS.map((f) => f.key);

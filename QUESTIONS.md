@@ -1,11 +1,9 @@
 # The 40 census questions (population enumeration, Census 2027)
 
-**Where this comes from.** The question titles and answer options below are translated from a helper app that a primary school teacher in Uttar Pradesh built for his own census duty: [ptiwari537-wq/CENSUS-2027-ENUMERATOR](https://github.com/ptiwari537-wq/CENSUS-2027-ENUMERATOR), read on 27 Nov 2026. The Hindi titles are his. The English is ours.
-
-**How far to trust it.**
-- The order and topics of all 40 questions match a second teacher-built app ([Sumit-K-The-Developer/census2027](https://github.com/Sumit-K-The-Developer/census2027)) and the list news outlets published when the government notified the questions on 14 Aug 2026.
-- The answer options are less certain. The two apps differ in places (listed at the end), and neither is the official schedule. Check options against the official enumerator manual before relying on them.
-- His app carries no licence and says all rights are reserved, so we use it as a reference for facts only and copy none of its code.
+**Where this comes from.**
+- **The 40 item titles are official.** They were checked on 28 Nov 2026 against the Gazette of India notification S.O. 4505(E) dated 14 Aug 2026 (Ministry of Home Affairs, Office of the Registrar General, India), published on the census website: [catalog record](https://censusindia.gov.in/nada/index.php/catalog/47163) and [PDF](https://censusindia.gov.in/nada/index.php/catalog/47163/download/51410/GAZ_NOTIFICATION_15.pdf). The same list is on the official [Census Questions page](https://censusindia.gov.in/census.website/en/CENSUS_ques). The official title of each item is given in the last section of this file.
+- **The answer options and sub-parts are not official.** The gazette gives titles only. The form with its answer codes and the enumerator manual were not public when we looked (the census site listed only a tender for printing the manuals). The options below are translated from a helper app that a primary school teacher in Uttar Pradesh built for his own census duty: [ptiwari537-wq/CENSUS-2027-ENUMERATOR](https://github.com/ptiwari537-wq/CENSUS-2027-ENUMERATOR), read on 27 Nov 2026, and compared with a second teacher-built app ([Sumit-K-The-Developer/census2027](https://github.com/Sumit-K-The-Developer/census2027)). Check them against the official manual before relying on them.
+- His app carries no licence and says all rights are reserved, so we use it as a reference for facts only and copy none of its code. The Hindi titles in brackets are from the gazette's Hindi text or his app; the English is ours unless marked official.
 
 Every question is asked for each person in the household.
 
@@ -44,8 +42,8 @@ Every question is asked for each person in the household.
 20. **Occupation** (व्यवसाय). Plantation, livestock, forestry, fishing, hunting and related; manufacturing; construction; services; other.
 21. **Nature of industry, trade or service** (उद्योग, व्यापार अथवा सेवा का स्वरूप). Service, trade, industry, other.
 22. **Class of worker** (कर्मी का वर्ग). Employer, own-account worker, employee, family worker.
-23. **Non-economic activity, for non-workers** (गैर-आर्थिक कार्यकलाप). Student, household duties, dependent, pensioner, rentier, other.
-24. **Seeking or available for work** (काम की खोज में अथवा काम के लिए उपलब्ध). Yes full-time, yes part-time, no.
+23. **Non-economic activity, for marginal, semi-marginal and non-workers** (गैर-आर्थिक कार्यकलाप). Student, household duties, dependent, pensioner, rentier, other.
+24. **Seeking or available for work, for marginal, semi-marginal and non-workers** (काम की खोज में अथवा काम के लिए उपलब्ध). Yes full-time, yes part-time, no.
 25. **Travel to place of work** (कार्यस्थल तक की यात्रा). 25a distance in km and travel time. 25b mode: on foot, bicycle, two-wheeler, car or jeep or van, tempo or autorickshaw or taxi, bus, train or metro, water transport, other, no travel.
 
 ## Moving
@@ -56,7 +54,7 @@ Every question is asked for each person in the household.
 29. **Years lived in this village or town since moving** (निवास की अवधि).
 30. **Permanent address** (स्थायी निवास स्थान का पता). Same as present address, same as the head's, or another address: state, district, village or town, house number and locality.
 
-## Children (asked of women in specified groups)
+## Children (31 and 32 for currently married, widowed, divorced and separated women; 33 for currently married women)
 
 31. **Children surviving at present** (वर्तमान में जीवित बच्चों की संख्या). Sons, daughters.
 32. **Children ever born alive** (कभी भी जीवित पैदा हुए बच्चों की संख्या). Sons, daughters.
@@ -64,13 +62,13 @@ Every question is asked for each person in the household.
 
 ## Other
 
-34. **COVID-19 vaccination** (कोविड-19 का टीकाकरण). Vaccinated or not, and whether in India or outside.
+34. **Place of COVID-19 vaccination** (कोविड-19 टीकाकरण का स्थान). The official title asks for the place. We record vaccinated or not, and whether in India or outside; the official options are not known to us.
 35. **Total number of bank accounts** (बैंक खातों की कुल संख्या).
 36. **Mobile number**, if available (10 digits).
 37. **Aadhaar number**, if available (12 digits).
 38. **Voter ID number**, if available.
-39. **Indian passport number**, if available.
-40. **Driving licence number**, if available.
+39. **Passport number**, if the person holds an Indian passport.
+40. **Availability of a driving licence** (ड्राइविंग लाइसेंस की उपलब्धता). Yes or no. The gazette asks only whether the person has one, not its number, so the app does not record the number.
 
 ## Where the two teacher-built apps differ
 
@@ -79,3 +77,46 @@ Every question is asked for each person in the household.
 - **Question 16, attending.** One app has the nine options above. The other asks a plain yes or no.
 - **Question 34, vaccination.** One app records yes or no and India or abroad. The other asks where the vaccine was taken, with a "type of centre" list.
 - **Question 8, nationality.** One app has Indian or other. The other lists specific nationalities.
+
+## The official titles, as printed in the gazette (S.O. 4505(E), 14 Aug 2026)
+
+1. Name of the person
+2. Relationship to head
+3. Sex
+4. Date of Birth and Age (in completed years)
+5. Current Marital Status
+6. Age at Marriage (in completed years)
+7. Spouse Name
+8. Nationality as declared
+9. Religion
+10. Scheduled Caste (SC)/ Scheduled Tribe (ST)/Caste
+11. Father's Particulars
+12. Mother's Particulars
+13. Disability
+14. Mother Tongue and other languages known
+15. Literacy and digital literacy status
+16. Status of attendance in educational institution
+17. Highest educational level attained and Stream/Discipline
+18. Worked any time during last year
+19. Category of economic activity
+20. Occupation
+21. Nature of industry, trade or service
+22. Class of worker
+23. Non-economic activity (for marginal, semi-marginal and non-worker)
+24. Seeking or available for work (for marginal, semi-marginal and non-worker)
+25. Travel to place of work
+26. Birth place
+27. Place of last residence
+28. Reason for migration
+29. Duration of stay in this village/town since last migration
+30. Permanent Residential Address
+31. Number of children surviving at present (for currently married, widowed, divorced and separated women only)
+32. Number of children ever born alive (for currently married, widowed, divorced and separated women only)
+33. Number of children born alive during last one year (for currently married women only)
+34. Place of Covid-19 Vaccination
+35. Total number of Bank Accounts
+36. Mobile Number (if available)
+37. Aadhaar Number (if available)
+38. Voter ID Number (if available)
+39. Passport Number (if Indian Passport holder)
+40. Availability of Driving License
