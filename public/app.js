@@ -1,6 +1,6 @@
-import { FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, progress, applyUpdates, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+import { FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, progress, applyUpdates, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
-import { DEMO } from './demo.js';
+import { DEMO, DEMO_HOUSE } from './demo.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -26,6 +26,12 @@ const state = {
   firstClip: null, // the first clip of the visit, which may turn out to be the introduction
   intro: null,     // the introduction as sound samples, kept in memory for this visit so the enumerator's voice can be recognised
   fresh: {},       // fields filled by the latest stretch, shown in green
+  sources: {},     // for each person and field, the part of the conversation it came from (this visit only, never saved)
+  stage: '',       // what the app is doing with the last thing heard: 'heard', 'understanding', 'filled' or 'nothing'
+  stageCount: 0,   // how many answers the last stretch filled
+  skip: 0,         // how far the enumerator has stepped through the questions still to ask
+  showTalk: false, // whether the whole conversation is open, or only its latest line
+  answer: null,    // the answer opened for a closer look: { personId, key }
   open: {},        // which person cards the enumerator has opened or closed
   config: { llm: true, stt: true }, // replaced by what the server says once it answers
   listening: false,
@@ -37,9 +43,12 @@ const state = {
   demoPart: 'talk', // then 'followUp', then 'done'
   household: null, // which house the sheet on screen belongs to
   saved: [],       // every household kept on this phone
+  held: {},        // for each household, how many clips are waiting on this phone for a connection
+  catching: false, // the waiting clips are being read into the sheet now
   viewing: false,  // true when the page shows a sheet shared by code
 };
-const PAGES = ['homes', 'talk', 'ask', 'sheet', 'share']; // in the order a visit goes through them
+const PAGES = ['homes', 'talk', 'ask', 'share']; // in the order a visit goes through them
+const STAGE_MS = 4000; // how long the mic or the line stays green after answers land
 
 // ---------- households saved on this phone ----------
 
@@ -69,15 +78,172 @@ function saveHousehold() {
   const home = state.household;
   const record = { ...home, persons: state.persons };
   const at = state.saved.findIndex((h) => h.id === home.id);
-  const empty = !state.persons.length && !home.house && !home.building && !home.block;
+  const empty = !state.persons.length && !home.house && !home.building && !home.block && !state.held[home.id];
   if (at >= 0 && empty) state.saved.splice(at, 1);
   else if (at >= 0) state.saved[at] = record;
   else if (!empty) state.saved.unshift(record);
   else return;
   storeHouseholds();
 }
+
+// ---------- recordings kept while there is no connection ----------
+
+// With no signal a clip cannot be turned into text, so it waits in the phone's own
+// storage (IndexedDB, which can hold sound), tagged with its household. Once a clip
+// has been read into the sheet it is deleted.
+let clipStore;
+function clips(mode) {
+  clipStore ||= new Promise((resolve, reject) => {
+    const open = indexedDB.open('gintighar', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('clips', { autoIncrement: true });
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  return clipStore.then((db) => db.transaction('clips', mode).objectStore('clips'));
+}
+const done = (request) => new Promise((resolve, reject) => {
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+
+// Every waiting clip as { key, home, bytes, type, first, faint }, oldest first.
+async function heldClips() {
+  const store = await clips('readonly');
+  const [keys, values] = await Promise.all([done(store.getAllKeys()), done(store.getAll())]);
+  return values.map((value, i) => ({ key: keys[i], ...value }));
+}
+
+async function holdClip(home, clip, first, faint) {
+  try {
+    const bytes = await clip.arrayBuffer();
+    await done((await clips('readwrite')).add({ home, bytes, type: clip.type, first, faint }));
+    state.held[home] = (state.held[home] || 0) + 1;
+  } catch {
+    notice(t('heldFull'));
+  }
+  drawTranscript(); // the start card gives way to the note about what is waiting
+  render();
+}
+
+// Deletes waiting clips: the ones with these keys, or every clip of the households given.
+async function dropClips(keys, homes = []) {
+  try {
+    const all = await heldClips();
+    const store = await clips('readwrite');
+    for (const clip of all) {
+      if (!keys.includes(clip.key) && !homes.includes(clip.home)) continue;
+      store.delete(clip.key);
+      state.held[clip.home] = Math.max(0, (state.held[clip.home] || 0) - 1);
+    }
+  } catch { /* nothing could be read, so nothing was there to delete */ }
+}
+
 let stopListening = null;
 let demoTimers = []; // the demo visit's lines still waiting to play
+let stageTimer = null;
+let sound = null;    // made on the first tap, as a browser only allows sound after one
+
+// ---------- telling the enumerator what happened, without making them look ----------
+
+// What the app is doing with the last thing it heard. It shows as the colour of
+// the mic and of the recording line, and is read out to a screen reader.
+function setStage(stage, count = 0) {
+  clearTimeout(stageTimer);
+  state.stage = stage;
+  state.stageCount = count;
+  if (stage === 'filled' || stage === 'nothing') stageTimer = setTimeout(() => setStage(''), STAGE_MS);
+  $('stage').textContent = { heard: t('stageHeard'), understanding: t('stageUnderstanding'), filled: t('stageFilled', { n: count }), nothing: t('stageNothing') }[stage] || '';
+  $('dock').dataset.stage = stage;
+}
+
+// The recording line, inside the dark pill the mic becomes: three overlapping waves in
+// saffron, blue and green that swell with the voice and lie nearly flat in silence. It
+// turns green for a moment when answers land, and ripples by itself while the app is
+// working something out.
+let waveFrame = null;
+let waveHeard = 0;  // the latest sound level, from 0 to 1
+let waveShown = 0;  // the level the line is drawn at, which eases towards waveHeard
+let wavePhase = 0;
+function drawWave() {
+  const canvas = $('wave');
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const sharp = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(width * sharp)) {
+    canvas.width = Math.round(width * sharp);
+    canvas.height = Math.round(height * sharp);
+  }
+  const pen = canvas.getContext('2d');
+  pen.setTransform(sharp, 0, 0, sharp, 0, 0);
+  pen.clearRect(0, 0, width, height);
+  // With no sound level to go on (the browser's own listening), or while working, the line ripples gently.
+  const target = state.stage === 'understanding' || !state.config.stt ? 0.3 + 0.15 * Math.sin(wavePhase / 3) : waveHeard;
+  waveShown += (target - waveShown) * 0.18;
+  wavePhase += 0.07 + waveShown * 0.2;
+  $('dock').style.setProperty('--level', waveShown.toFixed(2)); // the glow around the pill follows the voice too
+  const colours = state.stage === 'filled' ? ['#4ade80', '#86efac', '#4ade80'] : ['#fb923c', '#60a5fa', '#4ade80'];
+  const reach = (height / 2 - 3) * (0.06 + 0.94 * waveShown);
+  colours.forEach((colour, layer) => {
+    pen.beginPath();
+    for (let x = 0; x <= width; x += 2) {
+      const along = x / width;
+      const pinned = Math.sin(Math.PI * along); // held flat at both ends
+      const y = height / 2 + Math.sin(along * Math.PI * (2 + layer * 1.3) + wavePhase * (1 + layer * 0.35) + layer * 2) * reach * pinned * (1 - layer * 0.22);
+      if (x === 0) pen.moveTo(x, y);
+      else pen.lineTo(x, y);
+    }
+    pen.strokeStyle = colour;
+    pen.globalAlpha = 0.9 - layer * 0.15;
+    pen.lineWidth = 3 - layer * 0.5;
+    pen.lineCap = 'round';
+    pen.stroke();
+  });
+  pen.globalAlpha = 1;
+}
+
+function animateWave() {
+  drawWave();
+  waveFrame = requestAnimationFrame(animateWave);
+}
+
+// A soft tick and a short buzz when answers land, so the enumerator can keep
+// looking at the family. Two lower notes mean one of them needs checking.
+function chime(needsChecking) {
+  try {
+    sound ||= new AudioContext();
+    for (const [pitch, at] of needsChecking ? [[330, 0], [262, 0.16]] : [[880, 0]]) {
+      const note = sound.createOscillator();
+      const volume = sound.createGain();
+      const from = sound.currentTime + at;
+      note.frequency.value = pitch;
+      volume.gain.setValueAtTime(0.0001, from);
+      volume.gain.exponentialRampToValueAtTime(0.12, from + 0.01);
+      volume.gain.exponentialRampToValueAtTime(0.0001, from + 0.12);
+      note.connect(volume).connect(sound.destination);
+      note.start(from);
+      note.stop(from + 0.14);
+    }
+    // A browser refuses to buzz until the screen has been tapped once.
+    if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(needsChecking ? [40, 60, 40] : 30);
+  } catch { /* no sound on this phone: the screen still shows it */ }
+}
+
+// Called when a stretch of talk has changed the sheet. `changed` lists the fields
+// per person, and `turns` is that stretch of the conversation.
+function landed(changed, turns) {
+  let count = 0;
+  let needsChecking = false;
+  for (const [id, keys] of Object.entries(changed)) {
+    const person = state.persons.find((p) => p.id === id);
+    for (const key of keys) {
+      count += 1;
+      (state.sources[id] ||= {})[key] = { turns };
+      if (person && (needsReview(person, key) || looksWrong(FIELDS.find((f) => f.key === key), person[key]))) needsChecking = true;
+    }
+  }
+  setStage(count ? 'filled' : 'nothing', count);
+  if (count) chime(needsChecking);
+}
 
 // ---------- drawing ----------
 
@@ -88,32 +254,79 @@ function note(text) {
   return p;
 }
 
-// Swap a chip for an input so the enumerator can correct an answer by hand.
-function editField(personId, field, chip) {
-  const options = ENUMS[field.key];
-  const input = document.createElement(options ? 'select' : 'input');
-  if (options) for (const option of ['', ...options]) input.add(new Option(option || '—', option));
+// One line of the conversation as a bubble.
+function bubble(line) {
+  // A line Claude has not read yet has no speaker and shows as plain text.
+  const p = el('p', `turn ${line.who ? line.who.toLowerCase() : 'raw'}`);
+  if (line.who === 'Enumerator') p.append(el('small', '', state.enumerator ? `${state.enumerator} · ${t('enumerator')}` : t('enumerator')));
+  else if (line.who === 'Family') p.append(el('small', '', t('family')));
+  p.append(line.who === 'Note' ? t('noted', { name: line.name }) : line.text);
+  return p;
+}
+
+// Opens one answer for a closer look: the words it came from, and a way to
+// correct it by hand. A wrong census answer is worse than an empty one, so the
+// enumerator should be able to check any of them in one tap.
+function openAnswer(personId, field) {
   const person = state.persons.find((p) => p.id === personId);
-  input.value = person?.[field.key] || '';
-  input.className = 'edit';
-  input.setAttribute('aria-label', t(`f.${field.key}`));
-  let saved = false;
-  const save = () => {
-    if (saved) return;
-    saved = true;
-    const target = state.persons.find((p) => p.id === personId);
-    const value = input.value.trim();
-    if (target && value) target[field.key] = value;
-    else if (target) delete target[field.key];
-    input.remove();
-    render();
-  };
-  input.addEventListener('change', save);
-  input.addEventListener('blur', save);
-  input.addEventListener('keydown', (event) => event.key === 'Enter' && save());
-  chip.replaceWith(input);
-  input.focus();
-  if (!options) input.select();
+  if (!person) return;
+  const value = person[field.key];
+  state.answer = { personId, key: field.key };
+  $('answerWho').textContent = person.name || t('newMember');
+  $('answerLabel').textContent = value ? `${t(`f.${field.key}`)}: ${value}` : t(`f.${field.key}`);
+  $('answerQuestion').textContent = `Q${field.q} · ${t(`q.${field.key}`)}`;
+
+  $('answerReview').hidden = !needsReview(person, field.key);
+  const source = state.sources[personId]?.[field.key];
+  const box = $('answerSource');
+  box.textContent = '';
+  if (value && source?.byHand) box.append(el('small', '', t('answerByHand')));
+  else if (value && source?.turns?.length) box.append(el('small', '', t('answerHeard')), ...source.turns.map(bubble));
+  else if (value) box.append(el('small', '', t('answerNoSource')));
+
+  // A question with fixed answers gets one button per answer. Anything else is typed.
+  const options = ENUMS[field.key];
+  const choices = $('answerChoices');
+  choices.textContent = '';
+  for (const option of options || []) {
+    const choice = el('button', 'choice' + (value === option ? ' on' : ''), option);
+    choice.type = 'button';
+    choice.addEventListener('click', () => setAnswer(option));
+    choices.append(choice);
+  }
+  $('answerForm').hidden = Boolean(options);
+  $('answerInput').value = value || '';
+  $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
+  $('answerClear').hidden = !value;
+  $('answer').hidden = false;
+  if (!options) $('answerInput').focus();
+}
+
+function closeAnswer() {
+  $('answer').hidden = true;
+  state.answer = null;
+}
+
+// Sets, or with nothing given clears, the answer that is open. An answer the
+// enumerator has set by hand has been checked, so it is no longer in question.
+function setAnswer(value) {
+  const { personId, key } = state.answer;
+  const person = state.persons.find((p) => p.id === personId);
+  const clean = (value || '').trim();
+  if (person && clean) person[key] = clean;
+  else if (person) delete person[key];
+  if (person) setReview(person, key, false);
+  (state.sources[personId] ||= {})[key] = { byHand: true };
+  closeAnswer();
+  render();
+}
+
+// The enumerator has checked an answer the app was unsure of, and it is right.
+function confirmAnswer() {
+  const person = state.persons.find((p) => p.id === state.answer.personId);
+  if (person) setReview(person, state.answer.key, false);
+  closeAnswer();
+  render();
 }
 
 function el(tag, className, text) {
@@ -127,12 +340,14 @@ function el(tag, className, text) {
 function fieldChip(person, field, editable, fresh) {
   const value = person[field.key];
   const wrong = looksWrong(field, value);
-  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh ? ' new' : '') + (wrong ? ' warn' : ''));
+  const unsure = needsReview(person, field.key);
+  // An answer to check is red, and says so in words as well as colour.
+  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh ? ' new' : '') + (wrong || unsure ? ' review' : ''));
   if (editable) chip.type = 'button';
   const label = t(`f.${field.key}`);
-  if (value) chip.append(`${label}: `, el('b', '', value), wrong ? ` ${t('digits', { n: field.digits })}` : '');
+  if (value) chip.append(`${label}: `, el('b', '', value), wrong ? ` ${t('digits', { n: field.digits })}` : '', unsure ? el('i', '', t('check')) : '');
   else chip.textContent = `+ ${label}`;
-  if (editable) chip.addEventListener('click', () => editField(person.id, field, chip));
+  if (editable) chip.addEventListener('click', () => openAnswer(person.id, field));
   return chip;
 }
 
@@ -150,7 +365,10 @@ function personCard(person, editable) {
   if (editable) summary.addEventListener('click', () => { state.open[person.id] = !card.open; });
   const who = el('div', 'who');
   who.append(el('strong', '', person.name || t('newMember')), el('span', '', [person.age && t('years', { n: person.age }), person.relation].filter(Boolean).join(' · ')));
-  summary.append(el('span', 'avatar', (person.name || '?')[0].toUpperCase()), who, el('span', 'count' + (done === required.length ? ' full' : ''), t('ofCount', { a: done, b: required.length })));
+  const counts = el('div', 'counts');
+  counts.append(el('span', 'count' + (done === required.length ? ' full' : ''), t('ofCount', { a: done, b: required.length })));
+  if (person.review?.length) counts.append(el('span', 'count review', t('toCheck', { n: person.review.length })));
+  summary.append(el('span', 'avatar', (person.name || '?')[0].toUpperCase()), who, counts);
   // While the card is folded, what was just heard about this person still shows.
   const freshFields = FIELDS.filter((f) => freshKeys.includes(f.key));
   if (freshFields.length) {
@@ -221,46 +439,30 @@ function drawAsk() {
     box.append(note(t('askDone')));
     return;
   }
-  // The first gap also shows on the Talk page, as the next thing to ask.
-  const field = everyone[0] || people[0].fields[0];
-  $('nextWho').textContent = `${t('askNext')} · ${everyone.length ? t('wholeFamily') : people[0].person.name || t('newMember')}`;
-  $('nextText').textContent = t(`q.${field.key}`);
+  // One gap at a time also shows at the top of the visit, as the next thing to ask.
+  // The arrow beside it steps on to the following one.
+  const asks = [
+    ...everyone.map((field) => ({ who: t('wholeFamily'), field })),
+    ...people.flatMap(({ person, fields }) => fields.map((field) => ({ who: person.name || t('newMember'), field }))),
+  ];
+  const at = state.skip % asks.length;
+  $('nextWho').textContent = `${t('askNext')} · ${asks[at].who} · ${at + 1}/${asks.length}`;
+  $('nextText').textContent = t(`q.${asks[at].field.key}`);
   $('next').hidden = false;
   if (everyone.length) box.append(askRow('ask:family', t('wholeFamily'), everyone, true));
   for (const { person, fields } of people) box.append(askRow(`ask:${person.id}`, person.name || t('newMember'), fields, !box.children.length));
 }
 
+// The conversation stays out of the way, so the screen belongs to the sheet.
+// The button beside the mic opens it, with the box for typing.
 function drawTranscript() {
-  // Until something is said, the start card shows in place of the conversation.
-  $('welcome').hidden = Boolean(state.lines.length);
-  $('heard').hidden = !state.lines.length;
+  // Until something is said or filled, the start card shows.
+  $('welcome').hidden = Boolean(state.lines.length || state.persons.length || state.held[state.household.id]);
+  $('talkBtn').classList.toggle('on', state.showTalk);
+  $('talkPanel').hidden = !state.showTalk;
   $('heard').textContent = '';
-  for (const line of state.lines.slice(-30)) {
-    // A line Claude has not read yet has no speaker and shows as plain text.
-    const p = el('p', `turn ${line.who ? line.who.toLowerCase() : 'raw'}`);
-    if (line.who === 'Enumerator') p.append(el('small', '', state.enumerator ? `${state.enumerator} · ${t('enumerator')}` : t('enumerator')));
-    else if (line.who === 'Family') p.append(el('small', '', t('family')));
-    p.append(line.who === 'Note' ? t('noted', { name: line.name }) : line.text);
-    $('heard').append(p);
-  }
+  for (const line of state.lines.slice(-30)) $('heard').append(bubble(line));
   $('heard').scrollTop = $('heard').scrollHeight;
-}
-
-// On the Talk page, what the latest stretch of talk put on the sheet, so the
-// enumerator sees it fill without leaving the conversation.
-function drawNoted() {
-  const box = $('noted');
-  box.textContent = '';
-  for (const person of state.persons) {
-    const keys = state.fresh[person.id] || [];
-    const fields = FIELDS.filter((f) => keys.includes(f.key) && person[f.key]);
-    if (!fields.length) continue;
-    const row = el('div');
-    row.append(el('strong', '', person.name || t('newMember')));
-    for (const field of fields) row.append(fieldChip(person, field, false, true));
-    box.append(row);
-  }
-  box.hidden = !box.children.length;
 }
 
 // The Homes page: every household saved on this phone, newest first.
@@ -271,6 +473,7 @@ function drawHomes() {
   $('homesCount').textContent = state.saved.length ? t('homesCount', { a: state.saved.length, b: people }) : '';
   $('homesTab').textContent = state.saved.length || '';
   $('exportBtn').hidden = $('deleteAllBtn').hidden = !state.saved.length;
+  $('fillAllBtn').hidden = !state.config.stt || !Object.values(state.held).some(Boolean);
   if (!state.saved.length) box.append(note(t('homesEmpty')));
   for (const home of state.saved) {
     const card = el('div', 'home' + (home.id === state.household.id ? ' current' : ''));
@@ -282,6 +485,9 @@ function drawHomes() {
       el('strong', '', [home.house && t('houseLabel', { n: home.house }), head?.name || t('noHead')].filter(Boolean).join(' · ')),
       el('span', '', t('peopleFilled', { a: home.persons.length, b: done, c: total })),
     );
+    const toCheck = home.persons.reduce((sum, p) => sum + (p.review?.length || 0), 0);
+    if (toCheck) open.append(el('span', 'tocheck', t('toCheck', { n: toCheck })));
+    if (state.held[home.id]) open.append(el('span', 'waiting', t('heldWaiting', { n: state.held[home.id] })));
     open.addEventListener('click', () => openHousehold(home.id));
     // Tap the mark once the household has been typed into the official app.
     const mark = el('button', `mark ${home.status}`, t(home.status));
@@ -298,6 +504,7 @@ function drawHomes() {
       if (!confirm(t('deleteHouseConfirm'))) return;
       state.saved = state.saved.filter((h) => h.id !== home.id);
       storeHouseholds();
+      dropClips([], [home.id]);
       if (home.id === state.household.id) clearVisit();
       drawTranscript();
       render();
@@ -322,10 +529,15 @@ function render() {
   for (const [id, key] of [['houseNo', 'house'], ['buildingNo', 'building'], ['blockNo', 'block']]) {
     if (document.activeElement !== $(id)) $(id).value = state.household[key];
   }
-  // Leave the sheet alone while the enumerator is typing a correction.
-  if (!document.querySelector('.edit')) drawSheet($('sheet'), true);
+  // With no connection the recording waits on the phone. The house can still be numbered, and the next one started.
+  const waiting = state.held[state.household.id] || 0;
+  $('held').hidden = !waiting;
+  $('held').textContent = t(state.catching ? 'heldFilling' : 'heldNote', { n: waiting });
+  $('nextHeldBtn').hidden = !waiting || Boolean(state.persons.length);
+  $('house').hidden = !state.persons.length && !waiting;
+  $('sheet').hidden = !state.persons.length && !state.lines.length;
+  drawSheet($('sheet'), true);
   drawAsk();
-  drawNoted();
   const { done, total } = progress(state.persons);
   $('progress').textContent = total ? t('left', { n: total - done }) : '';
   $('askCount').textContent = total ? total - done : '';
@@ -333,12 +545,17 @@ function render() {
   $('meter').hidden = !total;
   $('meterText').textContent = t('filled', { a: done, b: total });
   $('meterBar').style.width = `${total ? (done / total) * 100 : 0}%`;
-  const idle = state.enumerator || state.lines.length ? t('micStart') : t('micIntro');
-  const micLabel = state.listening ? t('micOn') : idle;
   $('enumerator').textContent = state.enumerator ? `${state.enumerator} · ${t(state.intro ? 'voiceKnown' : 'enumerator')}` : '';
-  $('mic').setAttribute('aria-label', micLabel);
-  $('mic').classList.toggle('on', state.listening);
-  $('status').textContent = state.filling ? t('filling') : '';
+  // The mic starts the recording. While it runs, the same button is a small pill with the line in it, and stops it.
+  $('mic').setAttribute('aria-label', state.listening ? t('micOn') : state.enumerator || state.lines.length ? t('micStart') : t('micIntro'));
+  $('dock').classList.toggle('listening', state.listening);
+  if (state.listening && !waveFrame) animateWave();
+  if (!state.listening && waveFrame) {
+    cancelAnimationFrame(waveFrame);
+    waveFrame = null;
+    waveHeard = waveShown = 0;
+    $('dock').style.removeProperty('--level');
+  }
   $('readBtn').hidden = $('finishBtn').hidden = $('toSheet').hidden = !state.persons.length;
   // Once the enumerator is known, the start card stops asking for an introduction.
   $('introBlock').hidden = Boolean(state.enumerator);
@@ -442,6 +659,8 @@ async function fill() {
   const utterance = batch.map((line) => (line.voice ? `[${line.voice}] ${line.text}` : line.text)).join(' ');
   state.waiting = [];
   state.filling = true;
+  const home = state.household.id;
+  setStage('understanding');
   render();
   let ok = false;
   try {
@@ -451,39 +670,50 @@ async function fill() {
       body: JSON.stringify({ persons: state.persons, context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator }),
     });
     const data = await reply.json();
+    if (state.household.id !== home) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
     if (!reply.ok) throw new Error(data.message || 'The server could not process that.');
+    // Whatever was filled from talk the phone could barely hear needs checking, all of it.
+    if (batch.some((line) => line.faint)) {
+      for (const update of data.updates) update.unsure = Object.keys(update);
+    }
     const result = applyUpdates(state.persons, data.updates, data.remove_ids);
     state.persons = result.persons;
     state.fresh = result.changed;
     state.read += ` ${utterance}`;
+    let stretch = batch;
     if (data.turns?.length) {
       // Swap what was heard for the same words split into questions and answers.
-      const turns = data.turns.map((t) => ({ who: t.who === 'enumerator' ? 'Enumerator' : 'Family', text: t.text }));
-      state.lines.splice(state.lines.indexOf(batch[0]), batch.length, ...turns);
+      stretch = data.turns.map((turn) => ({ who: turn.who === 'enumerator' ? 'Enumerator' : 'Family', text: turn.text }));
+      state.lines.splice(state.lines.indexOf(batch[0]), batch.length, ...stretch);
       drawTranscript();
     }
+    landed(result.changed, stretch);
     meet(data.enumerator_name);
     state.firstClip = null; // only the very first thing said can be the introduction
     notice('');
     ok = true;
   } catch (error) {
+    setStage('');
     state.waiting.unshift(...batch); // try again together with the next thing heard
     notice(error.message);
+  } finally {
+    state.filling = false;
   }
-  state.filling = false;
   render();
   if (ok) fill();
 }
 
 // `said` is one or more pieces of the conversation: { text, voice }. voice is
 // 'enumerator' or 'family…' when the speech service recognised whose voice it is.
-function understand(said) {
+// `faint` is true when the clip they came from was hard to hear.
+function understand(said, faint) {
   const lines = [];
   for (const { text, voice } of said) {
     const clean = (text || '').trim();
     if (!clean) continue;
     const line = heard(clean, voice && (voice === 'enumerator' ? 'Enumerator' : 'Family'));
     line.voice = voice;
+    line.faint = faint;
     lines.push(line);
   }
   if (!lines.length) return;
@@ -498,13 +728,17 @@ function understand(said) {
 function playDemo() {
   const lines = DEMO[state.demoPart];
   $('demoBtn').disabled = true;
+  if (state.demoPart === 'talk') Object.assign(state.household, DEMO_HOUSE);
   demoTimers = lines.map((line, i) => setTimeout(() => {
-    heard(line.heard, line.who);
+    const said = heard(line.heard, line.who);
     meet(line.enumerator);
     if (line.updates) {
       const result = applyUpdates(state.persons, line.updates);
       state.persons = result.persons;
       state.fresh = result.changed;
+      // The question just before an answer belongs to the same part of the conversation.
+      const before = lines[i - 1]?.who === 'Enumerator' ? [{ who: 'Enumerator', text: lines[i - 1].heard }] : [];
+      landed(result.changed, [...before, said]);
     }
     if (i === lines.length - 1) {
       $('demoBtn').disabled = false;
@@ -548,6 +782,103 @@ function listenWithBrowser() {
   };
 }
 
+// One clip as pieces of conversation, ready for understand(). It fails with `later`
+// true when there was no connection to do it with (try again another time), and
+// false when the speech service would not take the clip (it never will).
+async function transcribe(clip, first) {
+  if (first) state.firstClip = clip;
+  if (!state.filling) setStage('heard');
+  const voices = state.intro && await transcribeWithVoices(clip);
+  if (voices) return voices.turns.map((turn) => ({ text: turn.text, voice: turn.who }));
+  let reply;
+  let data;
+  try {
+    reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': clip.type }, body: clip });
+    data = await reply.json();
+  } catch {
+    throw Object.assign(new Error(t('noServer')), { later: true });
+  }
+  if (reply.ok) return [{ text: data.transcript }];
+  const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
+  throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later });
+}
+
+// A clip that has just been recorded. With no connection it is kept on the phone. So is
+// a clip that arrives while earlier ones are still waiting, so the order holds.
+async function clipRecorded(clip, first, faint) {
+  const home = state.household.id;
+  if (!navigator.onLine || state.held[home]) {
+    await holdClip(home, clip, first, faint);
+    fillHeld();
+    return;
+  }
+  try {
+    understand(await transcribe(clip, first), faint);
+  } catch (error) {
+    if (error.later) await holdClip(home, clip, first, faint);
+    else notice(error.message);
+  }
+}
+
+const idle = (busy) => new Promise((resolve) => {
+  const check = () => (busy() ? setTimeout(check, 150) : resolve());
+  check();
+});
+
+// Back online: reads the waiting clips of the household on screen into its sheet,
+// oldest first, deleting each once Claude has read it. It stops at the first clip
+// that cannot be done yet and tries again later.
+async function fillHeld() {
+  const home = state.household.id;
+  if (state.catching || !state.held[home] || !state.config.stt || !navigator.onLine) return;
+  state.catching = true;
+  render();
+  let stuck = false;
+  try {
+    for (const item of (await heldClips()).filter((clip) => clip.home === home)) {
+      const before = state.lines.length;
+      let said = [];
+      try {
+        said = await transcribe(new Blob([item.bytes], { type: item.type }), item.first);
+      } catch (error) {
+        stuck = error.later;
+      }
+      if (!stuck && state.household.id === home) {
+        understand(said, item.faint);
+        await idle(() => state.filling);
+      }
+      if (state.household.id !== home) return; // the enumerator opened another household: the rest waits
+      if (stuck || state.waiting.length) {
+        // Not read into the sheet: take its words back out, and leave the clip for next time.
+        stuck = true;
+        state.waiting = [];
+        state.lines.splice(before);
+        drawTranscript();
+        break;
+      }
+      await dropClips([item.key]);
+      render();
+    }
+  } catch {
+    stuck = true; // the phone's storage could not be read
+  } finally {
+    state.catching = false;
+    render();
+  }
+  if (!stuck) fillHeld(); // clips recorded in the meantime
+}
+
+// From the Homes page: every household with clips waiting, one after another.
+async function fillAll() {
+  for (const home of state.saved.filter((h) => state.held[h.id])) {
+    if (state.household.id === home.id) fillHeld();
+    else openHousehold(home.id);
+    await idle(() => state.catching);
+    if (state.held[home.id]) break; // still no connection for it
+  }
+  showPage('homes');
+}
+
 // Records the whole visit as a chain of short clips, cut at pauses, because
 // Sarvam's quick endpoint takes clips under 30 seconds. Silent clips are dropped.
 async function listenWithSarvam() {
@@ -557,32 +888,15 @@ async function listenWithSarvam() {
   audio.createMediaStreamSource(stream).connect(meter);
   const samples = new Float32Array(meter.fftSize);
 
-  const send = async (clip, first) => {
-    try {
-      if (first) state.firstClip = clip;
-      const voices = state.intro && await transcribeWithVoices(clip);
-      if (voices) {
-        understand(voices.turns.map((turn) => ({ text: turn.text, voice: turn.who })));
-        return;
-      }
-      const reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': clip.type }, body: clip });
-      const data = await reply.json();
-      if (!reply.ok) throw new Error(data.message || 'Speech recognition failed.');
-      understand([{ text: data.transcript }]);
-    } catch (error) {
-      notice(error.message);
-    }
-  };
-
   let clip;
   let quietFor = 0;
   let faintFor = 0;
   let first = !state.enumerator && !state.lines.length; // nothing said yet, so the first clip should be the introduction
   const startClip = () => {
     const recorder = new MediaRecorder(stream);
-    const mine = { recorder, parts: [], spoke: false, startedAt: Date.now(), first };
+    const mine = { recorder, parts: [], spoke: false, soft: 0, faint: false, startedAt: Date.now(), first };
     recorder.ondataavailable = (event) => mine.parts.push(event.data);
-    recorder.onstop = () => mine.spoke && send(new Blob(mine.parts, { type: recorder.mimeType }), mine.first);
+    recorder.onstop = () => mine.spoke && clipRecorded(new Blob(mine.parts, { type: recorder.mimeType }), mine.first, mine.faint);
     recorder.start();
     clip = mine;
   };
@@ -595,14 +909,16 @@ async function listenWithSarvam() {
       clip.spoke = true;
       quietFor = 0;
       faintFor = 0;
+      clip.soft = 0;
     } else {
       quietFor += TICK_MS;
-      if (level > FAINT) faintFor += TICK_MS;
+      if (level > FAINT) {
+        faintFor += TICK_MS;
+        clip.soft += TICK_MS;
+        if (clip.soft >= FAINT_MS) clip.faint = true; // what comes out of this clip gets marked for checking
+      }
     }
-    // The ring around the mic shows what the phone hears: it grows with the voice,
-    // and turns green once the sound counts as speech.
-    $('mic').style.setProperty('--level', Math.min(1, level / (LOUD * 4)));
-    $('mic').classList.toggle('heard', level > LOUD);
+    waveHeard = Math.min(1, level / (LOUD * 4)); // the line shows what the phone hears
     $('faint').hidden = faintFor < FAINT_MS;
     const age = Date.now() - clip.startedAt;
     const cutAtPause = clip.spoke && age >= (first ? INTRO_MIN_MS : MIN_CLIP_MS) && quietFor >= (first ? INTRO_PAUSE_MS : PAUSE_MS);
@@ -617,8 +933,6 @@ async function listenWithSarvam() {
   return () => {
     clearInterval(timer);
     $('faint').hidden = true;
-    $('mic').style.setProperty('--level', 0);
-    $('mic').classList.remove('heard');
     clip.recorder.stop();
     stream.getTracks().forEach((track) => track.stop());
     audio.close();
@@ -626,6 +940,9 @@ async function listenWithSarvam() {
 }
 
 async function toggleListening() {
+  try {
+    (sound ||= new AudioContext()).resume(); // a tap is what lets the browser play the tick later
+  } catch { /* no sound on this phone */ }
   if (state.listening) {
     stopListening?.();
     state.listening = false;
@@ -683,8 +1000,10 @@ function clearVisit() {
   demoTimers.forEach(clearTimeout);
   demoTimers = [];
   $('demoBtn').disabled = false;
-  Object.assign(state, { persons: [], fresh: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, demoPart: 'talk', household: newHousehold() });
+  Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, demoPart: 'talk', skip: 0, showTalk: false, household: newHousehold() });
   $('says').hidden = true;
+  setStage('');
+  closeAnswer();
 }
 
 // Starts the next household without reloading. The enumerator stays signed in
@@ -708,7 +1027,8 @@ function openHousehold(id) {
   state.persons = persons.map((p) => ({ ...p }));
   drawTranscript();
   render();
-  showPage('sheet');
+  showPage('talk');
+  fillHeld();
 }
 
 function exportAll() {
@@ -722,6 +1042,7 @@ function exportAll() {
 
 function deleteAll() {
   if (!confirm(t('deleteAllConfirm', { n: state.saved.length }))) return;
+  dropClips([], state.saved.map((h) => h.id));
   state.saved = [];
   storeHouseholds();
   clearVisit();
@@ -741,7 +1062,7 @@ function applyLanguage() {
   for (const node of document.querySelectorAll('[data-t-title]')) node.title = t(node.dataset.tTitle);
   for (const pick of document.querySelectorAll('.lang')) pick.value = language();
   $('notice').dataset.hide = t('hide');
-  $('noted').dataset.title = t('justNoted');
+  setStage(state.stage, state.stageCount);
   drawTranscript();
   render();
   if (!$('share').hidden) drawSheet($('shareSheet'), false);
@@ -815,17 +1136,48 @@ async function start() {
     state.config = await (await fetch('/api/config')).json();
     if (!state.config.llm) notice(t('noClaude') + (state.config.stt ? '' : t('noSarvamToo')));
     else if (!state.config.stt) notice(t('noSarvam'));
+    localStorage.setItem('config', JSON.stringify(state.config));
   } catch {
-    state.config = { llm: false, stt: false };
-    notice(t('noServer'));
+    // No connection: carry on with what the server said last time, so the visit can still be recorded.
+    let last = null;
+    try {
+      last = JSON.parse(localStorage.getItem('config'));
+    } catch { /* nothing was remembered */ }
+    state.config = last || { llm: false, stt: false };
+    if (!last) notice(t('noServer'));
   }
+  try {
+    for (const clip of await heldClips()) state.held[clip.home] = (state.held[clip.home] || 0) + 1;
+  } catch { /* this browser has no storage for clips: they are sent as before, and lost with no connection */ }
+  addEventListener('online', fillHeld);
+  setInterval(fillHeld, 20000); // a phone does not always say when the signal is back
 
   for (const tab of document.querySelectorAll('.tabs button')) tab.addEventListener('click', () => showPage(tab.dataset.page));
-  $('next').addEventListener('click', () => showPage('ask'));
-  $('toSheet').addEventListener('click', () => showPage('sheet'));
+  $('nextOpen').addEventListener('click', () => showPage('ask'));
+  $('nextSkip').addEventListener('click', () => {
+    state.skip += 1;
+    drawAsk();
+  });
+  $('toSheet').addEventListener('click', () => showPage('talk'));
+  $('talkBtn').addEventListener('click', () => {
+    // From another page the tap goes to the visit and opens the conversation there.
+    state.showTalk = state.page === 'talk' ? !state.showTalk : true;
+    showPage('talk');
+    drawTranscript();
+  });
+  $('answerClose').addEventListener('click', closeAnswer);
+  $('answerClear').addEventListener('click', () => setAnswer(''));
+  $('answerOk').addEventListener('click', confirmAnswer);
+  $('answer').addEventListener('click', (event) => event.target === $('answer') && closeAnswer()); // a tap outside the card closes it
+  $('answerForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    setAnswer($('answerInput').value);
+  });
   $('newHouseBtn').addEventListener('click', nextHousehold);
   $('exportBtn').addEventListener('click', exportAll);
   $('deleteAllBtn').addEventListener('click', deleteAll);
+  $('fillAllBtn').addEventListener('click', fillAll);
+  $('nextHeldBtn').addEventListener('click', nextHousehold);
   for (const [id, key] of [['houseNo', 'house'], ['buildingNo', 'building'], ['blockNo', 'block']]) {
     $(id).addEventListener('input', () => {
       state.household[key] = $(id).value.trim();
@@ -848,17 +1200,17 @@ async function start() {
     $('typeBox').value = '';
   });
   render();
+  fillHeld();
 }
 
 $('printBtn').addEventListener('click', () => window.print());
 $('notice').addEventListener('click', () => notice(''));
 $('signOut').addEventListener('click', signOut);
-$('loginForm').addEventListener('submit', (event) => {
-  event.preventDefault();
-  openApp(false);
-});
+$('startBtn').addEventListener('click', () => openApp(false));
 for (const pick of document.querySelectorAll('.lang')) {
-  for (const [code, own, english] of LANGS) pick.add(new Option(code === 'en' ? own : `${own} · ${english}`, code));
+  // The picker in the top bar is narrow, so it shows each language's own name alone. The start screen has room for both.
+  const roomy = Boolean(pick.closest('.logincard'));
+  for (const [code, own, english] of LANGS) pick.add(new Option(roomy && code !== 'en' ? `${own} · ${english}` : own, code));
   pick.addEventListener('change', async () => {
     await setLanguage(pick.value);
     applyLanguage();
@@ -866,6 +1218,18 @@ for (const pick of document.querySelectorAll('.lang')) {
 }
 state.household = newHousehold();
 state.saved = loadHouseholds();
+// The demo button is a control for whoever is trying the app out, not part of the app,
+// so on a wide screen it sits beside the phone. On a narrow one that panel is hidden,
+// and the button goes inside the app so the demo can still be played.
+const wideScreen = matchMedia('(min-width: 901px)');
+const placeDemoButton = () => {
+  if (wideScreen.matches) document.querySelector('.stage .about').before($('demoBtn'));
+  else document.querySelector('.page.talk').append($('demoBtn'));
+};
+wideScreen.addEventListener('change', placeDemoButton);
+placeDemoButton();
 await setLanguage(savedLanguage() || 'en');
 applyLanguage();
 start();
+// Lets the app open again with no connection (sw.js keeps a copy of its pages on the phone).
+navigator.serviceWorker?.register('sw.js').catch(() => {});

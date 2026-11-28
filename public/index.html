@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Ginti घर</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <!-- lets a phone add the app to its home screen -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="theme-color" content="#ffffff">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -20,6 +24,8 @@
       <li><strong data-t="s2t"></strong><span data-t="s2"></span></li>
       <li><strong data-t="s3t"></strong><span data-t="s3"></span></li>
     </ol>
+    <!-- Shown when no Claude key is set. On a narrow screen, where this panel is hidden, app.js moves it into the phone. -->
+    <button id="demoBtn" type="button" hidden></button>
     <p class="about" data-t="about"></p>
   </aside>
 
@@ -27,19 +33,16 @@
     <div id="screen" class="screen signedout">
       <div class="glow" aria-hidden="true"><i></i></div>
 
-      <!-- A stand-in for a real sign-in: any ID opens the app and nothing is checked. -->
+      <!-- Where a real sign-in would go. For now it is one tap. -->
       <section id="login" class="login">
         <img class="logo" src="logo.svg" alt="">
         <p class="loginname">Ginti घर</p>
         <p class="logintag" data-t="tagline"></p>
-        <form id="loginForm" class="logincard">
-          <h2 data-t="loginTitle"></h2>
-          <label><span data-t="loginId"></span><input id="loginId" autocomplete="off" placeholder="EN-2027-0001"></label>
-          <label><span data-t="loginPin"></span><input id="loginPin" type="password" inputmode="numeric" autocomplete="off" placeholder="••••"></label>
+        <div class="logincard">
           <label><span data-t="language"></span><select class="lang" data-t-aria="language"></select></label>
-          <button type="submit" class="primary" data-t="loginBtn"></button>
-          <p class="hint" data-t="loginNote"></p>
-        </form>
+          <button id="startBtn" type="button" class="primary" data-t="loginBtn"></button>
+          <p class="hint" data-t="startNote"></p>
+        </div>
         <p class="loginabout" data-t="disclaimer"></p>
       </section>
 
@@ -62,59 +65,72 @@
       </header>
 
       <p id="notice" class="notice" hidden></p>
+      <p id="faint" class="notice plain" data-t="faint" hidden></p>
+      <p id="held" class="notice plain" hidden></p>
 
       <div id="pages" class="pages">
         <section class="page" data-page="homes" hidden>
           <h2><span data-t="homesTitle"></span><span id="homesCount" class="badge"></span></h2>
           <p class="hint" data-t="savedNote"></p>
           <button id="newHouseBtn" type="button" class="primary" data-t="newHouse"></button>
+          <button id="fillAllBtn" type="button" data-t="fillAll" hidden></button>
           <div id="homes"></div>
           <button id="exportBtn" type="button" data-t="exportAll" hidden></button>
           <button id="deleteAllBtn" type="button" class="danger" data-t="deleteAll" hidden></button>
         </section>
 
+        <!-- The visit: the sheet fills here while the enumerator and the family talk. -->
         <section class="page talk" data-page="talk">
-          <button id="next" class="next" type="button" hidden><small id="nextWho"></small><span id="nextText"></span></button>
-          <div id="welcome" class="welcome">
-            <div id="introBlock">
-              <p class="welcomehead" data-t="introHead"></p>
-              <p data-t="introTap"></p>
-              <p class="say" data-t="introSay"></p>
-              <p data-t="introThen"></p>
-            </div>
-            <div id="readyBlock" hidden>
-              <p class="welcomehead" data-t="readyHead"></p>
-              <p data-t="readyTap"></p>
-            </div>
-            <p data-t="consent"></p>
+          <!-- one question at a time, large enough to read at arm's length -->
+          <div id="next" class="next" hidden>
+            <button id="nextOpen" type="button" class="nextbody"><small id="nextWho"></small><span id="nextText"></span></button>
+            <button id="nextSkip" type="button" class="nextskip" data-t-aria="skip" data-t-title="skip">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+            </button>
           </div>
-          <div id="heard" class="heard" aria-live="polite" hidden></div>
-          <div id="noted" class="noted" hidden></div>
-          <form id="typeForm">
-            <input id="typeBox" data-t-aria="typePlaceholder" data-t-placeholder="typePlaceholder" autocomplete="off">
-            <button type="submit" data-t="add"></button>
-          </form>
-          <button id="demoBtn" type="button" hidden></button>
+
+          <div class="live">
+            <div id="welcome" class="welcome">
+              <div id="introBlock">
+                <p class="welcomehead" data-t="introHead"></p>
+                <p data-t="introTap"></p>
+                <p class="say" data-t="introSay"></p>
+                <p data-t="introThen"></p>
+              </div>
+              <div id="readyBlock" hidden>
+                <p class="welcomehead" data-t="readyHead"></p>
+                <p data-t="readyTap"></p>
+              </div>
+              <p data-t="consent"></p>
+            </div>
+            <!-- which house this sheet belongs to: one strip, three boxes to type in -->
+            <div id="house" class="house" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>
+              <label><span data-t="houseNo"></span><input id="houseNo" inputmode="numeric" autocomplete="off" placeholder="–"></label>
+              <label><span data-t="buildingNo"></span><input id="buildingNo" autocomplete="off" placeholder="–"></label>
+              <label><span data-t="blockNo"></span><input id="blockNo" autocomplete="off" placeholder="–"></label>
+            </div>
+            <div id="sheet"></div>
+            <button id="readBtn" type="button" data-t="readBack" hidden></button>
+            <p id="says" class="says" hidden></p>
+            <button id="finishBtn" type="button" class="primary" data-t="finish" hidden></button>
+            <button id="nextHeldBtn" type="button" class="primary" data-t="nextHouse" hidden></button>
+          </div>
+
+          <!-- The conversation, kept to its latest line. Tap the line to see all of it and to type. -->
+          <div id="talkPanel" class="talkpanel" hidden>
+            <div id="heard" class="heard" aria-live="polite"></div>
+            <form id="typeForm">
+              <input id="typeBox" data-t-aria="typePlaceholder" data-t-placeholder="typePlaceholder" autocomplete="off">
+              <button type="submit" data-t="add"></button>
+            </form>
+          </div>
         </section>
 
         <section class="page" data-page="ask" hidden>
           <h2><span data-t="askTitle"></span><span id="progress" class="badge"></span></h2>
           <div id="ask" class="box"></div>
           <button id="toSheet" type="button" data-t="toSheet" hidden></button>
-        </section>
-
-        <section class="page" data-page="sheet" hidden>
-          <h2 data-t="sheetTitle"></h2>
-          <div class="house">
-            <label><span data-t="houseNo"></span><input id="houseNo" inputmode="numeric" autocomplete="off"></label>
-            <label><span data-t="buildingNo"></span><input id="buildingNo" autocomplete="off"></label>
-            <label><span data-t="blockNo"></span><input id="blockNo" autocomplete="off"></label>
-          </div>
-          <p class="hint" data-t="sheetHint"></p>
-          <div id="sheet"></div>
-          <button id="readBtn" type="button" data-t="readBack" hidden></button>
-          <p id="says" class="says" hidden></p>
-          <button id="finishBtn" type="button" class="primary" data-t="finish" hidden></button>
         </section>
 
         <section id="share" class="page share" data-page="share" hidden>
@@ -127,14 +143,19 @@
         </section>
       </div>
 
-      <!-- The mic stays on every page. It says what it is doing by colour and by the ring
-           around it; words appear beside it only when there is something to tell. -->
+      <!-- The mic, on every page: a glowing ball floating above the tabs, with nothing around it.
+           While recording it shrinks into a small dark pill holding a stop mark and one line
+           that moves with the voice. Nothing here carries text, so nothing can be cut off. -->
       <div id="dock" class="dock">
-        <p id="status" class="status" aria-live="polite"></p>
         <button id="mic" class="mic" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 0 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6-3.5a6 6 0 0 1-12 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <svg class="micicon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 0 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6-3.5a6 6 0 0 1-12 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <svg class="stopicon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="4"/></svg>
+          <canvas id="wave" class="wave" aria-hidden="true"></canvas>
         </button>
-        <p id="faint" class="faint" data-t="faint" hidden></p>
+        <button id="talkBtn" class="iconbtn" type="button" data-t-aria="openTalk" data-t-title="openTalk">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
+        </button>
+        <span id="stage" class="sr" aria-live="polite"></span>
       </div>
 
       <nav id="tabs" class="tabs">
@@ -144,19 +165,74 @@
         </button>
         <button type="button" data-page="talk" class="on">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
-          <span data-t="tabTalk"></span>
+          <span data-t="tabTalk"></span><span id="sheetCount" class="badge"></span>
         </button>
         <button type="button" data-page="ask">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
           <span data-t="tabAsk"></span><span id="askCount" class="badge"></span>
         </button>
-        <button type="button" data-page="sheet">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/></svg>
-          <span data-t="tabSheet"></span><span id="sheetCount" class="badge"></span>
-        </button>
       </nav>
+
+      <!-- One answer, opened by tapping it: the words it came from, and a way to correct it. -->
+      <div id="answer" class="answer" hidden>
+        <div class="answercard">
+          <small id="answerWho"></small>
+          <h3 id="answerLabel"></h3>
+          <p id="answerQuestion" class="hint"></p>
+          <p id="answerReview" class="reviewnote" hidden><span data-t="reviewNote"></span><button id="answerOk" type="button" data-t="reviewOk"></button></p>
+          <div id="answerSource" class="source"></div>
+          <div id="answerChoices" class="choices"></div>
+          <form id="answerForm">
+            <input id="answerInput" autocomplete="off">
+            <button type="submit" class="primary" data-t="save"></button>
+          </form>
+          <div class="answerfoot">
+            <button id="answerClear" type="button" class="remove" data-t="clear"></button>
+            <button id="answerClose" type="button" data-t="close"></button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
+
+  <!-- On a very wide screen: what happens to the words, step by step, and what leaves the phone.
+       It is for someone trying to understand the app, so it stays in English. -->
+  <aside class="flow" aria-label="How it works">
+    <p class="flowtitle">What happens to the words</p>
+    <ol class="pipeline">
+      <li>
+        <strong>The conversation</strong>
+        <span>The enumerator and the family talk normally. The phone records short clips.</span>
+        <em class="stays">On the phone</em>
+      </li>
+      <li>
+        <strong>Speech to text</strong>
+        <span>Each clip becomes text, in any of 22 Indian languages, with whose voice spoke each line.</span>
+        <em class="leaves">Sent to Sarvam</em>
+      </li>
+      <li>
+        <strong>Understanding</strong>
+        <span>Only what the family actually said comes back as answers. A question alone fills nothing.</span>
+        <em class="leaves">Sent to Claude</em>
+      </li>
+      <li>
+        <strong>Rules, in our own code</strong>
+        <span>Code, not the model, decides what is still missing and checks the length of numbers.</span>
+        <em class="stays">On the phone</em>
+      </li>
+      <li>
+        <strong>The sheet</strong>
+        <span>Answers land with a tick and a buzz. Tap one to see where it came from, or to correct it.</span>
+        <em class="stays">On the phone</em>
+      </li>
+      <li>
+        <strong>Finish</strong>
+        <span>Read back to the family, saved on the phone, then printed, shared by code or exported.</span>
+        <em class="stays">On the phone</em>
+      </li>
+    </ol>
+    <p class="about">Our server keeps nothing. With no connection, the clips wait on the phone and steps 2 to 5 run once it is back online. With no keys set, steps 2 and 3 are a scripted demo visit.</p>
+  </aside>
 
   <script type="module" src="app.js"></script>
 </body>
