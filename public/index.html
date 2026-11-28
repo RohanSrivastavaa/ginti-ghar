@@ -24,7 +24,9 @@
       <li><strong data-t="s2t"></strong><span data-t="s2"></span></li>
       <li><strong data-t="s3t"></strong><span data-t="s3"></span></li>
     </ol>
-    <!-- Shown when no Claude key is set. On a narrow screen, where this panel is hidden, app.js moves it into the phone. -->
+    <!-- Shown when a key is not set: which one, and the button that plays a demo visit instead.
+         On a narrow screen, where this panel is hidden, app.js moves both into the phone. -->
+    <p id="setup" class="notice" hidden></p>
     <button id="demoBtn" type="button" hidden></button>
     <p class="about" data-t="about"></p>
   </aside>
@@ -53,6 +55,10 @@
             <h1>Ginti घर</h1>
             <p id="enumerator" class="enumerator"></p>
           </div>
+          <!-- On a phone, where there is no side panel, this opens the note about keys that are not set. -->
+          <button id="setupBtn" class="iconbtn" type="button" data-t-aria="setupInfo" data-t-title="setupInfo" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg>
+          </button>
           <select class="lang" data-t-aria="language"></select>
           <button id="signOut" class="iconbtn" type="button" data-t-aria="signOut" data-t-title="signOut">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg>
@@ -221,7 +227,7 @@
       </li>
       <li>
         <strong>Speech to text</strong>
-        <span>Each clip becomes text, in any of 22 Indian languages, with whose voice spoke each line.</span>
+        <span>Our own server cuts each clip into turns by voice. Each turn then becomes text, in any of 22 Indian languages.</span>
         <em class="leaves">Powered by Sarvam</em>
       </li>
       <li>

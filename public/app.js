@@ -1,6 +1,7 @@
 import { FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, progress, applyUpdates, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE } from './demo.js';
+import { recognise, labelOf, voiceOf } from './voiceprints.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -25,6 +26,8 @@ const state = {
   enumerator: '',  // the enumerator's name, once they have introduced themselves
   firstClip: null, // the first clip of the visit, which may turn out to be the introduction
   intro: null,     // the introduction as sound samples, kept in memory for this visit so the enumerator's voice can be recognised
+  voices: [],      // each voice met in this visit, as a voiceprint (see voiceprints.js). Kept in memory only.
+  introVoice: -1,  // the voice that spoke most of the very first clip, which is the enumerator's if that clip was the introduction
   fresh: {},       // fields filled by the latest stretch, shown in green
   sources: {},     // for each person and field, the part of the conversation it came from (this visit only, never saved)
   stage: '',       // what the app is doing with the last thing heard: 'heard', 'understanding', 'filled' or 'nothing'
@@ -45,6 +48,7 @@ const state = {
   saved: [],       // every household kept on this phone
   held: {},        // for each household, how many clips are waiting on this phone for a connection
   catching: false, // the waiting clips are being read into the sheet now
+  setupOpen: false, // on a phone, the note about missing keys has been opened from its button
   viewing: false,  // true when the page shows a sheet shared by code
 };
 const PAGES = ['homes', 'talk', 'ask', 'share']; // in the order a visit goes through them
@@ -260,7 +264,7 @@ function bubble(line) {
   // A line Claude has not read yet has no speaker and shows as plain text.
   const p = el('p', `turn ${line.who ? line.who.toLowerCase() : 'raw'}`);
   if (line.who === 'Enumerator') p.append(el('small', '', state.enumerator ? `${state.enumerator} · ${t('enumerator')}` : t('enumerator')));
-  else if (line.who === 'Family') p.append(el('small', '', t('family')));
+  else if (line.who === 'Family') p.append(el('small', '', line.name || t('family'))); // the person's name, once their voice is known
   p.append(line.who === 'Note' ? t('noted', { name: line.name }) : line.text);
   return p;
 }
@@ -547,7 +551,8 @@ function render() {
   $('meter').hidden = !total;
   $('meterText').textContent = t('filled', { a: done, b: total });
   $('meterBar').style.width = `${total ? (done / total) * 100 : 0}%`;
-  $('enumerator').textContent = state.enumerator ? `${state.enumerator} · ${t(state.intro ? 'voiceKnown' : 'enumerator')}` : '';
+  const voiceKnown = state.intro || state.voices.some((voice) => voice.role === 'enumerator');
+  $('enumerator').textContent = state.enumerator ? `${state.enumerator} · ${t(voiceKnown ? 'voiceKnown' : 'enumerator')}` : '';
   // The mic starts the recording. While it runs, the same button is a small pill with the line in it, and stops it.
   $('mic').setAttribute('aria-label', state.listening ? t('micOn') : state.enumerator || state.lines.length ? t('micStart') : t('micIntro'));
   $('dock').classList.toggle('listening', state.listening);
@@ -562,6 +567,13 @@ function render() {
   // Once the enumerator is known, the start card stops asking for an introduction.
   $('introBlock').hidden = Boolean(state.enumerator);
   $('readyBlock').hidden = !state.enumerator;
+  // Which key is not set is a note for whoever is trying the app out. On a wide screen it sits beside
+  // the phone with the demo button. On a phone it stays behind a small "i" button in the top bar.
+  const { llm, stt } = state.config;
+  $('setup').textContent = llm ? (stt ? '' : t('noSarvam')) : t('noClaude') + (stt ? '' : t('noSarvamToo'));
+  $('setupBtn').hidden = wideScreen.matches || !$('setup').textContent;
+  $('setupBtn').classList.toggle('on', state.setupOpen);
+  $('setup').hidden = !$('setup').textContent || (!wideScreen.matches && !state.setupOpen);
   $('demoBtn').hidden = state.config.llm || state.demoPart === 'done';
   $('demoBtn').textContent = t(state.demoPart === 'followUp' ? 'demo2' : 'demo1');
 }
@@ -586,7 +598,11 @@ function meet(name) {
   state.enumerator = name;
   state.lines.push({ who: 'Note', name });
   drawTranscript();
-  if (state.firstClip) keepIntro(state.firstClip);
+  // With voiceprints, the voice that gave the introduction is now known as the enumerator's.
+  // Without them, the introduction itself is kept and sent along with each later clip.
+  if (state.voices[state.introVoice]) state.voices[state.introVoice].role = 'enumerator';
+  else if (state.firstClip && !state.config.voice) keepIntro(state.firstClip);
+  render();
 }
 
 // ---------- telling voices apart ----------
@@ -669,7 +685,7 @@ async function fill() {
     const reply = await fetch('/api/extract', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ persons: state.persons, context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator }),
+      body: JSON.stringify({ persons: state.persons, context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch' }),
     });
     const data = await reply.json();
     if (state.household.id !== home) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
@@ -682,12 +698,17 @@ async function fill() {
     state.persons = result.persons;
     state.fresh = result.changed;
     state.read += ` ${utterance}`;
+    // Claude has worked out whose voice one of the family voices is: it keeps that name for the visit.
+    for (const speaker of data.speakers || []) {
+      const voice = voiceOf(state.voices, speaker.voice);
+      if (voice && voice.role !== 'enumerator' && speaker.name) voice.name = speaker.name;
+    }
     let stretch = batch;
     if (data.turns?.length) {
       // Swap what was heard for the same words split into questions and answers.
       // Turns from a single clip keep its tag, so that clip's voices can still confirm them.
       const clip = batch.every((line) => line.clip && line.clip === batch[0].clip) ? batch[0].clip : undefined;
-      stretch = data.turns.map((turn) => ({ who: turn.who === 'enumerator' ? 'Enumerator' : 'Family', text: turn.text, clip }));
+      stretch = data.turns.map((turn) => ({ who: turn.who === 'enumerator' ? 'Enumerator' : 'Family', text: turn.text, clip, name: voiceOf(state.voices, turn.voice)?.name }));
       state.lines.splice(state.lines.indexOf(batch[0]), batch.length, ...stretch);
       drawTranscript();
     }
@@ -708,15 +729,18 @@ async function fill() {
 }
 
 // `said` is one or more pieces of the conversation: { text, voice }. voice is
-// 'enumerator' or 'family…' when the speech service recognised whose voice it is.
+// 'enumerator' or 'family…' when whose voice it is was recognised, and `visit` is true
+// when that label holds for the whole visit (voiceprints) and not just this clip.
 // `faint` is true when the clip they came from was hard to hear.
 function understand(said, faint) {
   const lines = [];
-  for (const { text, voice } of said) {
+  for (const { text, voice, visit } of said) {
     const clean = (text || '').trim();
     if (!clean) continue;
     const line = heard(clean, voice && (voice === 'enumerator' ? 'Enumerator' : 'Family'));
     line.voice = voice;
+    line.visit = visit; // its voice label holds for the whole visit
+    line.name = visit ? voiceOf(state.voices, voice)?.name : undefined;
     line.faint = faint;
     lines.push(line);
   }
@@ -814,12 +838,64 @@ function listenWithBrowser() {
   };
 }
 
+const PAD_SECONDS = 0.15; // a little sound either side of a turn, so no word is clipped
+
+// A clip as turns, each with the words (from Sarvam) and whose voice it is (from the
+// voiceprints kept for this visit). Gives null when the voices could not be read, and
+// fails like transcribe() when the words could not be fetched.
+async function byVoiceprint(clip, first) {
+  let samples;
+  let cut;
+  try {
+    samples = await toSamples(clip);
+    const reply = await fetch('/api/voiceprint', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]) });
+    if (!reply.ok) return null;
+    cut = await reply.json();
+  } catch {
+    return null;
+  }
+  const who = cut.turns.map((turn) => recognise(state.voices, turn));
+  if (first && cut.turns.length) {
+    const longest = cut.turns.reduce((a, b) => (b.seconds > a.seconds ? b : a));
+    state.introVoice = who[cut.turns.indexOf(longest)];
+  }
+  // Turns by the same person that follow one another are sent for their words as one.
+  const turns = [];
+  cut.turns.forEach((turn, i) => {
+    const last = turns.at(-1);
+    if (last && last.voice === who[i]) last.end = turn.end;
+    else turns.push({ start: turn.start, end: turn.end, voice: who[i] });
+  });
+  const words = await Promise.all(turns.map(async (turn) => {
+    const from = Math.max(0, Math.round((turn.start - PAD_SECONDS) * RATE));
+    const to = Math.min(samples.length, Math.round((turn.end + PAD_SECONDS) * RATE));
+    let reply;
+    let data;
+    try {
+      reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples.subarray(from, to)]) });
+      data = await reply.json();
+    } catch {
+      throw Object.assign(new Error(t('noServer')), { later: true });
+    }
+    if (reply.ok) return data.transcript;
+    const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
+    throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later });
+  }));
+  // Until the enumerator's voice is known, a label would only say "some voice", so none is sent.
+  const labelled = state.voices.some((voice) => voice.role === 'enumerator');
+  return turns.map((turn, i) => ({ text: words[i], voice: labelled ? labelOf(state.voices, turn.voice) : undefined, visit: labelled }));
+}
+
 // One clip as pieces of conversation, ready for understand(). It fails with `later`
 // true when there was no connection to do it with (try again another time), and
 // false when the speech service would not take the clip (it never will).
 async function transcribe(clip, first) {
   if (first) state.firstClip = clip;
   if (!state.filling) setStage('heard');
+  // Where the server can tell voices apart by itself, it cuts the clip into turns and each
+  // person keeps one voice for the whole visit. If that step fails, the older way below runs.
+  const pieces = state.config.voice ? await byVoiceprint(clip, first) : null;
+  if (pieces) return pieces;
   // Telling voices apart goes through Sarvam's slow batch service (about 6 seconds),
   // so it runs alongside the quick transcript instead of before it. The sheet fills
   // from the quick one; the voices arrive later and confirm who said what.
@@ -1062,7 +1138,7 @@ function clearVisit() {
   demoTimers.forEach(clearTimeout);
   demoTimers = [];
   $('demoBtn').disabled = false;
-  Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, demoPart: 'talk', skip: 0, showTalk: false, household: newHousehold() });
+  Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, introVoice: -1, voices: state.voices.filter((voice) => voice.role === 'enumerator'), demoPart: 'talk', skip: 0, showTalk: false, household: newHousehold() });
   $('says').hidden = true;
   setStage('');
   closeAnswer();
@@ -1123,7 +1199,7 @@ function applyLanguage() {
   for (const node of document.querySelectorAll('[data-t-aria]')) node.setAttribute('aria-label', t(node.dataset.tAria));
   for (const node of document.querySelectorAll('[data-t-title]')) node.title = t(node.dataset.tTitle);
   for (const pick of document.querySelectorAll('.lang')) pick.value = language();
-  $('notice').dataset.hide = t('hide');
+  $('notice').dataset.hide = $('setup').dataset.hide = t('hide');
   setStage(state.stage, state.stageCount);
   drawTranscript();
   render();
@@ -1162,6 +1238,7 @@ function signOut() {
   clearVisit();
   state.enumerator = '';
   state.intro = null;
+  state.voices = [];
   try {
     sessionStorage.removeItem('signedIn');
   } catch { /* nothing was remembered */ }
@@ -1196,8 +1273,6 @@ async function start() {
 
   try {
     state.config = await (await fetch('/api/config')).json();
-    if (!state.config.llm) notice(t('noClaude') + (state.config.stt ? '' : t('noSarvamToo')));
-    else if (!state.config.stt) notice(t('noSarvam'));
     localStorage.setItem('config', JSON.stringify(state.config));
   } catch {
     // No connection: carry on with what the server said last time, so the visit can still be recorded.
@@ -1286,10 +1361,27 @@ state.saved = loadHouseholds();
 // and the button goes inside the app so the demo can still be played.
 const wideScreen = matchMedia('(min-width: 901px)');
 const placeDemoButton = () => {
-  if (wideScreen.matches) document.querySelector('.stage .about').before($('demoBtn'));
-  else document.querySelector('.page.talk').append($('demoBtn'));
+  if (wideScreen.matches) {
+    document.querySelector('.stage .about').before($('setup'), $('demoBtn'));
+  } else {
+    $('notice').after($('setup'));
+    document.querySelector('.page.talk').append($('demoBtn'));
+  }
 };
-wideScreen.addEventListener('change', placeDemoButton);
+// Inside the phone the note opens from its button, and a tap on either closes it again.
+$('setupBtn').addEventListener('click', () => {
+  state.setupOpen = !state.setupOpen;
+  render();
+});
+$('setup').addEventListener('click', () => {
+  if ($('setup').closest('.stage')) return;
+  state.setupOpen = false;
+  render();
+});
+wideScreen.addEventListener('change', () => {
+  placeDemoButton();
+  render();
+});
 placeDemoButton();
 await setLanguage(savedLanguage() || 'en');
 applyLanguage();

@@ -45,6 +45,7 @@ const UI = {
 
   loginBtn: 'Sign in',
   startNote: 'A real version would ask for the enumerator’s ID here. For now it is one tap.',
+  setupInfo: 'Keys not set',
   signOut: 'Sign out',
   language: 'Language',
 
