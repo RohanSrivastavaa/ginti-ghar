@@ -11,7 +11,7 @@ const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
 // establishes, as a short list, instead of every field with most left empty.
 const PersonUpdate = z.object({
   id: z.string().nullable(),
-  set: z.array(z.object({ field: z.enum(KEYS), value: z.string() })),
+  set: z.array(z.object({ field: z.enum(KEYS), value: z.string(), sure: z.boolean() })),
 });
 
 // `turns` comes first so Claude settles who said what before it fills anything.
@@ -31,7 +31,7 @@ const SYSTEM = `You help a Census 2027 enumerator in India. The enumerator is si
 
 Each message gives you:
 - enumerator: the enumerator's name, once they have introduced themselves. Empty until then.
-- household: every person on the sheet so far, with an id, the fields already filled, and a "missing" list of fields still needed.
+- household: every person on the sheet so far, with an id, the fields already filled, a "missing" list of fields still needed, and sometimes a "review" list of filled fields the app was not sure of.
 - earlier: the last part of the conversation, which has already been processed. Use it only to understand the new part, for example which question an answer belongs to or who "inki" refers to. Do not enter facts from it again.
 - new: the next stretch of the conversation. This is what you process.
 
@@ -57,7 +57,7 @@ How to fill "turns":
 
 How to fill "updates":
 - Return one object per person the new stretch tells you something about. Use the person's existing id. For someone new, set id to null and include their name.
-- "set" lists the fields the new stretch establishes for that person, each as a field name and a value. A field you leave out stays as it is. Never guess a value to make the sheet look complete.
+- "set" lists the fields the new stretch establishes for that person, each as a field name, a value, and "sure". A field you leave out stays as it is. Never guess a value to make the sheet look complete.
 - Add a person only when they live in this household. A relative who is only mentioned, such as a late husband or a parent living elsewhere, is not a member. Use the mention to fill the right field of the member it concerns (spouse_name, father_name, mother_name).
 - You may fill what is clearly implied. Relation words imply sex (patni, beti, amma). A child of the head and his wife has them as father and mother. A married couple are each other's spouse. A small child is "never married". When someone states a fact for the whole family ("hum sab Hindu hain"), return an update for every person it covers.
 - relation is the relation to the head of the household, in English ("head", "wife", "son", "mother", "daughter-in-law").
@@ -65,6 +65,13 @@ How to fill "updates":
 - If someone declines to answer or does not know, record "not stated" for that field. People are free not to answer.
 - If the family corrects an earlier value, return the corrected value. If they say someone on the sheet does not live in this household, put that id in remove_ids.
 - If the new stretch adds nothing, return empty lists.
+
+How to fill "sure":
+- The app shows an answer with sure false in red, and the enumerator checks it with the family before using it. So sure is your honest report of how firmly the words support the value.
+- Most answers are said plainly. Give those sure true, including what follows directly from plain words, such as the sex of someone called "patni".
+- Give sure false when the value is your best reading and could well be wrong: the words look misheard or garbled and you worked out what was meant; the answer was approximate or hesitant ("sattar ke aas-paas", "shayad"); a number came in broken pieces, was restarted, or you are not certain you caught every digit; family members gave different answers; you were not certain which person the fact belongs to and chose the likeliest; or the only support is a weak reply to a leading question.
+- sure false is for a reading that is probably right. If you would only be guessing, still leave the field out.
+- When the family clearly repeats or confirms a value that is in a person's "review" list, return it again with sure true, even though it is already on the sheet. That clears the red mark.
 
 Notes on particular fields:
 - work_status is about the last year: "main worker" worked 6 months or more, "marginal worker" 3 to 6 months, "semi-marginal worker" under 3 months, "non-worker" did no paid or productive work. Someone who says they farm, run a shop or hold a job, with no sign that it is seasonal, is a main worker. Housework for one's own family, studying and living on a pension are not work here, and they go in non_work_activity.
@@ -96,23 +103,37 @@ export async function extractChanges({ persons, context, utterance, enumerator }
   client ||= new Anthropic();
   const household = persons.map((p) => ({ ...p, missing: missingFor(p).map((f) => f.key) }));
 
-  const response = await client.messages.parse({
+  // The instructions are the same for every request, so Claude keeps them ready between requests.
+  const request = {
     model: MODEL,
     max_tokens: 16000,
-    system: SYSTEM,
+    system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
     output_config: { effort: 'low', format: zodOutputFormat(Changes) },
     messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier: context, new: utterance }) }],
-  });
+  };
+  // Fast mode runs the same model at about twice the speed for twice the price: on the
+  // demo visit a stretch took about 3 seconds instead of 5. It has its own limits and
+  // is not open to every account or model, so when it is turned away the request goes
+  // again at standard speed, which gives the same answers more slowly.
+  let response;
+  try {
+    response = await client.messages.parse({ ...request, speed: 'fast' });
+  } catch (error) {
+    if (!(error instanceof Anthropic.APIError) || ![400, 403, 429].includes(error.status)) throw error;
+    response = await client.messages.parse(request);
+  }
 
   if (response.stop_reason === 'refusal' || !response.parsed_output) return { enumerator_name: null, turns: [], updates: [], remove_ids: [] };
   const { enumerator_name, turns, updates, remove_ids } = response.parsed_output;
-  // Back to one flat object per person, which is what the sheet code applies.
+  // Back to one flat object per person, which is what the sheet code applies, with
+  // the fields Claude was not sure of listed in `unsure`.
   // A value outside a field's fixed options is dropped rather than entered.
   const allowed = ({ field, value }) => !ENUMS[field] || ENUMS[field].includes(value);
+  const flat = (set) => ({ ...Object.fromEntries(set.map((c) => [c.field, c.value])), unsure: set.filter((c) => !c.sure).map((c) => c.field) });
   return {
     enumerator_name,
     turns,
-    updates: updates.map((u) => ({ id: u.id, ...Object.fromEntries(u.set.filter(allowed).map((c) => [c.field, c.value])) })),
+    updates: updates.map((u) => ({ id: u.id, ...flat(u.set.filter(allowed)) })),
     remove_ids,
   };
 }
