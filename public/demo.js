@@ -9,6 +9,9 @@
 const ids = ['p1', 'p2', 'p3', 'p4', 'p5']; // Ramesh, Sunita, Shanti, Priya, Amit
 const all = (fields) => ids.map((id) => ({ id, ...fields }));
 const each = (key, values) => ids.map((id, i) => ({ id, [key]: values[i] })).filter((u) => u[key]);
+// The numbers the enumerator would type in for this house.
+export const DEMO_HOUSE = { house: '12', building: '4', block: '7' };
+
 const E = 'Enumerator';
 const F = 'Family';
 
@@ -38,9 +41,10 @@ export const DEMO = {
     },
     {
       who: F,
-      heard: 'हम शांति देवी, सत्तर साल के बानी। पढ़ल-लिखल नइखीं।',
+      // She is not certain of her age, so it lands marked for checking, as `unsure` does from the language model.
+      heard: 'हम शांति देवी। उमिर सत्तर के आसपास होई। पढ़ल-लिखल नइखीं।',
       updates: [
-        { id: null, name: 'Shanti Devi', relation: 'mother', sex: 'female', age: '70', literate: 'no', attending: 'never attended', mother_tongue: 'Bhojpuri' },
+        { id: null, name: 'Shanti Devi', relation: 'mother', sex: 'female', age: '70', literate: 'no', attending: 'never attended', mother_tongue: 'Bhojpuri', unsure: ['age'] },
         { id: 'p1', mother_name: 'Shanti Devi' },
       ],
     },
@@ -73,6 +77,8 @@ export const DEMO = {
     },
   ],
   followUp: [
+    { who: E, heard: 'अम्मा जी की उम्र पक्की बता दीजिए, सत्तर ही लिखूँ?' },
+    { who: F, heard: 'हाँ, आधार कार्ड में भी यही है, पूरे सत्तर साल।', updates: [{ id: 'p3', age: '70' }] },
     { who: E, heard: 'सब भारतीय नागरिक हैं? कोई अनुसूचित जाति या जनजाति से?' },
     { who: F, heard: 'हाँ, सब भारतीय। SC, ST नहीं।', updates: all({ nationality: 'Indian', sc_st: 'neither' }) },
     { who: E, heard: 'किसी को कोई विकलांगता? और मोबाइल, इंटरनेट कौन-कौन चला लेता है?' },

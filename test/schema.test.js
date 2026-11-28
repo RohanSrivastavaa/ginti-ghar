@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIELDS, applyUpdates, missingFor, looksWrong, askList, readback, encodeShare, decodeShare, progress, toCsv } from '../public/schema.js';
+import { FIELDS, applyUpdates, missingFor, looksWrong, needsReview, askList, readback, encodeShare, decodeShare, progress, toCsv } from '../public/schema.js';
 import { DEMO } from '../public/demo.js';
 
 const keys = (person) => missingFor(person).map((f) => f.key);
@@ -128,8 +128,30 @@ test('saved households export as a spreadsheet with a row per person', () => {
   const lines = csv.split('\r\n');
   assert.equal(lines.length, 4); // the headings, then three people
   assert.ok(lines[0].startsWith('"House no.","Building no.","Block","Status","Q1 Name"'));
-  assert.equal(lines[0].split('","').length, 4 + FIELDS.length);
+  assert.equal(lines[0].split('","').length, 4 + FIELDS.length + 1); // the last column lists the answers to check
   assert.ok(lines[1].startsWith('"12","7","101","pending","Ramesh ""Raju"" Kumar"'));
   assert.ok(lines[2].includes(`"'=SUM(A1)"`)); // not left to run as a formula
   assert.ok(lines[3].startsWith('"13","","101","entered","Sunita"'));
+});
+
+test('an answer the app is unsure of is marked until it is said again plainly', async () => {
+  let { persons, changed } = applyUpdates([], [{ id: null, name: 'Shanti Devi', age: '70', unsure: ['age'] }]);
+  assert.ok(needsReview(persons[0], 'age'));
+  assert.ok(!needsReview(persons[0], 'name'));
+  assert.match(toCsv([{ house: '1', building: '', block: '', status: 'pending', persons }]).split('\r\n')[1], /"Age"$/); // named in the last column
+  assert.ok(needsReview((await decodeShare(await encodeShare(persons)))[0], 'age')); // and it travels with a shared sheet
+
+  ({ persons, changed } = applyUpdates(persons, [{ id: 'p1', age: '70', unsure: ['age'] }]));
+  assert.deepEqual(changed, {}); // the same doubtful answer again changes nothing
+
+  ({ persons, changed } = applyUpdates(persons, [{ id: 'p1', age: '70', unsure: [] }]));
+  assert.ok(!needsReview(persons[0], 'age'));
+  assert.equal(persons[0].review, undefined);
+  assert.deepEqual(changed.p1, ['age']); // confirmed, so it shows as just heard
+});
+
+test('the demo visit marks one answer for checking and later clears it', () => {
+  const afterTalk = play([], DEMO.talk);
+  assert.deepEqual(afterTalk.flatMap((p) => p.review || []), ['age']);
+  assert.equal(play(afterTalk, DEMO.followUp).some((p) => p.review), false);
 });

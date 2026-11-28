@@ -120,6 +120,17 @@ export function looksWrong(field, value) {
   return String(value).replace(/\D/g, '').length !== field.digits;
 }
 
+// Answers the app was not sure of are listed by field in person.review, and show
+// in red until the enumerator has checked them.
+export const needsReview = (person, key) => Boolean(person.review?.includes(key));
+
+export function setReview(person, key, on) {
+  const rest = (person.review || []).filter((k) => k !== key);
+  if (on) rest.push(key);
+  if (rest.length) person.review = rest;
+  else delete person.review;
+}
+
 // Every saved household as one spreadsheet file: a row per person, a column per answer.
 export function toCsv(households) {
   // A cell that starts like a formula gets a leading apostrophe, so a spreadsheet shows it as text.
@@ -127,8 +138,9 @@ export function toCsv(households) {
     const text = String(value ?? '');
     return `"${(/^[=+\-@]/.test(text) ? `'${text}` : text).replaceAll('"', '""')}"`;
   };
-  const head = ['House no.', 'Building no.', 'Block', 'Status', ...FIELDS.map((f) => `Q${f.q} ${f.label}`)];
-  const rows = households.flatMap((h) => h.persons.map((p) => [h.house, h.building, h.block, h.status, ...FIELDS.map((f) => p[f.key])]));
+  const head = ['House no.', 'Building no.', 'Block', 'Status', ...FIELDS.map((f) => `Q${f.q} ${f.label}`), 'To check'];
+  const toCheck = (p) => FIELDS.filter((f) => needsReview(p, f.key)).map((f) => f.label).join('; ');
+  const rows = households.flatMap((h) => h.persons.map((p) => [h.house, h.building, h.block, h.status, ...FIELDS.map((f) => p[f.key]), toCheck(p)]));
   return [head, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
 }
 
@@ -176,8 +188,12 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
     for (const key of KEYS) {
       if (!filled(u[key])) continue;
       const value = String(u[key]).trim();
-      if (target[key] === value) continue;
+      // `unsure` names the answers in this update that need checking. An answer said
+      // again without doubt is no longer in question.
+      const doubted = Boolean(u.unsure?.includes(key));
+      if (target[key] === value && doubted === needsReview(target, key)) continue;
       target[key] = value;
+      setReview(target, key, doubted);
       (changed[target.id] ||= []).push(key);
     }
   }
@@ -198,7 +214,7 @@ async function through(bytes, stream) {
 }
 
 export async function encodeShare(persons) {
-  const rows = persons.map((p) => KEYS.map((k) => p[k] ?? ''));
+  const rows = persons.map((p) => [...KEYS.map((k) => p[k] ?? ''), p.review || []]); // the answers to check travel with the sheet
   const bytes = await through(new TextEncoder().encode(JSON.stringify(rows)), new CompressionStream('deflate-raw'));
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
@@ -215,6 +231,7 @@ export async function decodeShare(text) {
     KEYS.forEach((k, j) => {
       if (row[j]) person[k] = row[j];
     });
+    if (row[KEYS.length]?.length) person.review = row[KEYS.length];
     return person;
   });
 }
