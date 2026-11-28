@@ -1,4 +1,5 @@
-# Runs the tests on every push, with no keys set.
+# Runs on every push, with no keys set: the tests, and then the same thing a judge does,
+# which is to start the app with one Docker command and open it.
 name: tests
 on: [push, pull_request]
 jobs:
@@ -12,3 +13,27 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the app with one command and no keys
+        run: docker compose up --build -d
+      - name: The main screen loads and says which keys are not set
+        run: |
+          for i in $(seq 1 30); do curl -sf http://localhost:8080/api/config > config.json && break; sleep 2; done
+          cat config.json
+          grep -q '"llm":false' config.json
+          grep -q '"stt":false' config.json
+          curl -sf http://localhost:8080/ | grep -q 'Ginti'
+      - name: Voices can be told apart with no key
+        run: |
+          grep -q '"voice":true' config.json
+          # two seconds of a plain tone as a 16 kHz WAV: there is no speech in it, so no turns come back
+          python3 -c "import math, struct, wave; w = wave.open('tone.wav', 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b''.join(struct.pack('<h', int(8000 * math.sin(2 * math.pi * 220 * i / 16000))) for i in range(32000))); w.close()"
+          curl -sf -H 'content-type: audio/wav' --data-binary @tone.wav http://localhost:8080/api/voiceprint > turns.json
+          grep -q '"turns"' turns.json
+      - name: What the app printed
+        if: always()
+        run: docker compose logs
