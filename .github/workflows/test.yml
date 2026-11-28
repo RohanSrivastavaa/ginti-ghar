@@ -30,7 +30,7 @@ jobs:
       - name: Voices can be told apart with no key
         run: |
           grep -q '"voice":true' config.json
-          # two seconds of a plain tone as a 16 kHz WAV: there is no speech in it, so no turns come back
+          # two seconds of a plain tone as a 16 kHz WAV: enough to check that the endpoint answers
           python3 -c "import math, struct, wave; w = wave.open('tone.wav', 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b''.join(struct.pack('<h', int(8000 * math.sin(2 * math.pi * 220 * i / 16000))) for i in range(32000))); w.close()"
           curl -sf -H 'content-type: audio/wav' --data-binary @tone.wav http://localhost:8080/api/voiceprint > turns.json
           grep -q '"turns"' turns.json
