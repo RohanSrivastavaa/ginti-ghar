@@ -1,10 +1,11 @@
-// Ginti Ghar server: serves the app and two stateless endpoints.
+// Ginti Ghar server: serves the app and three stateless endpoints.
 // Nothing a family says is stored or logged here.
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractChanges, describeError, hasKey } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
+import { hasVoiceprints, turnsOf } from './src/voiceprint.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
@@ -16,9 +17,22 @@ app.get('/vendor/qrcode.mjs', (req, res) => {
   res.sendFile(path.join(here, 'node_modules/qrcode-generator/dist/qrcode.mjs'));
 });
 
-// Tells the browser which features have a key, so it can say "key not set".
+// Tells the browser which features have a key, so it can say "key not set", and
+// whether this server can tell voices apart by itself.
 app.get('/api/config', (req, res) => {
-  res.json({ llm: hasKey(), stt: Boolean(SARVAM_KEY) });
+  res.json({ llm: hasKey(), stt: Boolean(SARVAM_KEY), voice: hasVoiceprints() });
+});
+
+// A clip in; its turns, each with a voiceprint, out. Open models on this
+// server do it, so it needs no key and the audio goes nowhere else.
+app.post('/api/voiceprint', express.raw({ type: 'audio/*', limit: '6mb' }), (req, res) => {
+  if (!hasVoiceprints()) return res.status(503).json({ error: 'no_voiceprints', message: 'The voiceprint models are not installed.' });
+  if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
+  try {
+    res.json({ turns: turnsOf(req.body) });
+  } catch {
+    res.status(422).json({ error: 'voiceprint_failed', message: 'Could not read the voices in that clip.' });
+  }
 });
 
 // Audio in, transcript out, through Sarvam speech-to-text.
@@ -67,7 +81,7 @@ app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), asyn
 // The sheet so far plus a stretch of conversation in; the changes to the sheet out.
 app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
   if (!hasKey()) return res.status(503).json({ error: 'key_not_set', message: 'Claude key not set.' });
-  const { persons, context, utterance, enumerator } = req.body || {};
+  const { persons, context, utterance, enumerator, labels } = req.body || {};
   if (!Array.isArray(persons) || typeof utterance !== 'string' || !utterance.trim()) {
     return res.status(400).json({ error: 'bad_request', message: 'Send persons and an utterance.' });
   }
@@ -77,6 +91,7 @@ app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
       context: typeof context === 'string' ? context : '',
       utterance,
       enumerator: typeof enumerator === 'string' ? enumerator : '',
+      labels: labels === 'visit' ? 'visit' : 'stretch',
     }));
   } catch (error) {
     const { status, message } = describeError(error);
@@ -86,5 +101,5 @@ app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`Ginti Ghar is running on http://localhost:${PORT}`);
-  console.log(`Claude key: ${hasKey() ? 'set' : 'not set'} | Sarvam key: ${SARVAM_KEY ? 'set' : 'not set'}`);
+  console.log(`Claude key: ${hasKey() ? 'set' : 'not set'} | Sarvam key: ${SARVAM_KEY ? 'set' : 'not set'} | Voiceprints: ${hasVoiceprints() ? 'on' : 'off'}`);
 });

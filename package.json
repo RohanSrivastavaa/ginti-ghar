@@ -6,12 +6,14 @@
   "private": true,
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
+    "models": "node scripts/fetch-models.mjs",
     "test": "node --test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "latest",
     "express": "^5.1.0",
     "qrcode-generator": "^2.0.4",
+    "sherpa-onnx-node": "^2.0.3",
     "zod": "^4.0.0"
   }
 }
