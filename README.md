@@ -28,9 +28,11 @@ This is an unofficial helper. It does not submit anything to the government. It 
 docker compose up --build
 ```
 
+The build fetches two small open models for telling voices apart (about 35 MB). If they cannot be fetched, the build still succeeds and the app runs without them.
+
 Then open http://localhost:8080. The app starts with no keys and plays a demo visit. Features that need a key say "key not set".
 
-Without Docker: `npm install`, then `npm start`.
+Without Docker: `npm install`, `npm run models`, then `npm start`.
 
 ## Keys (both optional)
 
@@ -48,7 +50,8 @@ Copy `.env.example` to `.env`.
 5. Every answer comes with how sure the app is. Claude says for each one whether the words plainly support it; an approximate, hesitant, garbled or ambiguous one is still entered but shows in red with the word "Check". So does everything filled from a clip the phone could barely hear. The mark stays, on the saved sheet and in the spreadsheet too, until the family says the answer again plainly or the enumerator taps "It is correct" or types it in.
 6. The sheet fills on the same screen as the visit, and the conversation is kept to its latest line. A soft tick and a buzz mark each batch of answers, so the enumerator can keep looking at the family; two lower notes mean something needs checking. The next question to ask shows at the top, one at a time. The enumerator can tap any answer to see the part of the conversation it came from and to correct it, have the sheet read back to the family in Hindi, and finish with a sheet and QR code. On finishing a household the app asks once which house it was (house, building and block number), which can be left for later. Each household is kept on the phone with those numbers and a mark for "pending" or "entered in the official app", and all of them can be exported as one spreadsheet file.
 7. With no connection the visit is still recorded. The clips wait in the phone's own storage, tagged with their household, and the screen says how many are waiting; the enumerator can number the house and go on to the next one. Once the phone is back online the clips are read into the sheet in order, by the same speech and Claude steps, and each clip is deleted as soon as Claude has read it. One button on the Homes page does this for every household with clips waiting. A small service worker (`public/sw.js`) keeps a copy of the app's pages on the phone, so it also opens with no connection; nothing under `/api` is kept in that copy.
-8. When the enumerator introduces themselves by voice at the start, the app keeps that as a sample of their voice. Later clips go to Sarvam's batch service with the introduction in front, so each line comes back marked with whose voice it is. If that fails, the app falls back to step 2's reading of the words.
+8. Each person keeps one voice for the whole visit. The server cuts every clip into turns and gives each turn a "voiceprint", a list of numbers that comes out close for the same person and far apart for different people. Two small open models do this inside the server (pyannote segmentation and 3D-Speaker CAM++, run with sherpa-onnx, about 35 MB together), so it needs no key and no audio goes anywhere for it. The browser keeps the voiceprints for the visit and matches each new turn to them (`public/voiceprints.js`). The voice that gives the introduction is the enumerator's. When someone says who they are ("मैं मनोज"), Claude ties that voice to that person on the sheet, and from then on a statement in that voice with no name in it ("मेरा नंबर ...") goes to the right person, and the conversation shows their name on their lines.
+9. If the voiceprint models are not there, the app falls back to the earlier way: each clip also goes to Sarvam's batch service with the enumerator's introduction in front, so each line comes back marked as the enumerator's voice or the family's. That takes about 6 seconds, so it runs alongside the quick transcript and corrects the labels when it arrives. If that fails too, Claude works out who is speaking from the words.
 
 ## When things go wrong
 
@@ -85,7 +88,7 @@ Built for a phone held in one hand, outdoors, on a cheap handset: solid surfaces
 - The enumerator is asked to tell the family the phone is listening before starting.
 - The server stores and logs nothing that is said. Audio is sent for transcription and not kept.
 - The one time audio is kept is with no connection: the clips then stay in the phone's own storage until the sheet has been filled from them, and are deleted clip by clip as that happens. They are also deleted with their household. The words the enumerator is asked to say to the family mention this.
-- To tell the enumerator's voice from the family's, the app keeps the enumerator's spoken introduction in the browser's memory and sends it along with each clip. It stays there across households until the page is closed or reloaded. Without an introduction the app tells speakers apart by their words alone.
+- To tell voices apart, the app keeps a voiceprint of each person in the browser's memory: a list of numbers, not sound. The family's voiceprints are dropped when the household is finished, and the enumerator's when the page is closed or they sign out. They are worked out on our own server, which keeps nothing. Without the voiceprint models, the enumerator's spoken introduction is kept in memory instead and sent with each clip.
 - With keys set, the audio goes to Sarvam and the transcript to Claude to be understood. That includes any ID number said aloud. A real deployment would need this to run inside the census office's own systems.
 - Households are saved in the browser's own storage on the enumerator's phone, ID numbers included, so a day's work is not lost when the page reloads. They never go to our server. Each one can be deleted, and one button deletes them all; the app asks the enumerator to do that once a household is entered in the official app. Anyone who can open the phone's browser can read them, as the sign-in is only a stand-in. The share link carries the answers inside the link itself, in the part browsers never send to a server. Anyone who scans the code or holds the printout can read them.
 - Bank account numbers, card numbers, PINs and OTPs are never recorded, even if someone says them aloud. The census asks only how many accounts a person has.
@@ -97,7 +100,7 @@ Built for a phone held in one hand, outdoors, on a cheap handset: solid surfaces
 - Who each question is asked of (for example, children only of married women) follows the 2011 census and may differ in 2027.
 - Some sub-parts are not separate fields yet: a parent's date of birth, birthplace and religion (questions 11 and 12), and the type of disability (13b) is noted as free text.
 - The Bhojpuri lines in the demo are approximate.
-- Telling voices apart has only been tried with computer voices, not with real people in a real room.
+- Telling voices apart has only been tried with computer voices, not with real people in a real room. On a scripted six-voice conversation played into the microphone, all 22 lines were given to the right voice. Relatives who sound alike, children, noise and people talking over each other are untested.
 - Recording with no connection has been tried with a simulated microphone and a simulated loss of connection, across two households and a page reload. It has not been tried on a real phone with the signal really gone, and a phone's browser may clear a closed tab's storage when the phone runs short of space.
 - The red "Check" marks have been tried on the demo visit and with a simulated microphone, not on real speech. How often Claude marks an answer varied from 1 to 5 of about 70 between runs.
 - The 20 machine-translated languages have not been read by anyone who speaks them.
