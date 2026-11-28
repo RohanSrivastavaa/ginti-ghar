@@ -179,15 +179,15 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .welcomehead { color: var(--ink); font-size: 20px; font-weight: 800; }
 .say { padding: 10px 12px; border-radius: 14px; background: var(--accent-bg); color: var(--ink); font-size: 16px; font-weight: 600; }
 
-/* which house this sheet belongs to: one strip with three boxes to type in */
-.house { display: flex; align-items: stretch; margin-bottom: 10px; border-radius: 16px; background: var(--card); box-shadow: var(--lift); overflow: hidden; }
-.house > svg { flex: none; align-self: center; width: 22px; height: 22px; margin: 0 12px; fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.house label { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 2px; padding: 8px 10px; border-inline-start: 1px solid var(--line); cursor: text; }
-.house label span { font-size: 12px; font-weight: 700; line-height: 1.25; color: var(--soft); }
-.house input { width: 100%; min-width: 0; min-height: 28px; padding: 0; border: 0; border-radius: 0; background: none; font: inherit; font-size: 18px; font-weight: 700; color: var(--ink); outline: none; }
-.house input::placeholder { color: #9ca3af; font-weight: 400; }
-.house label:focus-within { background: var(--accent-bg); box-shadow: inset 0 -3px 0 var(--accent); } /* the box being typed in */
-#typeBox, #answerInput { width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid #9ca3af; border-radius: 12px; background: var(--card); font: inherit; color: var(--ink); }
+/* which house this sheet belongs to: one quiet line above the sheet, shown once it is known */
+.houseline { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; margin-bottom: 6px; padding: 4px 6px; border: 0; background: none; color: var(--soft); font-size: 15px; font-weight: 700; text-align: start; }
+.houseline svg { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.houseline .pencil { width: 16px; height: 16px; stroke: var(--soft); }
+/* the form that asks for it, when the enumerator is done with the household */
+.houseform { display: block; }
+.houseform label { display: grid; gap: 4px; margin-bottom: 12px; font-size: 14px; font-weight: 600; color: var(--soft); }
+.houseform .answerfoot button { min-width: 120px; }
+#typeBox, #answerInput, .houseform input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid #9ca3af; border-radius: 12px; background: var(--card); font: inherit; color: var(--ink); }
 
 /* one fold-away card per person */
 .person { margin-bottom: 10px; border-radius: 18px; background: var(--card); box-shadow: var(--lift); }

@@ -103,13 +103,12 @@
               </div>
               <p data-t="consent"></p>
             </div>
-            <!-- which house this sheet belongs to: one strip, three boxes to type in -->
-            <div id="house" class="house" hidden>
+            <!-- Which house this sheet belongs to: one line, shown once it is known. Tap it to change it. -->
+            <button id="houseLine" type="button" class="houseline" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>
-              <label><span data-t="houseNo"></span><input id="houseNo" inputmode="numeric" autocomplete="off" placeholder="–"></label>
-              <label><span data-t="buildingNo"></span><input id="buildingNo" autocomplete="off" placeholder="–"></label>
-              <label><span data-t="blockNo"></span><input id="blockNo" autocomplete="off" placeholder="–"></label>
-            </div>
+              <span id="houseText"></span>
+              <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>
+            </button>
             <div id="sheet"></div>
             <button id="readBtn" type="button" data-t="readBack" hidden></button>
             <p id="says" class="says" hidden></p>
@@ -192,6 +191,21 @@
           </div>
         </div>
       </div>
+
+      <!-- Asked once, when the enumerator is done with a household: which house was it? -->
+      <div id="houseAsk" class="answer" hidden>
+        <form id="houseForm" class="answercard houseform">
+          <h3 data-t="houseTitle"></h3>
+          <p class="hint" data-t="houseHint"></p>
+          <label><span data-t="houseNo"></span><input id="houseNo" inputmode="numeric" autocomplete="off"></label>
+          <label><span data-t="buildingNo"></span><input id="buildingNo" autocomplete="off"></label>
+          <label><span data-t="blockNo"></span><input id="blockNo" autocomplete="off"></label>
+          <div class="answerfoot">
+            <button id="houseLater" type="button" data-t="later"></button>
+            <button type="submit" class="primary" data-t="save"></button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 
@@ -208,12 +222,12 @@
       <li>
         <strong>Speech to text</strong>
         <span>Each clip becomes text, in any of 22 Indian languages, with whose voice spoke each line.</span>
-        <em class="leaves">Sent to Sarvam</em>
+        <em class="leaves">Powered by Sarvam</em>
       </li>
       <li>
         <strong>Understanding</strong>
         <span>Only what the family actually said comes back as answers. A question alone fills nothing.</span>
-        <em class="leaves">Sent to Claude</em>
+        <em class="leaves">Powered by Claude</em>
       </li>
       <li>
         <strong>Rules, in our own code</strong>

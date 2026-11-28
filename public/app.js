@@ -140,6 +140,7 @@ async function dropClips(keys, homes = []) {
 
 let stopListening = null;
 let demoTimers = []; // the demo visit's lines still waiting to play
+let clipCount = 0;   // numbers each clip, so its voices can find its lines when they arrive
 let stageTimer = null;
 let sound = null;    // made on the first tap, as a browser only allows sound after one
 
@@ -526,15 +527,16 @@ function showPage(name) {
 function render() {
   saveHousehold();
   drawHomes();
-  for (const [id, key] of [['houseNo', 'house'], ['buildingNo', 'building'], ['blockNo', 'block']]) {
-    if (document.activeElement !== $(id)) $(id).value = state.household[key];
-  }
-  // With no connection the recording waits on the phone. The house can still be numbered, and the next one started.
+  // Once the house is known it shows as one line above the sheet.
+  const { house, building, block } = state.household;
+  const where = [house && t('houseLabel', { n: house }), building && `${t('buildingNo')} ${building}`, block && `${t('blockNo')} ${block}`].filter(Boolean).join(' · ');
+  $('houseLine').hidden = !where || state.viewing;
+  $('houseText').textContent = where;
+  // With no connection the recording waits on the phone, and the next household can be started.
   const waiting = state.held[state.household.id] || 0;
   $('held').hidden = !waiting;
   $('held').textContent = t(state.catching ? 'heldFilling' : 'heldNote', { n: waiting });
   $('nextHeldBtn').hidden = !waiting || Boolean(state.persons.length);
-  $('house').hidden = !state.persons.length && !waiting;
   $('sheet').hidden = !state.persons.length && !state.lines.length;
   drawSheet($('sheet'), true);
   drawAsk();
@@ -683,7 +685,9 @@ async function fill() {
     let stretch = batch;
     if (data.turns?.length) {
       // Swap what was heard for the same words split into questions and answers.
-      stretch = data.turns.map((turn) => ({ who: turn.who === 'enumerator' ? 'Enumerator' : 'Family', text: turn.text }));
+      // Turns from a single clip keep its tag, so that clip's voices can still confirm them.
+      const clip = batch.every((line) => line.clip && line.clip === batch[0].clip) ? batch[0].clip : undefined;
+      stretch = data.turns.map((turn) => ({ who: turn.who === 'enumerator' ? 'Enumerator' : 'Family', text: turn.text, clip }));
       state.lines.splice(state.lines.indexOf(batch[0]), batch.length, ...stretch);
       drawTranscript();
     }
@@ -717,12 +721,40 @@ function understand(said, faint) {
     lines.push(line);
   }
   if (!lines.length) return;
+  // The voices of this clip are still on their way: tag its lines so they can be found.
+  const voices = said.find((piece) => piece.voices)?.voices;
+  if (voices) {
+    const clip = (clipCount += 1);
+    for (const line of lines) line.clip = clip;
+    voices.then((result) => result && confirmVoices(clip, result.turns));
+  }
   if (!state.config.llm) {
     notice(t('noClaudeTyped'));
     return;
   }
   state.waiting.push(...lines);
   fill();
+}
+
+// The voices of a clip have arrived. If its words are still waiting for Claude, they
+// are swapped for the voice-labelled turns, which Claude reads as a hint. If they are
+// already on the sheet, the voice labels replace Claude's guesses in the conversation,
+// as long as both split the clip into the same number of turns.
+function confirmVoices(clip, turns) {
+  const lines = state.lines.filter((line) => line.clip === clip);
+  if (!lines.length || !turns?.length) return; // another household is on screen now
+  const label = (who) => (who === 'enumerator' ? 'Enumerator' : 'Family');
+  const at = state.waiting.indexOf(lines[0]);
+  if (lines.length === 1 && at !== -1) {
+    const voiced = turns.map((turn) => ({ who: label(turn.who), text: turn.text, voice: turn.who, faint: lines[0].faint, clip }));
+    state.waiting.splice(at, 1, ...voiced);
+    state.lines.splice(state.lines.indexOf(lines[0]), 1, ...voiced);
+  } else if (lines.length === turns.length && !lines.some((line) => state.waiting.includes(line))) {
+    lines.forEach((line, i) => { line.who = label(turns[i].who); });
+  } else {
+    return;
+  }
+  drawTranscript();
 }
 
 function playDemo() {
@@ -788,17 +820,24 @@ function listenWithBrowser() {
 async function transcribe(clip, first) {
   if (first) state.firstClip = clip;
   if (!state.filling) setStage('heard');
-  const voices = state.intro && await transcribeWithVoices(clip);
-  if (voices) return voices.turns.map((turn) => ({ text: turn.text, voice: turn.who }));
+  // Telling voices apart goes through Sarvam's slow batch service (about 6 seconds),
+  // so it runs alongside the quick transcript instead of before it. The sheet fills
+  // from the quick one; the voices arrive later and confirm who said what.
+  const voices = state.intro ? transcribeWithVoices(clip) : null;
+  const voiced = async () => (await voices)?.turns.map((turn) => ({ text: turn.text, voice: turn.who }));
   let reply;
   let data;
   try {
     reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': clip.type }, body: clip });
     data = await reply.json();
   } catch {
+    const turns = await voiced();
+    if (turns) return turns;
     throw Object.assign(new Error(t('noServer')), { later: true });
   }
-  if (reply.ok) return [{ text: data.transcript }];
+  if (reply.ok) return [{ text: data.transcript, voices }];
+  const turns = await voiced();
+  if (turns) return turns;
   const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
   throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later });
 }
@@ -994,6 +1033,29 @@ async function showShare() {
   }
 }
 
+// Which house a sheet belongs to is asked once, in its own form, when the enumerator is
+// done with the household: on "Finish", or on "Next household" with no connection. It can
+// be left for later, and changed by tapping the line above the sheet.
+const HOUSE = [['houseNo', 'house'], ['buildingNo', 'building'], ['blockNo', 'block']];
+const housed = () => HOUSE.some(([, key]) => state.household[key]);
+let afterHouse = null; // what to carry on with once the form closes
+
+function askHouse(then) {
+  afterHouse = then;
+  for (const [id, key] of HOUSE) $(id).value = state.household[key];
+  $('houseAsk').hidden = false;
+  $('houseNo').focus();
+}
+
+function closeHouse(save) {
+  if (save) for (const [id, key] of HOUSE) state.household[key] = $(id).value.trim();
+  $('houseAsk').hidden = true;
+  render();
+  const then = afterHouse;
+  afterHouse = null;
+  then?.();
+}
+
 // Takes the household off the screen and starts a blank one: the sheet, the
 // conversation, and a demo visit still playing. What was on screen stays saved.
 function clearVisit() {
@@ -1177,21 +1239,22 @@ async function start() {
   $('exportBtn').addEventListener('click', exportAll);
   $('deleteAllBtn').addEventListener('click', deleteAll);
   $('fillAllBtn').addEventListener('click', fillAll);
-  $('nextHeldBtn').addEventListener('click', nextHousehold);
-  for (const [id, key] of [['houseNo', 'house'], ['buildingNo', 'building'], ['blockNo', 'block']]) {
-    $(id).addEventListener('input', () => {
-      state.household[key] = $(id).value.trim();
-      saveHousehold();
-      drawHomes();
-    });
-  }
+  $('nextHeldBtn').addEventListener('click', () => (housed() ? nextHousehold() : askHouse(nextHousehold)));
+  $('houseLine').addEventListener('click', () => askHouse(null));
+  $('houseLater').addEventListener('click', () => closeHouse(false));
+  $('houseAsk').addEventListener('click', (event) => event.target === $('houseAsk') && closeHouse(false)); // a tap outside the form leaves it for later
+  $('houseForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    closeHouse(true);
+  });
   if (state.saved.length) showPage('homes'); // carry on from the list when there is saved work
   $('mic').addEventListener('click', toggleListening);
   $('demoBtn').addEventListener('click', playDemo);
   $('readBtn').addEventListener('click', readToFamily);
   $('finishBtn').addEventListener('click', () => {
     if (state.listening) toggleListening();
-    showShare();
+    if (housed()) showShare();
+    else askHouse(showShare);
   });
   $('nextBtn').addEventListener('click', nextHousehold);
   $('typeForm').addEventListener('submit', (event) => {
