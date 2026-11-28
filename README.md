@@ -1,8 +1,24 @@
 # Ginti घर
 
+[![tests](https://github.com/RohanSrivastavaa/r2-build/actions/workflows/test.yml/badge.svg)](https://github.com/RohanSrivastavaa/r2-build/actions/workflows/test.yml)
+
 Talk with the family, and the Census 2027 sheet fills itself.
 
+**[Try the demo](https://gintighar.starksi.dev)** (no keys, so it plays a scripted visit)
+
+Built for India Runs on Voice (Scaler × Wispr Flow), Round 2. Theme: public infrastructure and civic services.
+
+## The problem
+
+Census 2027 is India's first digital census. About 31 lakh enumerators and supervisors have been mobilised to collect it on mobile phones ([Press Information Bureau, 25 April 2026](https://static.pib.gov.in/WriteReadData/specificdocs/documents/2026/apr/doc2026425856601.pdf)). For the population count the government has notified 40 questions, asked about every member of every household ([Gazette notification S.O. 4505(E), 14 August 2026](https://censusindia.gov.in/nada/index.php/catalog/47163/download/51410/GAZ_NOTIFICATION_15.pdf)).
+
+So the enumerator has to type dozens of answers per person into a phone while a family talks to them in whatever mix of languages they speak at home. Typing and listening compete: either the conversation turns into a slow, stilted interview, or the enumerator takes notes and enters everything later from memory. We found no public figure for how long a household takes, so we do not quote one.
+
+## What it does
+
 A census enumerator sits down with a family and they talk the way people normally do, in Hindi, Hinglish or another Indian language. The phone listens to the whole conversation and fills the census answers for every member while they speak. The enumerator then sees what is still missing, asks only those questions, corrects anything by hand, reads the sheet back to the family, and saves it to enter into the official census app.
+
+It also works with no signal: the visit is recorded on the phone and the sheet fills once the phone is back online. The app can be installed to the home screen and opens with no connection.
 
 This is an unofficial helper. It does not submit anything to the government. It covers all 40 questions notified for the population count, listed in `QUESTIONS.md`: who each person is, schooling, work, moving, children, vaccination, bank accounts, whether the person has a driving licence, and the mobile, Aadhaar, voter ID and Indian passport numbers.
 
@@ -20,7 +36,7 @@ Without Docker: `npm install`, then `npm start`.
 
 Copy `.env.example` to `.env`.
 
-- `ANTHROPIC_API_KEY`: lets the app fill the sheet from live speech.
+- `ANTHROPIC_API_KEY`: lets the app fill the sheet from live speech. Requests use Claude's fast mode (about twice the speed, measured at roughly 3 seconds a stretch instead of 5 on the demo visit) and fall back to standard speed on an account or model that does not have it.
 - `SARVAM_API_KEY`: speech recognition for mixed Indian languages. Without it the app uses Chrome's built-in speech recognition.
 
 ## How it works
@@ -29,8 +45,28 @@ Copy `.env.example` to `.env`.
 2. The server sends each new stretch of conversation, a little of what came before, and the sheet so far to Claude. Claude returns only the fields that stretch establishes. It first splits the stretch into turns and marks each as the enumerator's or the family's, which the screen shows, and then enters only what a family member said or agreed to, never the enumerator's question and never a guess. Relatives who do not live in the house are left out.
 3. Code in `public/schema.js`, not the model, decides what is still missing and who each question applies to (work details only for workers, children only for married women, voter ID only for adults). Anything no member has answered is listed once for the whole family.
 4. ID numbers are written exactly as heard and never repaired. Code checks that a mobile number has 10 digits and an Aadhaar number 12, and marks any other count for the enumerator to check.
-5. The enumerator can tap any answer to correct it, have the sheet read back to the family in Hindi, and finish with a sheet and QR code. Each household is kept on the phone with its house, building and block number and a mark for "pending" or "entered in the official app", and all of them can be exported as one spreadsheet file.
-6. When the enumerator introduces themselves by voice at the start, the app keeps that as a sample of their voice. Later clips go to Sarvam's batch service with the introduction in front, so each line comes back marked with whose voice it is. If that fails, the app falls back to step 2's reading of the words.
+5. Every answer comes with how sure the app is. Claude says for each one whether the words plainly support it; an approximate, hesitant, garbled or ambiguous one is still entered but shows in red with the word "Check". So does everything filled from a clip the phone could barely hear. The mark stays, on the saved sheet and in the spreadsheet too, until the family says the answer again plainly or the enumerator taps "It is correct" or types it in.
+6. The sheet fills on the same screen as the visit, and the conversation is kept to its latest line. A soft tick and a buzz mark each batch of answers, so the enumerator can keep looking at the family; two lower notes mean something needs checking. The next question to ask shows at the top, one at a time. The enumerator can tap any answer to see the part of the conversation it came from and to correct it, have the sheet read back to the family in Hindi, and finish with a sheet and QR code. Each household is kept on the phone with its house, building and block number and a mark for "pending" or "entered in the official app", and all of them can be exported as one spreadsheet file.
+7. With no connection the visit is still recorded. The clips wait in the phone's own storage, tagged with their household, and the screen says how many are waiting; the enumerator can number the house and go on to the next one. Once the phone is back online the clips are read into the sheet in order, by the same speech and Claude steps, and each clip is deleted as soon as Claude has read it. One button on the Homes page does this for every household with clips waiting. A small service worker (`public/sw.js`) keeps a copy of the app's pages on the phone, so it also opens with no connection; nothing under `/api` is kept in that copy.
+8. When the enumerator introduces themselves by voice at the start, the app keeps that as a sample of their voice. Later clips go to Sarvam's batch service with the introduction in front, so each line comes back marked with whose voice it is. If that fails, the app falls back to step 2's reading of the words.
+
+## When things go wrong
+
+| What happens | What the app does |
+| --- | --- |
+| The phone can barely hear | A banner says "Can't hear clearly. Bring the phone closer." Everything filled from that clip is marked in red with "Check". |
+| The app is not sure of an answer (approximate, hesitant, garbled, or unclear whose it is) | The answer is still filled, in red with "Check", and the tone that plays is two low notes instead of one tick. The mark clears when the family repeats it plainly, or the enumerator taps "It is correct" or types it in. |
+| A mobile or Aadhaar number has the wrong count of digits | It is written exactly as heard, never repaired, and marked to check with the count it should have. |
+| An answer is wrong | Tap it to see the part of the conversation it came from, then pick or type the right one. If the family corrects it aloud, the sheet follows. |
+| A required answer is missing | The "To ask" page lists it as a question ready to read out, and the next one shows at the top of the visit. Questions that do not apply to a person are left out. |
+| Someone on the sheet does not live in the house | They are removed when the family says so, or with "Remove from the sheet". |
+| The family will not answer, or does not know | The answer is recorded as "not stated". |
+| Someone says a bank account number, card number, PIN or OTP aloud | It is never recorded. |
+| There is no signal | The visit is recorded on the phone, the enumerator can move on to the next household, and the sheets fill once the phone is back online. |
+| Claude cannot be reached or is busy | What was heard is kept and sent again with the next stretch. A recorded clip is deleted only after Claude has read it. |
+| The voices cannot be told apart | The app goes back to working out who is speaking from the words. |
+| The page reloads or the browser closes | Every household is saved on the phone as it fills, so the day's work is still there. |
+| No keys are set | The app plays a scripted demo visit and says which key is missing. Without a Sarvam key it uses the browser's own speech recognition. |
 
 ## Languages
 
@@ -38,12 +74,17 @@ The screen text and the question guide are in English and the 22 Indian language
 
 ## Sign-in
 
-The sign-in screen is a stand-in to show where a real one would go. It accepts any ID, checks nothing and stores nothing.
+The start screen is a stand-in to show where a real sign-in would go. It is one tap, checks nothing and stores nothing.
+
+## Design
+
+Built for a phone held in one hand, outdoors, on a cheap handset: solid surfaces, dark text on white at 4.5 to 1 contrast or better, large type and large things to tap, and no effects that slow an old phone down.
 
 ## Privacy
 
 - The enumerator is asked to tell the family the phone is listening before starting.
 - The server stores and logs nothing that is said. Audio is sent for transcription and not kept.
+- The one time audio is kept is with no connection: the clips then stay in the phone's own storage until the sheet has been filled from them, and are deleted clip by clip as that happens. They are also deleted with their household. The words the enumerator is asked to say to the family mention this.
 - To tell the enumerator's voice from the family's, the app keeps the enumerator's spoken introduction in the browser's memory and sends it along with each clip. It stays there across households until the page is closed or reloaded. Without an introduction the app tells speakers apart by their words alone.
 - With keys set, the audio goes to Sarvam and the transcript to Claude to be understood. That includes any ID number said aloud. A real deployment would need this to run inside the census office's own systems.
 - Households are saved in the browser's own storage on the enumerator's phone, ID numbers included, so a day's work is not lost when the page reloads. They never go to our server. Each one can be deleted, and one button deletes them all; the app asks the enumerator to do that once a household is entered in the official app. Anyone who can open the phone's browser can read them, as the sign-in is only a stand-in. The share link carries the answers inside the link itself, in the part browsers never send to a server. Anyone who scans the code or holds the printout can read them.
@@ -57,6 +98,8 @@ The sign-in screen is a stand-in to show where a real one would go. It accepts a
 - Some sub-parts are not separate fields yet: a parent's date of birth, birthplace and religion (questions 11 and 12), and the type of disability (13b) is noted as free text.
 - The Bhojpuri lines in the demo are approximate.
 - Telling voices apart has only been tried with computer voices, not with real people in a real room.
+- Recording with no connection has been tried with a simulated microphone and a simulated loss of connection, across two households and a page reload. It has not been tried on a real phone with the signal really gone, and a phone's browser may clear a closed tab's storage when the phone runs short of space.
+- The red "Check" marks have been tried on the demo visit and with a simulated microphone, not on real speech. How often Claude marks an answer varied from 1 to 5 of about 70 between runs.
 - The 20 machine-translated languages have not been read by anyone who speaks them.
 
 ## Tests
