@@ -17,7 +17,8 @@ const PersonUpdate = z.object({
 // `turns` comes first so Claude settles who said what before it fills anything.
 const Changes = z.object({
   enumerator_name: z.string().nullable(),
-  turns: z.array(z.object({ who: z.enum(['enumerator', 'family']), text: z.string() })),
+  turns: z.array(z.object({ who: z.enum(['enumerator', 'family']), voice: z.string().nullable(), text: z.string() })),
+  speakers: z.array(z.object({ voice: z.string(), name: z.string() })),
   updates: z.array(PersonUpdate),
   remove_ids: z.array(z.string()),
 });
@@ -34,10 +35,11 @@ Each message gives you:
 - household: every person on the sheet so far, with an id, the fields already filled, a "missing" list of fields still needed, and sometimes a "review" list of filled fields the app was not sure of.
 - earlier: the last part of the conversation, which has already been processed. Use it only to understand the new part, for example which question an answer belongs to or who "inki" refers to. Do not enter facts from it again.
 - new: the next stretch of the conversation. This is what you process.
+- voice_labels: how far the voice labels in the transcript reach, "stretch" or "visit". Explained below.
 
 About the transcript:
 - It usually has no speaker labels. The enumerator's questions and the answers of several family members run together, in Hindi, Hinglish, Bhojpuri, Punjabi or other Indian languages, often mixed in one sentence. Work out who is speaking from what is said.
-- Sometimes the phone has recognised the voices. Each piece then starts with a label in square brackets: [enumerator], [family], or [family 2], [family 3] for further family voices. These labels come from the sound of the voices and are usually right, so follow them. They can slip in one way: a short reply is sometimes joined to the question before it, or a question to the reply before it. When one labelled piece plainly holds both a question and its answer, such as a request for a number followed by the number, split it into two turns and give each to the speaker the words fit. The family numbers only tell voices apart inside one stretch, so [family 2] in one stretch need not be the same person in the next. Leave the labels out of the text of each turn. If an [enumerator] piece begins by repeating the enumerator's introduction, leave that repeat out.
+- Sometimes the phone has recognised the voices. Each piece then starts with a label in square brackets: [enumerator], [family], or [family 2], [family 3] for further family voices. These labels come from the sound of the voices and are usually right, so follow them. They can slip in one way: a short reply is sometimes joined to the question before it, or a question to the reply before it. When one labelled piece plainly holds both a question and its answer, such as a request for a number followed by the number, split it into two turns and give each to the speaker the words fit. How far a family number reaches depends on voice_labels. With "stretch", the numbers only tell voices apart inside one stretch, so [family 2] in one stretch need not be the same person in the next. With "visit", each number is one voice for the whole visit, and a label carries that person's name once the app has learned it, as in [family 2: Manoj]. A statement in that voice with no name in it ("meri umar adtees saal hai") is then about that person, unless the words say it is about someone else. People often answer for each other, so the voice says who is speaking, not always who is being spoken about. Leave the labels out of the text of each turn. If an [enumerator] piece begins by repeating the enumerator's introduction, leave that repeat out.
 - Enter a fact when a family member states it or agrees to it ("haan", "ji", "sahi hai"). A question from the enumerator establishes nothing on its own.
 - Speech recognition wrote it, so expect spelling slips and misheard words. The recording is cut into pieces, so a stretch may start or stop in the middle of a sentence. If a fact is cut off, leave it out. It will arrive complete in the next piece.
 - Ignore small talk that is not about the household.
@@ -52,8 +54,14 @@ ${FIELD_GUIDE}
 
 How to fill "turns":
 - Split the new stretch into turns, in order, and mark each one "enumerator" or "family". The enumerator greets, explains and asks the questions. The family answers, and sometimes asks something back or chats.
+- voice is the label of the piece the turn came from, without the brackets and without any name: "enumerator", "family", "family 2". Set it to null when the transcript had no labels.
 - Copy the words of each turn exactly as they are in the transcript. Do not translate, correct or leave anything out. If the stretch opens with the end of a turn that began earlier, use "earlier" to tell whose it is.
 - A leading question ("aap Hindu hain?", "patni ka naam Sunita hai na?") is still only a question. What counts is the family's reply: a yes makes it a fact, a no or a different answer does not, and no reply at all leaves the field empty. The answer to a question at the end of "earlier" may be the first thing in the new stretch.
+
+How to fill "speakers":
+- Only when voice_labels is "visit". In every other case return an empty list.
+- When the new stretch shows which person on the sheet a family voice belongs to, because they say their own name ("main Manoj"), or say who they are in a way that picks out one person ("main inki patni hoon"), list that voice ("family 2") with the person's name exactly as it is on the sheet, or as you are adding it in this reply.
+- List a voice only when the words make it plain. A voice that only talks about other people tells you nothing about whose voice it is. Never list the enumerator.
 
 How to fill "updates":
 - Return one object per person the new stretch tells you something about. Use the person's existing id. For someone new, set id to null and include their name.
@@ -97,9 +105,9 @@ export const hasKey = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env
 
 let client;
 
-// Returns { enumerator_name, turns, updates, remove_ids }. The browser applies them to the sheet, so
+// Returns { enumerator_name, turns, speakers, updates, remove_ids }. The browser applies them to the sheet, so
 // anything the enumerator corrected by hand in the meantime is not lost.
-export async function extractChanges({ persons, context, utterance, enumerator }) {
+export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch' }) {
   client ||= new Anthropic();
   const household = persons.map((p) => ({ ...p, missing: missingFor(p).map((f) => f.key) }));
 
@@ -109,7 +117,7 @@ export async function extractChanges({ persons, context, utterance, enumerator }
     max_tokens: 16000,
     system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
     output_config: { effort: 'low', format: zodOutputFormat(Changes) },
-    messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier: context, new: utterance }) }],
+    messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier: context, voice_labels: labels, new: utterance }) }],
   };
   // Fast mode runs the same model at about twice the speed for twice the price: on the
   // demo visit a stretch took about 3 seconds instead of 5. It has its own limits and
@@ -123,8 +131,8 @@ export async function extractChanges({ persons, context, utterance, enumerator }
     response = await client.messages.parse(request);
   }
 
-  if (response.stop_reason === 'refusal' || !response.parsed_output) return { enumerator_name: null, turns: [], updates: [], remove_ids: [] };
-  const { enumerator_name, turns, updates, remove_ids } = response.parsed_output;
+  if (response.stop_reason === 'refusal' || !response.parsed_output) return { enumerator_name: null, turns: [], speakers: [], updates: [], remove_ids: [] };
+  const { enumerator_name, turns, speakers, updates, remove_ids } = response.parsed_output;
   // Back to one flat object per person, which is what the sheet code applies, with
   // the fields Claude was not sure of listed in `unsure`.
   // A value outside a field's fixed options is dropped rather than entered.
@@ -133,6 +141,7 @@ export async function extractChanges({ persons, context, utterance, enumerator }
   return {
     enumerator_name,
     turns,
+    speakers,
     updates: updates.map((u) => ({ id: u.id, ...flat(u.set.filter(allowed)) })),
     remove_ids,
   };
