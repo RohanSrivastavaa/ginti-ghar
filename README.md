@@ -107,3 +107,7 @@ Built for a phone held in one hand, outdoors, on a cheap handset: solid surfaces
 ```bash
 npm test
 ```
+
+## Built with Wispr Flow
+
+We used Wispr Flow to dictate while building Ginti घर.
