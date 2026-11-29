@@ -74,3 +74,19 @@ export function voiceOf(known, label) {
   const n = Number(text.match(/^family (\d+)/)?.[1]);
   return n ? known.filter((v) => v.role !== 'enumerator')[n - 1] : undefined;
 }
+
+// Claude says whose voice a family voice is, by that person's name. The voice is tied to
+// the person and not to the name, so its label follows a name that is corrected later.
+export function nameVoices(known, speakers, persons) {
+  for (const speaker of speakers || []) {
+    const voice = voiceOf(known, speaker.voice);
+    if (!voice || voice.role === 'enumerator' || !speaker.name) continue;
+    const wanted = speaker.name.trim().toLowerCase();
+    const person = persons.find((p) => String(p.name || '').trim().toLowerCase() === wanted);
+    if (person) voice.person = person.id;
+    else voice.name = speaker.name;
+  }
+  for (const voice of known) {
+    if (voice.person) voice.name = persons.find((p) => p.id === voice.person)?.name;
+  }
+}

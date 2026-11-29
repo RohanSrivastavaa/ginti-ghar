@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recognise, labelOf, voiceOf, alike } from '../public/voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices, alike } from '../public/voiceprints.js';
 
 // Stand-in voiceprints: each person points along their own direction, with a little wobble.
 const print = (person, wobble = 0) => {
@@ -49,4 +49,15 @@ test('family voices keep their number for the visit, and carry a name once known
   assert.equal(voiceOf(known, 'enumerator'), known[0]);
   assert.equal(voiceOf(known, 'family'), undefined);
   assert.equal(voiceOf(known, null), undefined);
+});
+
+test('a voice is tied to its person, so its label follows a corrected name', () => {
+  const known = [{ print: print(0), seconds: 5, role: 'enumerator' }, { print: print(1), seconds: 5 }, { print: print(2), seconds: 5 }];
+  nameVoices(known, [{ voice: 'family 1', name: 'chintu' }, { voice: 'enumerator', name: 'Chintu' }], [{ id: 'p5', name: 'Chintu' }]);
+  assert.equal(labelOf(known, 1), 'family 1: Chintu');
+  assert.equal(labelOf(known, 0), 'enumerator');
+  nameVoices(known, [], [{ id: 'p5', name: 'Aarav' }]); // his mother gives his real name
+  assert.equal(labelOf(known, 1), 'family 1: Aarav');
+  nameVoices(known, [{ voice: 'family 2', name: 'Someone not on the sheet' }], [{ id: 'p5', name: 'Aarav' }]);
+  assert.equal(labelOf(known, 2), 'family 2: Someone not on the sheet');
 });

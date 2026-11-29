@@ -60,7 +60,8 @@ app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), asyn
   form.append('file', new Blob([req.body], { type }), `speech.${extension}`);
   form.append('model', 'saaras:v4');
   form.append('mode', 'codemix');
-  form.append('language_code', 'unknown');
+  // The browser names the language for a turn too short to tell it from.
+  form.append('language_code', /^[a-z]{2,3}-IN$/.test(req.query.language) ? req.query.language : 'unknown');
 
   try {
     const reply = await fetch('https://api.sarvam.ai/speech-to-text', {

@@ -1,7 +1,7 @@
 import { FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, setShown, maskAadhaar, progress, applyUpdates, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
-import { recognise, labelOf, voiceOf } from './voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices } from './voiceprints.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -722,10 +722,7 @@ async function fill() {
     state.fresh = result.changed;
     state.read += ` ${utterance}`;
     // Claude has worked out whose voice one of the family voices is: it keeps that name for the visit.
-    for (const speaker of data.speakers || []) {
-      const voice = voiceOf(state.voices, speaker.voice);
-      if (voice && voice.role !== 'enumerator' && speaker.name) voice.name = speaker.name;
-    }
+    nameVoices(state.voices, data.speakers, state.persons);
     let stretch = batch;
     if (data.turns?.length) {
       // Swap what was heard for the same words split into questions and answers.
@@ -863,6 +860,7 @@ function listenWithBrowser() {
 }
 
 const PAD_SECONDS = 0.15; // a little sound either side of a turn, so no word is clipped
+const SHORT_SECONDS = 3;  // a turn shorter than this is sent with the language its voice spoke before
 
 // A clip as turns, each with the words (from Sarvam) and whose voice it is (from the
 // voiceprints kept for this visit). Gives null when the voices could not be read, and
@@ -891,16 +889,23 @@ async function byVoiceprint(clip, first) {
     else turns.push({ start: turn.start, end: turn.end, voice: who[i] });
   });
   const words = await Promise.all(turns.map(async (turn) => {
+    // A short turn gives the speech service too little to tell the language from (a
+    // two-second Bhojpuri line came back in Gujarati letters), so it is told the
+    // language this voice spoke in its longer turns.
+    const voice = state.voices[turn.voice];
+    const short = turn.end - turn.start < SHORT_SECONDS;
+    const hint = short && voice?.language ? `?language=${voice.language}` : '';
     const from = Math.max(0, Math.round((turn.start - PAD_SECONDS) * RATE));
     const to = Math.min(samples.length, Math.round((turn.end + PAD_SECONDS) * RATE));
     let reply;
     let data;
     try {
-      reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples.subarray(from, to)]) });
+      reply = await fetch('/api/transcribe' + hint, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples.subarray(from, to)]) });
       data = await reply.json();
     } catch {
       throw Object.assign(new Error(t('noServer')), { later: true });
     }
+    if (reply.ok && voice && !short && data.language) voice.language = data.language;
     if (reply.ok) return data.transcript;
     const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
     throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later });

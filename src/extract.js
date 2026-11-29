@@ -63,6 +63,7 @@ How to fill "turns":
 How to fill "speakers":
 - Only when voice_labels is "visit". In every other case return an empty list.
 - When the new stretch shows which person on the sheet a family voice belongs to, because they say their own name ("main Manoj"), or say who they are in a way that picks out one person ("main inki patni hoon"), list that voice ("family 2") with the person's name exactly as it is on the sheet, or as you are adding it in this reply.
+- Also list a voice whose label has no name yet when you fill an answer for a person from what that voice says about itself ("hum padhal likhal naikhin"), and what was said just before makes it plain who that is: someone has just introduced them ("yeh meri patni hai, Kamla Devi"), or the enumerator has just asked them by name.
 - List a voice only when the words make it plain. A voice that only talks about other people tells you nothing about whose voice it is. Never list the enumerator.
 
 How to fill "updates":
