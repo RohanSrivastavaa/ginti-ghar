@@ -45,7 +45,7 @@ const UI = {
 
   loginBtn: 'Sign in',
   startNote: 'A real version would ask for the enumerator’s ID here. For now it is one tap.',
-  setupInfo: 'Keys not set',
+  setupInfo: 'About and setup',
   signOut: 'Sign out',
   language: 'Language',
 
@@ -61,7 +61,8 @@ const UI = {
   typePlaceholder: 'Or type what was said',
   add: 'Add',
   demo1: 'Play a demo visit',
-  demo2: 'Play the follow-up questions',
+  demoPause: 'Pause the demo visit',
+  demoResume: 'Carry on with the demo visit',
 
   askTitle: 'Still to ask',
   left: '{n} left',

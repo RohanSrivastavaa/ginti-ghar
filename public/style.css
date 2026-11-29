@@ -121,7 +121,7 @@ body {
 .barrow { display: flex; align-items: center; gap: 10px; }
 .title { flex: 1; min-width: 0; }
 h1 { margin: 0; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; }
-.appbar .enumerator { margin: 0; font-size: 13px; line-height: 1.3; color: var(--soft); overflow-wrap: anywhere; }
+.appbar .enumerator { margin: 0; font-size: 12px; line-height: 1.3; color: var(--soft); white-space: pre-line; overflow-wrap: anywhere; } /* the name, then its status on a line of its own */
 .appbar .enumerator:empty { display: none; }
 .lang { min-height: 40px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font: inherit; font-size: 14px; font-weight: 600; color: var(--ink); }
 .iconbtn { flex: none; width: 40px; min-height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
@@ -134,9 +134,8 @@ h1 { margin: 0; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; }
 .notice::after { content: "  " attr(data-hide); font-weight: 700; white-space: pre; }
 .notice.plain { cursor: default; font-weight: 700; }
 /* beside the phone, the note about missing keys is part of the panel and cannot be tapped away */
-.stage .notice { margin: -8px 0 12px; font-size: 14px; cursor: default; }
+.stage .notice { margin: -8px 0 16px; font-size: 14px; cursor: default; }
 .stage .notice::after { content: none; }
-.stage .notice + #demoBtn { margin-top: 0; }
 .notice.plain::after { content: none; }
 
 /* one page shows at a time, and slides in from the side it lies on */
@@ -239,8 +238,28 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .turn.raw { max-width: none; border: 1.5px dashed #9ca3af; color: var(--soft); }
 .turn.note { align-self: center; max-width: none; padding: 5px 14px; background: var(--new-bg); color: var(--new-ink); font-size: 14px; font-weight: 700; text-align: center; }
 form { flex: none; display: flex; gap: 8px; }
+/* While the demo visit plays on a wide screen, what is being said shows beside the phone:
+   the enumerator on the left, the family on the right. The panels there fade back for it. */
+.said { position: absolute; top: 16%; right: calc(100% + 24px); z-index: 2; width: 320px; display: flex; flex-direction: column; pointer-events: none; opacity: 0.45; transition: opacity 0.3s; }
+.said.now { opacity: 1; }
+.said.family { top: 36%; right: auto; left: calc(100% + 24px); }
+.said .turn { max-width: none; padding: 14px 18px; border-radius: 22px; font-size: 18px; box-shadow: var(--lift); animation: pop 0.3s; }
+.said .turn.enumerator { align-self: flex-end; background: var(--card); border-end-start-radius: 22px; border-end-end-radius: 6px; }
+.said .coming { opacity: 0.35; }
+.said .turn.family { align-self: flex-start; border-end-end-radius: 22px; border-end-start-radius: 6px; }
+.stage > *, .flow { transition: opacity 0.3s; }
+.demoing .stage > :not(.demorow), .demoing .flow { opacity: 0.12; }
 #demoBtn { flex: none; border-color: transparent; background: var(--accent-bg); color: #9a3412; }
-.stage #demoBtn { width: 100%; margin: -8px 0 20px; min-height: 52px; background: var(--accent); color: #fff; font-size: 17px; }
+/* beside the phone: the demo button, and the "i" button that opens the note about keys */
+.demorow { display: flex; gap: 10px; margin: -8px 0 20px; }
+.demorow:not(:has(> :not([hidden]))) { display: none; }
+.stage #demoBtn { flex: 1; min-height: 52px; background: var(--accent); color: #fff; font-size: 17px; }
+.stage .iconbtn { width: 52px; min-height: 52px; }
+/* the small print under the steps on the other side, behind its own "i" button */
+.more summary { width: 40px; height: 40px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--card); cursor: pointer; list-style: none; }
+.more summary::-webkit-details-marker { display: none; }
+.more summary svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.more[open] summary { margin-bottom: 10px; background: var(--navy); border-color: var(--navy); color: #fff; }
 
 /* ---------- one answer: where it came from, and a way to correct it ---------- */
 .answer { position: absolute; inset: 0; z-index: 8; display: flex; align-items: flex-end; background: rgba(17, 24, 39, 0.5); }
@@ -280,6 +299,8 @@ form { flex: none; display: flex; gap: 8px; }
    its own, so there is no band behind it: the page shows around it and scrolls under it. */
 @property --spin { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
 .dock { flex: none; height: 0; }
+/* the page fades out just above the tabs, so nothing is cut off sharply behind the mic */
+.dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 92px; background: linear-gradient(to bottom, rgba(241, 243, 247, 0), var(--bg) 62%); pointer-events: none; }
 .dock .iconbtn { position: absolute; bottom: 22px; inset-inline-end: 14px; width: 44px; min-height: 44px; border-color: transparent; box-shadow: var(--lift); }
 #talkBtn.on, #setupBtn.on { background: var(--navy); border-color: var(--navy); color: #fff; }
 .mic {
@@ -311,7 +332,7 @@ form { flex: none; display: flex; gap: 8px; }
    swells with the voice and lies nearly flat in silence. The glow follows the voice too.
    Tapping the pill ends the recording. */
 .dock.listening .mic { width: 176px; height: 46px; padding: 0 16px 0 14px; }
-.dock.listening .mic::before { inset: calc(-4px - var(--level, 0) * 8px); opacity: calc(0.3 + var(--level, 0) * 0.7); animation: spin 4s linear infinite; }
+.dock.listening .mic::before { inset: calc(-2px - var(--level, 0) * 4px); opacity: calc(0.18 + var(--level, 0) * 0.35); animation: spin 4s linear infinite; }
 .dock.listening .mic::after { background: #0f172a; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1), 0 6px 14px rgba(15, 23, 42, 0.3); }
 .dock.listening .micicon { display: none; }
 .dock.listening .stopicon { display: block; width: 18px; height: 18px; fill: #f87171; }
@@ -330,14 +351,16 @@ form { flex: none; display: flex; gap: 8px; }
 #qr img { max-width: 100%; height: auto; image-rendering: pixelated; border-radius: 12px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .page, .answercard, .chip.new, .mic::before, .mic::after { animation: none !important; }
+  .page, .answercard, .chip.new, .said .turn, .mic::before, .mic::after { animation: none !important; }
   .login, .appbar, .notice, .pages, .dock, .tabs, .mic { transition: none; }
 }
 @media (max-width: 1260px) {
   .flow { display: none; }
+  /* no room on the right: the family's bubble sits under the enumerator's */
+  .said.family { top: 50%; left: auto; right: calc(100% + 24px); }
 }
 @media (max-width: 900px) {
-  .stage { display: none; }
+  .stage, .said { display: none; }
 }
 /* on a real phone the app is the whole screen and the drawn phone goes away */
 @media (max-width: 520px) {

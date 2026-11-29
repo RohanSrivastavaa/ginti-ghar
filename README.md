@@ -70,7 +70,7 @@ Copy `.env.example` to `.env`.
 | Claude cannot be reached or is busy | What was heard is kept and sent again with the next stretch. A recorded clip is deleted only after Claude has read it. |
 | The voices cannot be told apart | The app goes back to working out who is speaking from the words. |
 | The page reloads or the browser closes | Every household is saved on the phone as it fills, so the day's work is still there. |
-| No keys are set | The app plays a scripted demo visit and says which key is missing. Without a Sarvam key it uses the browser's own speech recognition. |
+| No keys are set | The app plays a recorded demo visit (the conversation from our video, with the answers a run with keys gave for it) and says which key is missing. Without a Sarvam key it uses the browser's own speech recognition. |
 
 ## Languages
 

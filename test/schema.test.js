@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FIELDS, applyUpdates, missingFor, looksWrong, needsReview, askList, readback, encodeShare, decodeShare, progress, toCsv, digitsHeard, numberWasHeard } from '../public/schema.js';
-import { DEMO } from '../public/demo.js';
+import { DEMO } from './scripted-visit.js';
 
 const keys = (person) => missingFor(person).map((f) => f.key);
 const play = (persons, lines) => lines.reduce((list, line) => applyUpdates(list, line.updates).persons, persons);

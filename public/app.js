@@ -19,7 +19,10 @@ const INTRO_MIN_SECONDS = 2; // a shorter sample is not enough to recognise a vo
 const GAP_SECONDS = 2;       // silence between the introduction and a clip, so they come back as separate lines
 const RATE = 16000;          // samples per second of the audio sent when voices are told apart
 const CONTEXT_CHARS = 700; // how much earlier conversation Claude gets, to follow the thread
-const DEMO_LINE_MS = 1600;
+const DEMO_LINE_MS = 2500; // how long a demo line stays up when its recording cannot be played
+const DEMO_GAP_MS = 400;   // the pause between one demo line and the next
+const DEMO_SAID_MS = 1500; // how long the last bubble stays once its line has been heard
+const DEMO_LAND_S = 0.4;   // an answer lands this long after the words that gave it
 
 const state = {
   persons: [],
@@ -43,7 +46,8 @@ const state = {
   waiting: [],     // lines heard, not yet read by Claude
   read: '',        // already read by Claude
   filling: false,  // a request to Claude is in flight
-  demoPart: 'talk', // then 'followUp', then 'done'
+  demoPart: 'talk', // then 'playing', then 'done'
+  demoPaused: false,
   household: null, // which house the sheet on screen belongs to
   saved: [],       // every household kept on this phone
   held: {},        // for each household, how many clips are waiting on this phone for a connection
@@ -151,7 +155,10 @@ function keepAwake(on) {
   if (on) awake ??= navigator.wakeLock?.request('screen').then((lock) => { lock.onrelease = () => { awake = null; }; return lock; }, () => null);
   else if (awake) { awake.then((lock) => lock?.release()); awake = null; }
 }
-let demoTimers = []; // the demo visit's lines still waiting to play
+let demoTimers = []; // the demo visit's waits still running
+let demoRun = 0;     // goes up when the demo starts or the visit is cleared, which stops a demo still playing
+const demoSound = new Audio(); // plays the demo's recordings, one line at a time
+let demoResume = null; // while a paused demo waits between two lines: what lets it carry on
 let clipCount = 0;   // numbers each clip, so its voices can find its lines when they arrive
 let stageTimer = null;
 let sound = null;    // made on the first tap, as a browser only allows sound after one
@@ -190,7 +197,7 @@ function drawWave() {
   pen.setTransform(sharp, 0, 0, sharp, 0, 0);
   pen.clearRect(0, 0, width, height);
   // With no sound level to go on (the browser's own listening), or while working, the line ripples gently.
-  const target = state.stage === 'understanding' || !state.config.stt ? 0.3 + 0.15 * Math.sin(wavePhase / 3) : waveHeard;
+  const target = state.stage === 'understanding' || !state.config.stt || state.demoPart === 'playing' ? 0.3 + 0.15 * Math.sin(wavePhase / 3) : waveHeard;
   waveShown += (target - waveShown) * 0.18;
   wavePhase += 0.07 + waveShown * 0.2;
   $('dock').style.setProperty('--level', waveShown.toFixed(2)); // the glow around the pill follows the voice too
@@ -572,13 +579,15 @@ function render() {
   $('meterText').textContent = t('filled', { a: done, b: total });
   $('meterBar').style.width = `${total ? (done / total) * 100 : 0}%`;
   const voiceKnown = state.intro || state.voices.some((voice) => voice.role === 'enumerator');
-  $('enumerator').textContent = state.enumerator ? `${state.enumerator} · ${t(voiceKnown ? 'voiceKnown' : 'enumerator')}` : '';
+  $('enumerator').textContent = state.enumerator ? `${state.enumerator}\n${t(voiceKnown ? 'voiceKnown' : 'enumerator')}` : '';
   keepAwake(state.listening);
   // The mic starts the recording. While it runs, the same button is a small pill with the line in it, and stops it.
-  $('mic').setAttribute('aria-label', state.listening ? t('micOn') : state.enumerator || state.lines.length ? t('micStart') : t('micIntro'));
-  $('dock').classList.toggle('listening', state.listening);
-  if (state.listening && !waveFrame) animateWave();
-  if (!state.listening && waveFrame) {
+  // While the demo visit plays, the mic looks the way it does in a real visit: listening.
+  const hearing = state.listening || (state.demoPart === 'playing' && !state.demoPaused);
+  $('mic').setAttribute('aria-label', hearing ? t('micOn') : state.enumerator || state.lines.length ? t('micStart') : t('micIntro'));
+  $('dock').classList.toggle('listening', hearing);
+  if (hearing && !waveFrame) animateWave();
+  if (!hearing && waveFrame) {
     cancelAnimationFrame(waveFrame);
     waveFrame = null;
     waveHeard = waveShown = 0;
@@ -588,15 +597,17 @@ function render() {
   // Once the enumerator is known, the start card stops asking for an introduction.
   $('introBlock').hidden = Boolean(state.enumerator);
   $('readyBlock').hidden = !state.enumerator;
-  // Which key is not set is a note for whoever is trying the app out. On a wide screen it sits beside
-  // the phone with the demo button. On a phone it stays behind a small "i" button in the top bar.
+  // Which key is not set is a note for whoever is trying the app out. It stays behind a small "i"
+  // button: beside the demo button on a wide screen, where it also opens the small print about
+  // the app, and in the top bar on a phone.
   const { llm, stt } = state.config;
   $('setup').textContent = llm ? (stt ? '' : t('noSarvam')) : t('noClaude') + (stt ? '' : t('noSarvamToo'));
-  $('setupBtn').hidden = wideScreen.matches || !$('setup').textContent;
+  $('setupBtn').hidden = !wideScreen.matches && !$('setup').textContent;
   $('setupBtn').classList.toggle('on', state.setupOpen);
-  $('setup').hidden = !$('setup').textContent || (!wideScreen.matches && !state.setupOpen);
+  $('setup').hidden = !$('setup').textContent || !state.setupOpen;
+  document.querySelector('.stage .about').hidden = !state.setupOpen;
   $('demoBtn').hidden = state.config.llm || state.demoPart === 'done';
-  $('demoBtn').textContent = t(state.demoPart === 'followUp' ? 'demo2' : 'demo1');
+  $('demoBtn').textContent = t(state.demoPart !== 'playing' ? 'demo1' : state.demoPaused ? 'demoResume' : 'demoPause');
 }
 
 function notice(message) {
@@ -801,28 +812,112 @@ function confirmVoices(clip, turns) {
   drawTranscript();
 }
 
-function playDemo() {
-  const lines = DEMO[state.demoPart];
-  $('demoBtn').disabled = true;
-  if (state.demoPart === 'talk') Object.assign(state.household, DEMO_HOUSE);
-  demoTimers = lines.map((line, i) => setTimeout(() => {
+// On a wide screen the demo line being played shows in a bubble beside the phone:
+// the enumerator on one side, the family on the other.
+// Called with nothing, it clears both bubbles.
+function showSaid(line) {
+  document.body.classList.toggle('demoing', Boolean(line));
+  for (const box of document.querySelectorAll('.said')) {
+    const speaking = Boolean(line) && box.id === (line.who === 'Enumerator' ? 'saidEnumerator' : 'saidFamily');
+    box.classList.toggle('now', speaking); // the other person's last line stays, faded
+    if (speaking) {
+      // The words not said yet show faintly, and fill in as the recording plays.
+      const turn = bubble(line);
+      turn.lastChild.replaceWith(el('span', 'spoken'), el('span', 'coming', line.text));
+      box.replaceChildren(turn);
+    }
+    if (!line) box.textContent = '';
+  }
+}
+
+// How much of the demo line now playing has been said, from 0 to 1, shown in its bubble.
+function showSpoken(text, done) {
+  const turn = document.querySelector('.said.now .turn');
+  if (!turn) return;
+  const cut = done >= 1 ? text.length : text.indexOf(' ', Math.round(done * text.length)) + 1 || text.length; // up to the end of a word
+  turn.querySelector('.spoken').textContent = text.slice(0, cut);
+  turn.querySelector('.coming').textContent = text.slice(cut);
+}
+
+// Plays the recording of one demo line and settles a moment after it has been heard.
+// If it cannot be played, the line just stays up long enough to read.
+function playLine(number) {
+  return new Promise((done) => {
+    const wait = (ms) => demoTimers.push(setTimeout(done, ms));
+    demoSound.onended = () => wait(DEMO_GAP_MS);
+    demoSound.onerror = () => wait(DEMO_LINE_MS);
+    demoSound.src = `demo-audio/${String(number).padStart(2, '0')}.mp3`;
+    demoSound.play().catch(() => wait(DEMO_LINE_MS));
+  });
+}
+
+// The demo button plays the demo visit. While it plays, the same button pauses it and carries on.
+function demoButton() {
+  if (state.demoPart !== 'playing') return playDemo();
+  state.demoPaused = !state.demoPaused;
+  if (state.demoPaused) {
+    demoSound.pause();
+  } else {
+    if (!demoSound.ended) demoSound.play().catch(() => {}); // carry on from the middle of a line
+    demoResume?.();
+    demoResume = null;
+  }
+  render();
+}
+
+async function playDemo() {
+  state.demoPart = 'playing';
+  // The demo plays on the visit page, whatever the phone was showing.
+  if ($('screen').classList.contains('signedout')) openApp(false);
+  closeAnswer();
+  showPage('talk');
+  Object.assign(state.household, DEMO_HOUSE);
+  const run = (demoRun += 1);
+  const hindi = language() === 'hi';
+  for (const [i, line] of DEMO.entries()) {
     const said = heard(line.heard, line.who);
-    meet(line.enumerator);
-    if (line.updates) {
-      const hindi = language() === 'hi';
-      const result = applyUpdates(state.persons, hindi ? line.updates.map((u) => ({ ...u, lang: 'hi', shown: demoShown(u) })) : line.updates);
-      state.persons = result.persons;
-      state.fresh = result.changed;
-      // The question just before an answer belongs to the same part of the conversation.
-      const before = lines[i - 1]?.who === 'Enumerator' ? [{ who: 'Enumerator', text: lines[i - 1].heard }] : [];
-      landed(result.changed, [...before, said]);
-    }
-    if (i === lines.length - 1) {
-      $('demoBtn').disabled = false;
-      state.demoPart = state.demoPart === 'talk' ? 'followUp' : 'done';
-    }
+    said.name = hindi ? demoShown(line).name : line.name; // which of the family is speaking
+    drawTranscript();
+    showSaid(said);
     render();
-  }, i * DEMO_LINE_MS));
+    // Each step of the line: how far into it the words that give its answers end.
+    const steps = (line.steps || []).map((step) => ({ ...step, at: (line.heard.indexOf(step.after) + step.after.length) / line.heard.length }));
+    // The question just before an answer belongs to the same part of the conversation.
+    const before = DEMO[i - 1]?.who === 'Enumerator' ? [{ who: 'Enumerator', text: DEMO[i - 1].heard }] : [];
+    // `done` is how much of the line has been said, from 0 to 1. Every step whose words
+    // have been said lands: the enumerator's name, or answers on the sheet.
+    const fresh = {}; // every answer this line has given so far stays marked as just heard
+    const land = (done) => {
+      while (steps.length && steps[0].at <= done) {
+        const step = steps.shift();
+        meet(step.enumerator);
+        if (step.updates) {
+          const result = applyUpdates(state.persons, hindi ? step.updates.map((u) => ({ ...u, lang: 'hi', shown: demoShown(u) })) : step.updates);
+          state.persons = result.persons;
+          for (const [id, keys] of Object.entries(result.changed)) fresh[id] = [...new Set([...(fresh[id] || []), ...keys])];
+          state.fresh = fresh;
+          landed(result.changed, [...before, said]);
+        }
+        render();
+      }
+    };
+    // While the recording plays, the bubble follows the voice and the sheet follows the words.
+    const following = setInterval(() => {
+      if (run !== demoRun || !demoSound.duration) return;
+      showSpoken(line.heard, demoSound.currentTime / demoSound.duration);
+      land((demoSound.currentTime - DEMO_LAND_S) / demoSound.duration);
+    }, 100);
+    demoTimers.push(following);
+    await playLine(i + 1);
+    clearInterval(following);
+    if (state.demoPaused) await new Promise((go) => { demoResume = go; });
+    if (run !== demoRun) return; // the visit was cleared while this line was playing
+    showSpoken(line.heard, 1);
+    land(1); // whatever is left, and everything when the recording could not be played
+  }
+  state.demoPart = 'done';
+  demoTimers.push(setTimeout(showSaid, DEMO_SAID_MS));
+  render();
 }
 
 // ---------- listening ----------
@@ -1084,6 +1179,7 @@ async function listenWithSarvam() {
 }
 
 async function toggleListening() {
+  if (state.demoPart === 'playing') return demoButton(); // during the demo visit the mic pauses it and carries on
   try {
     (sound ||= new AudioContext()).resume(); // a tap is what lets the browser play the tick later
   } catch { /* no sound on this phone */ }
@@ -1166,8 +1262,11 @@ function closeHouse(save) {
 function clearVisit() {
   demoTimers.forEach(clearTimeout);
   demoTimers = [];
-  $('demoBtn').disabled = false;
-  Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, introVoice: -1, voices: state.voices.filter((voice) => voice.role === 'enumerator'), demoPart: 'talk', skip: 0, showTalk: false, household: newHousehold() });
+  demoRun += 1;
+  demoSound.pause();
+  demoResume = null;
+  showSaid();
+  Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, introVoice: -1, voices: state.voices.filter((voice) => voice.role === 'enumerator'), demoPart: 'talk', demoPaused: false, skip: 0, showTalk: false, household: newHousehold() });
   $('says').hidden = true;
   setStage('');
   closeAnswer();
@@ -1351,9 +1450,8 @@ async function start() {
     event.preventDefault();
     closeHouse(true);
   });
-  if (state.saved.length) showPage('homes'); // carry on from the list when there is saved work
   $('mic').addEventListener('click', toggleListening);
-  $('demoBtn').addEventListener('click', playDemo);
+  $('demoBtn').addEventListener('click', demoButton);
   $('readBtn').addEventListener('click', readToFamily);
   $('finishBtn').addEventListener('click', () => {
     if (state.listening) toggleListening();
@@ -1385,19 +1483,21 @@ for (const pick of document.querySelectorAll('.lang')) {
 }
 state.household = newHousehold();
 state.saved = loadHouseholds();
-// The demo button is a control for whoever is trying the app out, not part of the app,
-// so on a wide screen it sits beside the phone. On a narrow one that panel is hidden,
-// and the button goes inside the app so the demo can still be played.
+// The demo button and the note about keys are for whoever is trying the app out, not part
+// of the app, so on a wide screen they sit beside the phone. On a narrow one that panel is
+// hidden, and they go inside the app so the demo can still be played.
 const wideScreen = matchMedia('(min-width: 901px)');
 const placeDemoButton = () => {
   if (wideScreen.matches) {
-    document.querySelector('.stage .about').before($('setup'), $('demoBtn'));
+    document.querySelector('.demorow').append($('demoBtn'), $('setupBtn'));
+    document.querySelector('.demorow').after($('setup'));
   } else {
+    document.querySelector('.appbar select.lang').before($('setupBtn'));
     $('notice').after($('setup'));
     document.querySelector('.page.talk').append($('demoBtn'));
   }
 };
-// Inside the phone the note opens from its button, and a tap on either closes it again.
+// The note opens from its button. Inside the phone a tap on the note closes it again.
 $('setupBtn').addEventListener('click', () => {
   state.setupOpen = !state.setupOpen;
   render();
