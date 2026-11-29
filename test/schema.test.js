@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIELDS, applyUpdates, missingFor, looksWrong, needsReview, askList, readback, encodeShare, decodeShare, progress, toCsv } from '../public/schema.js';
+import { FIELDS, applyUpdates, missingFor, looksWrong, needsReview, askList, readback, encodeShare, decodeShare, progress, toCsv, digitsHeard, numberWasHeard } from '../public/schema.js';
 import { DEMO } from '../public/demo.js';
 
 const keys = (person) => missingFor(person).map((f) => f.key);
@@ -89,8 +89,11 @@ test('the read-back skips what is not known yet', () => {
 });
 
 test('the share link round-trips the sheet, including Hindi text', async () => {
-  const persons = [{ id: 'p1', name: 'रमेश', age: '52' }, { id: 'p2', name: 'Sunita', caste: 'not stated', aadhaar: '123456789012' }];
-  assert.deepEqual(await decodeShare(await encodeShare(persons)), persons);
+  const persons = [{ id: 'p1', name: 'Ramesh', age: '52', shown: { hi: { name: 'रमेश' } } }, { id: 'p2', name: 'सुनीता', caste: 'not stated', aadhaar: '123456789012' }];
+  const back = await decodeShare(await encodeShare(persons));
+  // Only the last four digits of an Aadhaar number leave the phone.
+  assert.deepEqual(back, [persons[0], { ...persons[1], aadhaar: 'XXXX XXXX 9012' }]);
+  assert.ok(!looksWrong(FIELDS.find((f) => f.key === 'aadhaar'), back[1].aadhaar));
 });
 
 test('work, moving and children questions are asked only of the people they apply to', () => {
@@ -120,6 +123,14 @@ test('a mobile or Aadhaar number with the wrong count of digits is flagged', () 
   assert.ok(!looksWrong(field('voter_id'), 'ABC1234567'));
 });
 
+test('an answer can also be kept as the screen language writes it, until the answer changes', () => {
+  const one = applyUpdates([{ id: 'p1', name: 'Ramesh' }], [{ id: 'p1', occupation: 'farmer', sex: 'male', lang: 'hi', shown: { occupation: 'किसान' } }]).persons[0];
+  assert.deepEqual(one.shown, { hi: { occupation: 'किसान' } });
+  assert.equal(one.occupation, 'farmer'); // what is stored stays in English
+  const next = applyUpdates([one], [{ id: 'p1', occupation: 'teacher' }]).persons[0];
+  assert.equal(next.shown, undefined);
+});
+
 test('saved households export as a spreadsheet with a row per person', () => {
   const csv = toCsv([
     { house: '12', building: '7', block: '101', status: 'pending', persons: [{ name: 'Ramesh "Raju" Kumar', age: '45' }, { name: '=SUM(A1)', aadhaar: '123456789012' }] },
@@ -131,6 +142,7 @@ test('saved households export as a spreadsheet with a row per person', () => {
   assert.equal(lines[0].split('","').length, 4 + FIELDS.length + 1); // the last column lists the answers to check
   assert.ok(lines[1].startsWith('"12","7","101","pending","Ramesh ""Raju"" Kumar"'));
   assert.ok(lines[2].includes(`"'=SUM(A1)"`)); // not left to run as a formula
+  assert.ok(lines[2].includes('"XXXX XXXX 9012"') && !csv.includes('123456789012')); // an Aadhaar number is masked
   assert.ok(lines[3].startsWith('"13","","101","entered","Sunita"'));
 });
 
@@ -154,4 +166,26 @@ test('the demo visit marks one answer for checking and later clears it', () => {
   const afterTalk = play([], DEMO.talk);
   assert.deepEqual(afterTalk.flatMap((p) => p.review || []), ['age']);
   assert.equal(play(afterTalk, DEMO.followUp).some((p) => p.review), false);
+});
+
+test('the digits said in a stretch of talk are read from digits and from number words', () => {
+  assert.equal(digitsHeard('mobile 9876543210, Aadhaar 12345678901.'), '987654321012345678901');
+  assert.equal(digitsHeard('नाइन आठ सात छह पाँच चार तीन दो एक शून्य'), '9876543210');
+  assert.equal(digitsHeard('nine eight double seven, triple zero, one two'), '987700012');
+  assert.equal(digitsHeard('ninety eight seventy six fifty, forty three twenty one'), '9876504321');
+  assert.equal(digitsHeard('९८७६ ५४३२१०'), '9876543210');
+  assert.equal(digitsHeard('[family 2: Manoj] मेरा नंबर 98765 43210 है'), '9876543210'); // the 2 in the label was not said
+  assert.equal(digitsHeard('घर में और कौन रहता है?'), '');
+});
+
+test('a number on the sheet must be findable in what was heard', () => {
+  const heard = '[enumerator] मोबाइल नंबर बताइए। [family 1] 98765 43210, और आधार 1234 5678 9012.';
+  assert.ok(numberWasHeard('9876543210', heard));
+  assert.ok(numberWasHeard('123456789012', heard));
+  assert.ok(!numberWasHeard('9876543211', heard)); // one digit nobody said
+  assert.ok(!numberWasHeard('9876543210', 'मेरा मोबाइल नंबर लिख लीजिए')); // nothing was said at all
+  assert.ok(numberWasHeard('ABC1234567', 'voter card A B C 1234567')); // only the digits are checked
+  assert.ok(numberWasHeard('none', heard) && numberWasHeard('not stated', heard) && numberWasHeard('', heard));
+  // a number that starts at the end of one stretch and finishes in the next
+  assert.ok(numberWasHeard('9876543210', 'मेरा नंबर 98765' + ' ' + '[family 1] 43210 है'));
 });

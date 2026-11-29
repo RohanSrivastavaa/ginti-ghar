@@ -35,6 +35,8 @@ test('every language keeps the blanks, such as {name}, that the English line has
     }
     // A machine-translated file may leave some lines to English (the newest screens are
     // not translated yet), but most of the app has to be there.
-    assert.ok(Object.keys(words).length >= wanted.length * 0.75, `${code} is missing too many lines`);
+    // The fixed answers ("o.…") are only translated in the hand-written languages so far.
+    const core = wanted.filter((key) => !key.startsWith('o.'));
+    assert.ok(Object.keys(words).length >= core.length * 0.75, `${code} is missing too many lines`);
   }
 });

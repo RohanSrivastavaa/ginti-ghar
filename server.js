@@ -81,7 +81,7 @@ app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), asyn
 // The sheet so far plus a stretch of conversation in; the changes to the sheet out.
 app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
   if (!hasKey()) return res.status(503).json({ error: 'key_not_set', message: 'Claude key not set.' });
-  const { persons, context, utterance, enumerator, labels } = req.body || {};
+  const { persons, context, utterance, enumerator, labels, show } = req.body || {};
   if (!Array.isArray(persons) || typeof utterance !== 'string' || !utterance.trim()) {
     return res.status(400).json({ error: 'bad_request', message: 'Send persons and an utterance.' });
   }
@@ -92,6 +92,7 @@ app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
       utterance,
       enumerator: typeof enumerator === 'string' ? enumerator : '',
       labels: labels === 'visit' ? 'visit' : 'stretch',
+      show: typeof show === 'string' ? show.slice(0, 40) : '',
     }));
   } catch (error) {
     const { status, message } = describeError(error);

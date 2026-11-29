@@ -116,8 +116,93 @@ export function missingFor(person) {
 // A mobile number has 10 digits and an Aadhaar number 12. Any other count was
 // probably misheard, so the screen marks it for the enumerator to check.
 export function looksWrong(field, value) {
-  if (!field.digits || !/\d/.test(String(value || ''))) return false;
+  if (!field.digits || !/\d/.test(String(value || '')) || /^XXXX/.test(String(value))) return false; // a masked number cannot be counted
   return String(value).replace(/\D/g, '').length !== field.digits;
+}
+
+// ---------- was this number really said? ----------
+
+// A language model can produce a digit nobody said. So a number is only trusted when
+// its digits can be found, in order and together, in what was heard. Speech to text
+// usually writes spoken digits as digits ("mobile 9876543210"). When it writes them as
+// words, in Hindi or English, one digit at a time, these are read as digits too.
+const DIGIT_WORDS = [
+  ['zero', 'oh', 'shunya', 'शून्य', 'ज़ीरो', 'जीरो', 'सिफ़र', 'सिफर'],
+  ['one', 'ek', 'एक', 'वन'],
+  ['two', 'do', 'दो', 'टू'],
+  ['three', 'teen', 'तीन', 'थ्री'],
+  ['four', 'char', 'chaar', 'चार', 'फ़ोर', 'फोर'],
+  ['five', 'paanch', 'panch', 'पाँच', 'पांच', 'फ़ाइव', 'फाइव'],
+  ['six', 'chhah', 'chhe', 'छह', 'छः', 'छे', 'सिक्स'],
+  ['seven', 'saat', 'सात', 'सेवन'],
+  ['eight', 'aath', 'आठ', 'एट'],
+  ['nine', 'nau', 'नौ', 'नाइन'],
+];
+const DIGIT_OF = new Map(DIGIT_WORDS.flatMap((words, digit) => words.map((word) => [word, String(digit)])));
+const TEENS = ['ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const REPEATS = { double: 2, डबल: 2, triple: 3, ट्रिपल: 3 };
+
+// Every digit said in a stretch of talk, in order, as one string. Voice labels such as
+// "[family 2]" are left out, so their numbers do not count as something said.
+export function digitsHeard(text) {
+  const words = String(text || '')
+    .toLowerCase()
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[०-९]/g, (d) => '०१२३४५६७८९'.indexOf(d))
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    .filter(Boolean);
+  let out = '';
+  let times = 1; // "double seven" is 77
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    let said = '';
+    if (/^\d+$/.test(word)) said = word;
+    else if (DIGIT_OF.has(word)) said = DIGIT_OF.get(word);
+    else if (TEENS.includes(word)) said = String(10 + TEENS.indexOf(word));
+    else if (TENS.includes(word)) {
+      // "ninety eight" is 98, and "ninety" by itself is 90
+      const unit = DIGIT_OF.get(words[i + 1]);
+      const pair = unit && unit !== '0' && /^[a-z]+$/.test(words[i + 1]);
+      said = `${TENS.indexOf(word) + 2}${pair ? unit : '0'}`;
+      if (pair) i += 1;
+    } else if (REPEATS[word]) {
+      times = REPEATS[word];
+      continue;
+    }
+    out += said.repeat(times);
+    times = 1;
+  }
+  return out;
+}
+
+// Whether a number on the sheet can be found in what was heard. A value with fewer than
+// four digits in it ("none", "not stated") has nothing to check.
+export function numberWasHeard(value, heard) {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  return digits.length < 4 || digitsHeard(heard).includes(digits);
+}
+
+// An Aadhaar number shows with only its last four digits: on the sheet, in the export and
+// in the share code. The whole number stays on the phone and shows when the answer is opened.
+export function maskAadhaar(value) {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  return digits.length >= 8 ? `XXXX XXXX ${digits.slice(-4)}` : String(value ?? '');
+}
+
+// An answer is kept in short plain English, which the rules and the export work on. It
+// may also be kept as a reader of the screen's language would write it, in
+// person.shown[language][field], for showing on the sheet. A new value for a field
+// drops what was written for the old one, in every language.
+export function setShown(person, key, lang, text) {
+  const all = {};
+  for (const [code, fields] of Object.entries(person.shown || {})) {
+    const { [key]: gone, ...rest } = fields;
+    if (Object.keys(rest).length) all[code] = rest;
+  }
+  if (lang && text) all[lang] = { ...all[lang], [key]: text };
+  if (Object.keys(all).length) person.shown = all;
+  else delete person.shown;
 }
 
 // Answers the app was not sure of are listed by field in person.review, and show
@@ -140,7 +225,7 @@ export function toCsv(households) {
   };
   const head = ['House no.', 'Building no.', 'Block', 'Status', ...FIELDS.map((f) => `Q${f.q} ${f.label}`), 'To check'];
   const toCheck = (p) => FIELDS.filter((f) => needsReview(p, f.key)).map((f) => f.label).join('; ');
-  const rows = households.flatMap((h) => h.persons.map((p) => [h.house, h.building, h.block, h.status, ...FIELDS.map((f) => p[f.key]), toCheck(p)]));
+  const rows = households.flatMap((h) => h.persons.map((p) => [h.house, h.building, h.block, h.status, ...FIELDS.map((f) => (f.key === 'aadhaar' ? maskAadhaar(p[f.key]) : p[f.key])), toCheck(p)]));
   return [head, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
 }
 
@@ -194,6 +279,7 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
       if (target[key] === value && doubted === needsReview(target, key)) continue;
       target[key] = value;
       setReview(target, key, doubted);
+      setShown(target, key, u.lang, u.shown?.[key]);
       (changed[target.id] ||= []).push(key);
     }
   }
@@ -214,7 +300,7 @@ async function through(bytes, stream) {
 }
 
 export async function encodeShare(persons) {
-  const rows = persons.map((p) => [...KEYS.map((k) => p[k] ?? ''), p.review || []]); // the answers to check travel with the sheet
+  const rows = persons.map((p) => [...KEYS.map((k) => (k === 'aadhaar' ? maskAadhaar(p[k]) : p[k] ?? '')), p.review || [], p.shown || 0]); // the answers to check, and what was written for the screen, travel with the sheet
   const bytes = await through(new TextEncoder().encode(JSON.stringify(rows)), new CompressionStream('deflate-raw'));
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
@@ -232,6 +318,7 @@ export async function decodeShare(text) {
       if (row[j]) person[k] = row[j];
     });
     if (row[KEYS.length]?.length) person.review = row[KEYS.length];
+    if (row[KEYS.length + 1]) person.shown = row[KEYS.length + 1];
     return person;
   });
 }

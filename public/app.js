@@ -1,6 +1,6 @@
-import { FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, progress, applyUpdates, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+import { FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, setShown, maskAadhaar, progress, applyUpdates, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
-import { DEMO, DEMO_HOUSE } from './demo.js';
+import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { recognise, labelOf, voiceOf } from './voiceprints.js';
 import qrcode from '/vendor/qrcode.mjs';
 
@@ -143,6 +143,14 @@ async function dropClips(keys, homes = []) {
 }
 
 let stopListening = null;
+
+// A phone that locks its screen stops the microphone, so the screen is kept on while
+// listening, where the browser can. The system lets go of it when the app is hidden.
+let awake = null;
+function keepAwake(on) {
+  if (on) awake ??= navigator.wakeLock?.request('screen').then((lock) => { lock.onrelease = () => { awake = null; }; return lock; }, () => null);
+  else if (awake) { awake.then((lock) => lock?.release()); awake = null; }
+}
 let demoTimers = []; // the demo visit's lines still waiting to play
 let clipCount = 0;   // numbers each clip, so its voices can find its lines when they arrive
 let stageTimer = null;
@@ -294,7 +302,7 @@ function openAnswer(personId, field) {
   const choices = $('answerChoices');
   choices.textContent = '';
   for (const option of options || []) {
-    const choice = el('button', 'choice' + (value === option ? ' on' : ''), option);
+    const choice = el('button', 'choice' + (value === option ? ' on' : ''), t(`o.${option}`));
     choice.type = 'button';
     choice.addEventListener('click', () => setAnswer(option));
     choices.append(choice);
@@ -321,6 +329,7 @@ function setAnswer(value) {
   if (person && clean) person[key] = clean;
   else if (person) delete person[key];
   if (person) setReview(person, key, false);
+  if (person) setShown(person, key); // what was typed is what shows
   (state.sources[personId] ||= {})[key] = { byHand: true };
   closeAnswer();
   render();
@@ -341,6 +350,17 @@ function el(tag, className, text) {
   return node;
 }
 
+// An answer as the sheet shows it: a fixed option in the screen's language, an Aadhaar
+// number with only its last four digits, and anything else as Claude wrote it for a
+// reader of this language, when it did. What is stored stays in plain English.
+function shown(person, key) {
+  const value = person[key];
+  if (!value) return value;
+  if (key === 'aadhaar') return maskAadhaar(value);
+  if (ENUMS[key]?.includes(value)) return t(`o.${value}`);
+  return person.shown?.[language()]?.[key] || value;
+}
+
 // One answer on the sheet. An empty one shows as "+ Label", ready to be filled by hand.
 function fieldChip(person, field, editable, fresh) {
   const value = person[field.key];
@@ -350,7 +370,7 @@ function fieldChip(person, field, editable, fresh) {
   const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh ? ' new' : '') + (wrong || unsure ? ' review' : ''));
   if (editable) chip.type = 'button';
   const label = t(`f.${field.key}`);
-  if (value) chip.append(`${label}: `, el('b', '', value), wrong ? ` ${t('digits', { n: field.digits })}` : '', unsure ? el('i', '', t('check')) : '');
+  if (value) chip.append(`${label}: `, el('b', '', shown(person, field.key)), wrong ? ` ${t('digits', { n: field.digits })}` : '', unsure ? el('i', '', t('check')) : '');
   else chip.textContent = `+ ${label}`;
   if (editable) chip.addEventListener('click', () => openAnswer(person.id, field));
   return chip;
@@ -369,11 +389,11 @@ function personCard(person, editable) {
   const summary = el('summary');
   if (editable) summary.addEventListener('click', () => { state.open[person.id] = !card.open; });
   const who = el('div', 'who');
-  who.append(el('strong', '', person.name || t('newMember')), el('span', '', [person.age && t('years', { n: person.age }), person.relation].filter(Boolean).join(' · ')));
+  who.append(el('strong', '', shown(person, 'name') || t('newMember')), el('span', '', [person.age && t('years', { n: person.age }), shown(person, 'relation')].filter(Boolean).join(' · ')));
   const counts = el('div', 'counts');
   counts.append(el('span', 'count' + (done === required.length ? ' full' : ''), t('ofCount', { a: done, b: required.length })));
   if (person.review?.length) counts.append(el('span', 'count review', t('toCheck', { n: person.review.length })));
-  summary.append(el('span', 'avatar', (person.name || '?')[0].toUpperCase()), who, counts);
+  summary.append(el('span', 'avatar', [...(shown(person, 'name') || '?')][0].toUpperCase()), who, counts);
   // While the card is folded, what was just heard about this person still shows.
   const freshFields = FIELDS.filter((f) => freshKeys.includes(f.key));
   if (freshFields.length) {
@@ -448,7 +468,7 @@ function drawAsk() {
   // The arrow beside it steps on to the following one.
   const asks = [
     ...everyone.map((field) => ({ who: t('wholeFamily'), field })),
-    ...people.flatMap(({ person, fields }) => fields.map((field) => ({ who: person.name || t('newMember'), field }))),
+    ...people.flatMap(({ person, fields }) => fields.map((field) => ({ who: shown(person, 'name') || t('newMember'), field }))),
   ];
   const at = state.skip % asks.length;
   $('nextWho').textContent = `${t('askNext')} · ${asks[at].who} · ${at + 1}/${asks.length}`;
@@ -487,7 +507,7 @@ function drawHomes() {
     const open = el('button', 'homeopen');
     open.type = 'button';
     open.append(
-      el('strong', '', [home.house && t('houseLabel', { n: home.house }), head?.name || t('noHead')].filter(Boolean).join(' · ')),
+      el('strong', '', [home.house && t('houseLabel', { n: home.house }), (head && shown(head, 'name')) || t('noHead')].filter(Boolean).join(' · ')),
       el('span', '', t('peopleFilled', { a: home.persons.length, b: done, c: total })),
     );
     const toCheck = home.persons.reduce((sum, p) => sum + (p.review?.length || 0), 0);
@@ -553,6 +573,7 @@ function render() {
   $('meterBar').style.width = `${total ? (done / total) * 100 : 0}%`;
   const voiceKnown = state.intro || state.voices.some((voice) => voice.role === 'enumerator');
   $('enumerator').textContent = state.enumerator ? `${state.enumerator} · ${t(voiceKnown ? 'voiceKnown' : 'enumerator')}` : '';
+  keepAwake(state.listening);
   // The mic starts the recording. While it runs, the same button is a small pill with the line in it, and stops it.
   $('mic').setAttribute('aria-label', state.listening ? t('micOn') : state.enumerator || state.lines.length ? t('micStart') : t('micIntro'));
   $('dock').classList.toggle('listening', state.listening);
@@ -678,6 +699,7 @@ async function fill() {
   state.waiting = [];
   state.filling = true;
   const home = state.household.id;
+  const lang = language(); // answers also come back written for a reader of the screen's language
   setStage('understanding');
   render();
   let ok = false;
@@ -685,11 +707,12 @@ async function fill() {
     const reply = await fetch('/api/extract', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ persons: state.persons, context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch' }),
+      body: JSON.stringify({ persons: state.persons, context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch', show: lang === 'en' ? '' : LANGS.find(([code]) => code === lang)[2] }),
     });
     const data = await reply.json();
     if (state.household.id !== home) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
     if (!reply.ok) throw new Error(data.message || 'The server could not process that.');
+    for (const update of data.updates) update.lang = lang;
     // Whatever was filled from talk the phone could barely hear needs checking, all of it.
     if (batch.some((line) => line.faint)) {
       for (const update of data.updates) update.unsure = Object.keys(update);
@@ -789,7 +812,8 @@ function playDemo() {
     const said = heard(line.heard, line.who);
     meet(line.enumerator);
     if (line.updates) {
-      const result = applyUpdates(state.persons, line.updates);
+      const hindi = language() === 'hi';
+      const result = applyUpdates(state.persons, hindi ? line.updates.map((u) => ({ ...u, lang: 'hi', shown: demoShown(u) })) : line.updates);
       state.persons = result.persons;
       state.fresh = result.changed;
       // The question just before an answer belongs to the same part of the conversation.

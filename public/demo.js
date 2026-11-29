@@ -15,6 +15,21 @@ export const DEMO_HOUSE = { house: '12', building: '4', block: '7' };
 const E = 'Enumerator';
 const F = 'Family';
 
+// The demo family's answers as a Hindi screen shows them. With keys set, Claude writes
+// these for whichever language the screen is in.
+const HINDI = {
+  'Ramesh Kumar': 'रमेश कुमार', 'Sunita Devi': 'सुनीता देवी', 'Shanti Devi': 'शांति देवी', Priya: 'प्रिया', Amit: 'अमित',
+  'Late Ramlal': 'स्व. रामलाल', 'Hari Prasad': 'हरि प्रसाद', 'Kamla Devi': 'कमला देवी', Baijnath: 'बैजनाथ',
+  head: 'मुखिया', wife: 'पत्नी', mother: 'माँ', daughter: 'बेटी', son: 'बेटा',
+  'Class 8': 'कक्षा 8', 'Class 10': 'कक्षा 10', 'Class 12': 'कक्षा 12', Graduate: 'स्नातक', Commerce: 'वाणिज्य',
+  Farmer: 'किसान', 'Crop farming': 'खेती', 'Shop assistant': 'दुकान सहायक', 'Mobile phone shop': 'मोबाइल फ़ोन की दुकान',
+  Bhojpuri: 'भोजपुरी', Hindi: 'हिंदी', 'Hindi, English': 'हिंदी, अंग्रेज़ी', Hindu: 'हिंदू', Yadav: 'यादव', Indian: 'भारतीय',
+  'Sikandarpur, Ballia': 'सिकंदरपुर, बलिया', 'Rampur, Ballia': 'रामपुर, बलिया', 'Bansdih, Ballia': 'बांसडीह, बलिया',
+  'always lived here': 'हमेशा से यहीं', 'same as present': 'वर्तमान पते जैसा', none: 'नहीं है', 'not stated': 'नहीं बताया',
+  '1 km, 15 minutes': '1 किमी, 15 मिनट', '8 km, 25 minutes': '8 किमी, 25 मिनट', '1 son, 1 daughter': '1 बेटा, 1 बेटी', '1 son': '1 बेटा',
+};
+export const demoShown = (update) => Object.fromEntries(Object.entries(update).filter(([, value]) => HINDI[value]).map(([key, value]) => [key, HINDI[value]]));
+
 export const DEMO = {
   talk: [
     { who: E, heard: 'मैं जनगणना प्रगणक हूँ, मेरा नाम आशा सिंह है, और मैं इस परिवार से बात करूँगी।', enumerator: 'Asha Singh' },

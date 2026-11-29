@@ -3,15 +3,16 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
-import { ENUMS, FIELDS, KEYS, ALWAYS_HERE, missingFor } from '../public/schema.js';
+import { ENUMS, FIELDS, KEYS, ALWAYS_HERE, missingFor, numberWasHeard } from '../public/schema.js';
 
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
+const ID_NUMBERS = ['mobile', 'aadhaar', 'voter_id', 'passport'];
 
 // With 47 fields per person, Claude returns only the fields a stretch
 // establishes, as a short list, instead of every field with most left empty.
 const PersonUpdate = z.object({
   id: z.string().nullable(),
-  set: z.array(z.object({ field: z.enum(KEYS), value: z.string(), sure: z.boolean() })),
+  set: z.array(z.object({ field: z.enum(KEYS), value: z.string(), shown: z.string().nullable(), sure: z.boolean() })),
 });
 
 // `turns` comes first so Claude settles who said what before it fills anything.
@@ -35,6 +36,7 @@ Each message gives you:
 - household: every person on the sheet so far, with an id, the fields already filled, a "missing" list of fields still needed, and sometimes a "review" list of filled fields the app was not sure of.
 - earlier: the last part of the conversation, which has already been processed. Use it only to understand the new part, for example which question an answer belongs to or who "inki" refers to. Do not enter facts from it again.
 - new: the next stretch of the conversation. This is what you process.
+- show_in: the language of the enumerator's screen, or empty for English. Explained below.
 - voice_labels: how far the voice labels in the transcript reach, "stretch" or "visit". Explained below.
 
 About the transcript:
@@ -74,6 +76,11 @@ How to fill "updates":
 - If the family corrects an earlier value, return the corrected value. If they say someone on the sheet does not live in this household, put that id in remove_ids.
 - If the new stretch adds nothing, return empty lists.
 
+How to fill "shown":
+- "value" is always the short plain English described above. The rules and the export work on it.
+- When show_in names a language, also give "shown": the same value as a reader of that language would write it, in that language's own script. Write names of people and places in that script, translate other words, and leave digits and ID numbers exactly as they are.
+- Set shown to null when show_in is empty, when the value is one of a field's fixed options (the app translates those itself), and when the value is only digits.
+
 How to fill "sure":
 - The app shows an answer with sure false in red, and the enumerator checks it with the family before using it. So sure is your honest report of how firmly the words support the value.
 - Most answers are said plainly. Give those sure true, including what follows directly from plain words, such as the sex of someone called "patni".
@@ -107,9 +114,10 @@ let client;
 
 // Returns { enumerator_name, turns, speakers, updates, remove_ids }. The browser applies them to the sheet, so
 // anything the enumerator corrected by hand in the meantime is not lost.
-export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch' }) {
+export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }) {
   client ||= new Anthropic();
-  const household = persons.map((p) => ({ ...p, missing: missingFor(p).map((f) => f.key) }));
+  // What is kept only for showing on the screen is not sent.
+  const household = persons.map(({ shown, ...p }) => ({ ...p, missing: missingFor(p).map((f) => f.key) }));
 
   // The instructions are the same for every request, so Claude keeps them ready between requests.
   const request = {
@@ -117,7 +125,7 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
     max_tokens: 16000,
     system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
     output_config: { effort: 'low', format: zodOutputFormat(Changes) },
-    messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier: context, voice_labels: labels, new: utterance }) }],
+    messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier: context, show_in: show, voice_labels: labels, new: utterance }) }],
   };
   // Fast mode runs the same model at about twice the speed for twice the price: on the
   // demo visit a stretch took about 3 seconds instead of 5. It has its own limits and
@@ -137,7 +145,15 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   // the fields Claude was not sure of listed in `unsure`.
   // A value outside a field's fixed options is dropped rather than entered.
   const allowed = ({ field, value }) => !ENUMS[field] || ENUMS[field].includes(value);
-  const flat = (set) => ({ ...Object.fromEntries(set.map((c) => [c.field, c.value])), unsure: set.filter((c) => !c.sure).map((c) => c.field) });
+  // An ID number is trusted only when code can find its digits in what was heard. If it
+  // cannot, the number is still shown, marked for checking, whatever Claude said of it.
+  const heard = `${context} ${utterance}`;
+  const doubtful = (c) => !c.sure || (ID_NUMBERS.includes(c.field) && !numberWasHeard(c.value, heard));
+  const flat = (set) => ({
+    ...Object.fromEntries(set.map((c) => [c.field, c.value])),
+    unsure: set.filter(doubtful).map((c) => c.field),
+    shown: Object.fromEntries(set.filter((c) => c.shown && show).map((c) => [c.field, c.shown])),
+  });
   return {
     enumerator_name,
     turns,
