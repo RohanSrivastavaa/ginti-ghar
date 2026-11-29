@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createLimits, capsFromEnv, clipSeconds } from '../src/limits.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+test('with no caps set, nothing is ever refused', () => {
+  const limits = createLimits(capsFromEnv({}));
+  for (let i = 0; i < 1000; i += 1) limits.spend('claude', 'a');
+  limits.spend('speech', 'a', 100000);
+  assert.ok(limits.allows('claude', 'a'));
+  assert.ok(limits.allows('speech', 'a'));
+});
+
+test('one visitor reaching their cap does not stop another, but the day cap stops everyone', () => {
+  const limits = createLimits({ speech: { day: 0, visitor: 0 }, claude: { day: 5, visitor: 3 } });
+  for (let i = 0; i < 3; i += 1) limits.spend('claude', 'a');
+  assert.ok(!limits.allows('claude', 'a'));
+  assert.ok(limits.allows('claude', 'b'));
+  limits.spend('claude', 'b');
+  limits.spend('claude', 'b');
+  assert.ok(!limits.allows('claude', 'b')); // five in all today
+  assert.ok(!limits.allows('claude', 'c'));
+  assert.ok(limits.allows('speech', 'a')); // the other service has its own budget
+});
+
+test('the budgets start again the next day', () => {
+  let time = 10 * DAY_MS + 1000;
+  const limits = createLimits(capsFromEnv({ DAILY_SPEECH_MINUTES: '1', VISITOR_SPEECH_MINUTES: '1' }), () => time);
+  limits.spend('speech', 'a', 61);
+  assert.ok(!limits.allows('speech', 'a'));
+  time += DAY_MS;
+  assert.ok(limits.allows('speech', 'a'));
+});
+
+test('a clip is counted by its real length when it is WAV, and as the longest clip when it is not', () => {
+  const wav = Buffer.alloc(44 + 32000 * 4); // 4 seconds at 16 kHz, 16 bits, one channel
+  wav.write('RIFF', 0, 'latin1');
+  wav.writeUInt32LE(32000, 28);
+  assert.equal(clipSeconds(wav, 'audio/wav'), 4);
+  assert.equal(clipSeconds(Buffer.alloc(5000), 'audio/webm;codecs=opus'), 30);
+  assert.equal(clipSeconds(Buffer.alloc(5000), 'audio/wav'), 30); // says WAV but is not
+});

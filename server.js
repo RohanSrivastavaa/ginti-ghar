@@ -6,21 +6,30 @@ import { fileURLToPath } from 'node:url';
 import { extractChanges, describeError, hasKey } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
 import { hasVoiceprints, turnsOf } from './src/voiceprint.js';
+import { createLimits, capsFromEnv, clipSeconds } from './src/limits.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
 const SARVAM_KEY = process.env.SARVAM_API_KEY || '';
 
+// On a public copy with keys, how much of each paid service a day and a visitor may use.
+// With no caps set, as on an enumerator's own copy, there is no limit.
+const limits = createLimits(capsFromEnv(process.env));
+const LIMIT_REACHED = { error: 'limit_reached', message: 'Today\'s limit for live use of this copy has been reached.' };
+
 const app = express();
+app.set('trust proxy', 1); // behind a web server such as Caddy, the visitor's address is the one it passes on
 app.use(express.static(path.join(here, 'public')));
 app.get('/vendor/qrcode.mjs', (req, res) => {
   res.sendFile(path.join(here, 'node_modules/qrcode-generator/dist/qrcode.mjs'));
 });
 
-// Tells the browser which features have a key, so it can say "key not set", and
-// whether this server can tell voices apart by itself.
+// Tells the browser which features it can use, so it can say "key not set", and whether
+// this server can tell voices apart by itself. A key whose budget is used up counts as
+// not set, and `limited` names it so the app can say why.
 app.get('/api/config', (req, res) => {
-  res.json({ llm: hasKey(), stt: Boolean(SARVAM_KEY), voice: hasVoiceprints() });
+  const limited = [hasKey() && !limits.allows('claude', req.ip) && 'claude', SARVAM_KEY && !limits.allows('speech', req.ip) && 'speech'].filter(Boolean);
+  res.json({ llm: hasKey() && !limited.includes('claude'), stt: Boolean(SARVAM_KEY) && !limited.includes('speech'), voice: hasVoiceprints(), limited });
 });
 
 // A clip in; its turns, each with a voiceprint, out. Open models on this
@@ -39,6 +48,8 @@ app.post('/api/voiceprint', express.raw({ type: 'audio/*', limit: '6mb' }), (req
 app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
   if (!SARVAM_KEY) return res.status(503).json({ error: 'key_not_set', message: 'Sarvam key not set.' });
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
+  if (!limits.allows('speech', req.ip)) return res.status(429).json(LIMIT_REACHED);
+  limits.spend('speech', req.ip, clipSeconds(req.body, req.get('content-type')));
 
   // When the clip arrives with the enumerator's introduction in front, the
   // voices can be told apart. If that fails, the browser sends the clip again
@@ -86,6 +97,8 @@ app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
   if (!Array.isArray(persons) || typeof utterance !== 'string' || !utterance.trim()) {
     return res.status(400).json({ error: 'bad_request', message: 'Send persons and an utterance.' });
   }
+  if (!limits.allows('claude', req.ip)) return res.status(429).json(LIMIT_REACHED);
+  limits.spend('claude', req.ip);
   try {
     res.json(await extractChanges({
       persons,

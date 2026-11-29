@@ -1,0 +1,57 @@
+// Budgets for a public copy that has keys set, so that a link anyone can open cannot
+// spend without end. Each paid service has a budget for the day and one for each
+// visitor. Past either, the server answers as if that key were not set, and the app
+// falls back the way it already does: speech to the browser's own recognition, and
+// filling the sheet to the recorded demo visit.
+//
+// Counts are kept in memory only, by the visitor's address, and start again at
+// midnight UTC. Nothing is written down, and nothing a visitor says is kept.
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const UNKNOWN_CLIP_SECONDS = 30; // the longest clip the speech service's quick endpoint takes
+
+// `caps` is { speech: { day, visitor }, claude: { day, visitor } }: seconds of audio and
+// number of requests. A cap of 0 means no limit.
+export function createLimits(caps, now = Date.now) {
+  let day = -1;
+  let spent;
+  const today = () => {
+    const current = Math.floor(now() / DAY_MS);
+    if (current !== day) {
+      day = current;
+      spent = { speech: { all: 0, by: new Map() }, claude: { all: 0, by: new Map() } };
+    }
+    return spent;
+  };
+  return {
+    // Whether this visitor may still use the service today.
+    allows(kind, visitor) {
+      const used = today()[kind];
+      const { day: forAll, visitor: forOne } = caps[kind];
+      return (!forAll || used.all < forAll) && (!forOne || (used.by.get(visitor) || 0) < forOne);
+    },
+    spend(kind, visitor, amount = 1) {
+      const used = today()[kind];
+      used.all += amount;
+      used.by.set(visitor, (used.by.get(visitor) || 0) + amount);
+    },
+  };
+}
+
+// The caps as set in the environment: minutes of speech and numbers of Claude requests.
+export function capsFromEnv(env) {
+  const number = (name) => Math.max(0, Number(env[name]) || 0);
+  return {
+    speech: { day: number('DAILY_SPEECH_MINUTES') * 60, visitor: number('VISITOR_SPEECH_MINUTES') * 60 },
+    claude: { day: number('DAILY_CLAUDE_REQUESTS'), visitor: number('VISITOR_CLAUDE_REQUESTS') },
+  };
+}
+
+// How long a clip is, in seconds, for counting against the speech budget. The app sends
+// WAV, whose header says how many bytes make a second. Anything else is counted as the
+// longest clip the speech service takes, so the budget can never be undercounted.
+export function clipSeconds(bytes, type = '') {
+  const wav = type.includes('wav') && bytes.length > 44 && bytes.toString('latin1', 0, 4) === 'RIFF';
+  const bytesPerSecond = wav ? bytes.readUInt32LE(28) : 0;
+  return bytesPerSecond ? (bytes.length - 44) / bytesPerSecond : UNKNOWN_CLIP_SECONDS;
+}

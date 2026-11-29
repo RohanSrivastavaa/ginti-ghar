@@ -63,6 +63,10 @@ const UI = {
   demo1: 'Play a demo visit',
   demoPause: 'Pause the demo visit',
   demoResume: 'Carry on with the demo visit',
+  guideStart: 'Try it: the phone asks, you answer',
+  guideStop: 'Stop the questions',
+  guideType: 'You can type your answers in the box below instead.',
+  guideDone: 'That is the idea. A real visit carries on like this, and the To ask page lists what the sheet still needs.',
 
   askTitle: 'Still to ask',
   left: '{n} left',
@@ -158,11 +162,14 @@ const UI = {
   noSarvamToo: ' Sarvam key not set: using the browser’s own speech recognition.',
   noSarvam: 'Sarvam key not set: using the browser’s own speech recognition, which is weaker on mixed languages.',
   noClaudeTyped: 'Claude key not set, so the app can write down what it hears but cannot fill the sheet. Play the demo visit to see the flow.',
+  limitClaude: 'Today’s limit for live use of this link has been reached. Play the demo visit to see the flow.',
+  limitSarvam: 'Today’s limit for the speech service on this link has been reached: using the browser’s own speech recognition.',
+  limitSpeechNow: 'Today’s limit for the speech service on this link has been reached. Tap the mic to carry on with the browser’s own speech recognition.',
   noSpeech: 'Sarvam key not set, and this browser has no built-in speech recognition. Type in the box, or open the app in Chrome.',
 };
 
 // These are for whoever sets the app up, so they stay in English in every language.
-export const ENGLISH_ONLY = ['noClaude', 'noSarvamToo', 'noSarvam', 'noClaudeTyped', 'noSpeech'];
+export const ENGLISH_ONLY = ['noClaude', 'noSarvamToo', 'noSarvam', 'noClaudeTyped', 'noSpeech', 'limitClaude', 'limitSarvam', 'limitSpeechNow'];
 
 // Each field as a question the enumerator can read out. Our own wording, not the official schedule's.
 const QUESTIONS = {

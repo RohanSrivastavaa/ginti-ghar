@@ -168,8 +168,8 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .page.talk { display: flex; flex-direction: column; gap: 10px; overflow: hidden; padding-bottom: 0; }
 .live { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 96px; }
 /* what sits at the foot of the visit keeps clear of the mic: the box for typing, and the demo button on a narrow screen */
-.page.talk > .talkpanel, .page.talk > #demoBtn { margin-bottom: 88px; }
-.page.talk > .talkpanel:has(+ #demoBtn:not([hidden])) { margin-bottom: 0; } /* only the last of the two needs the room */
+.page.talk > .talkpanel, .page.talk > #demoBtn, .page.talk > #guideBtn { margin-bottom: 88px; }
+.page.talk > .talkpanel:has(~ :is(#demoBtn, #guideBtn):not([hidden])), .page.talk > #demoBtn:has(~ #guideBtn:not([hidden])) { margin-bottom: 0; } /* only the last one showing needs the room */
 
 /* the next question to ask, one at a time */
 .next { flex: none; display: flex; align-items: stretch; border-radius: 18px; background: var(--navy); color: #fff; overflow: hidden; }
@@ -228,8 +228,11 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .remove { display: block; min-height: 40px; margin-top: 6px; padding: 4px 0; border: 0; background: none; color: var(--soft); font-size: 14px; font-weight: 400; text-decoration: underline; }
 
 /* the conversation, opened with the button beside the mic */
-.talkpanel { flex: 0 1 45%; min-height: 120px; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 16px; background: var(--card); box-shadow: var(--lift); }
-.heard { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+/* It is as tall as what has been said, up to 45% of the page, and only the typing row when nothing has. */
+.talkpanel { flex: 0 1 auto; max-height: 45%; display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: 16px; background: var(--card); box-shadow: var(--lift); }
+.heard { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.heard:empty { display: none; }
+.talkpanel #typeBox, .talkpanel form button { min-height: 40px; }
 .turn { margin: 0; max-width: 90%; padding: 8px 12px; border-radius: 16px; font-size: 15px; }
 .turn small { display: block; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--soft); }
 .turn.enumerator { align-self: flex-start; background: #eef0f4; border-end-start-radius: 5px; }
@@ -249,11 +252,12 @@ form { flex: none; display: flex; gap: 8px; }
 .said .turn.family { align-self: flex-start; border-end-end-radius: 22px; border-end-start-radius: 6px; }
 .stage > *, .flow { transition: opacity 0.3s; }
 .demoing .stage > :not(.demorow), .demoing .flow { opacity: 0.12; }
-#demoBtn { flex: none; border-color: transparent; background: var(--accent-bg); color: #9a3412; }
+#demoBtn, #guideBtn { flex: none; border-color: transparent; background: var(--accent-bg); color: #9a3412; }
 /* beside the phone: the demo button, and the "i" button that opens the note about keys */
-.demorow { display: flex; gap: 10px; margin: -8px 0 20px; }
+.demorow { display: flex; flex-wrap: wrap; gap: 10px; margin: -8px 0 20px; }
 .demorow:not(:has(> :not([hidden]))) { display: none; }
 .stage #demoBtn { flex: 1; min-height: 52px; background: var(--accent); color: #fff; font-size: 17px; }
+.stage #guideBtn { flex: 1 1 100%; min-height: 52px; background: var(--navy); color: #fff; font-size: 17px; } /* on a line of its own, above the demo button */
 .stage .iconbtn { width: 52px; min-height: 52px; }
 /* the small print under the steps on the other side, behind its own "i" button */
 .more summary { width: 40px; height: 40px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--card); cursor: pointer; list-style: none; }

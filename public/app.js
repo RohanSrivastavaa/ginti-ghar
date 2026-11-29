@@ -48,6 +48,7 @@ const state = {
   filling: false,  // a request to Claude is in flight
   demoPart: 'talk', // then 'playing', then 'done'
   demoPaused: false,
+  guide: null,     // while the phone asks a few questions itself: { at, asking, typing, waiting }
   household: null, // which house the sheet on screen belongs to
   saved: [],       // every household kept on this phone
   held: {},        // for each household, how many clips are waiting on this phone for a connection
@@ -160,8 +161,9 @@ let demoRun = 0;     // goes up when the demo starts or the visit is cleared, wh
 const demoSound = new Audio(); // plays the demo's recordings, one line at a time
 let demoResume = null; // while a paused demo waits between two lines: what lets it carry on
 let clipCount = 0;   // numbers each clip, so its voices can find its lines when they arrive
+let clipsInFlight = 0; // clips recorded and still on their way to becoming lines of the conversation
+let lastSpoke = 0;   // when the mic last heard someone speak
 let stageTimer = null;
-let sound = null;    // made on the first tap, as a browser only allows sound after one
 
 // ---------- telling the enumerator what happened, without making them look ----------
 
@@ -197,7 +199,7 @@ function drawWave() {
   pen.setTransform(sharp, 0, 0, sharp, 0, 0);
   pen.clearRect(0, 0, width, height);
   // With no sound level to go on (the browser's own listening), or while working, the line ripples gently.
-  const target = state.stage === 'understanding' || !state.config.stt || state.demoPart === 'playing' ? 0.3 + 0.15 * Math.sin(wavePhase / 3) : waveHeard;
+  const target = state.stage === 'understanding' || !state.config.stt || state.demoPart === 'playing' || (state.guide && !state.listening) ? 0.3 + 0.15 * Math.sin(wavePhase / 3) : waveHeard;
   waveShown += (target - waveShown) * 0.18;
   wavePhase += 0.07 + waveShown * 0.2;
   $('dock').style.setProperty('--level', waveShown.toFixed(2)); // the glow around the pill follows the voice too
@@ -226,26 +228,13 @@ function animateWave() {
   waveFrame = requestAnimationFrame(animateWave);
 }
 
-// A soft tick and a short buzz when answers land, so the enumerator can keep
-// looking at the family. Two lower notes mean one of them needs checking.
-function chime(needsChecking) {
+// A short buzz on a phone when answers land, so the enumerator can keep looking at
+// the family. A double buzz means one of them needs checking.
+function buzz(needsChecking) {
   try {
-    sound ||= new AudioContext();
-    for (const [pitch, at] of needsChecking ? [[330, 0], [262, 0.16]] : [[880, 0]]) {
-      const note = sound.createOscillator();
-      const volume = sound.createGain();
-      const from = sound.currentTime + at;
-      note.frequency.value = pitch;
-      volume.gain.setValueAtTime(0.0001, from);
-      volume.gain.exponentialRampToValueAtTime(0.12, from + 0.01);
-      volume.gain.exponentialRampToValueAtTime(0.0001, from + 0.12);
-      note.connect(volume).connect(sound.destination);
-      note.start(from);
-      note.stop(from + 0.14);
-    }
     // A browser refuses to buzz until the screen has been tapped once.
     if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(needsChecking ? [40, 60, 40] : 30);
-  } catch { /* no sound on this phone: the screen still shows it */ }
+  } catch { /* this phone cannot buzz: the screen still shows it */ }
 }
 
 // Called when a stretch of talk has changed the sheet. `changed` lists the fields
@@ -262,7 +251,7 @@ function landed(changed, turns) {
     }
   }
   setStage(count ? 'filled' : 'nothing', count);
-  if (count) chime(needsChecking);
+  if (count) buzz(needsChecking);
 }
 
 // ---------- drawing ----------
@@ -458,10 +447,28 @@ function askRow(key, who, fields, first) {
   return row;
 }
 
+// The next question to ask: gaps shared by the whole family first, then each person's.
+// Gives no `ask` when nothing is missing.
+function nextAsk() {
+  const { everyone, people } = askList(state.persons);
+  const asks = [
+    ...everyone.map((field) => ({ who: t('wholeFamily'), field })),
+    ...people.flatMap(({ person, fields }) => fields.map((field) => ({ who: shown(person, 'name') || t('newMember'), field }))),
+  ];
+  const at = asks.length ? state.skip % asks.length : 0;
+  return { ask: asks[at], at, of: asks.length };
+}
+
 function drawAsk() {
   const box = $('ask');
   box.textContent = '';
   $('next').hidden = true;
+  if (state.guide?.asking) {
+    // While the phone asks its own few questions, the card says in a few words what it is asking.
+    $('nextWho').textContent = state.enumerator || t('enumerator');
+    $('nextText').textContent = state.guide.asking;
+    $('next').hidden = false;
+  }
   if (!state.persons.length) {
     box.append(note(t('askEmpty')));
     return;
@@ -473,14 +480,12 @@ function drawAsk() {
   }
   // One gap at a time also shows at the top of the visit, as the next thing to ask.
   // The arrow beside it steps on to the following one.
-  const asks = [
-    ...everyone.map((field) => ({ who: t('wholeFamily'), field })),
-    ...people.flatMap(({ person, fields }) => fields.map((field) => ({ who: shown(person, 'name') || t('newMember'), field }))),
-  ];
-  const at = state.skip % asks.length;
-  $('nextWho').textContent = `${t('askNext')} · ${asks[at].who} · ${at + 1}/${asks.length}`;
-  $('nextText').textContent = t(`q.${asks[at].field.key}`);
-  $('next').hidden = false;
+  if (!state.guide?.asking) {
+    const { ask, at, of } = nextAsk();
+    $('nextWho').textContent = `${t('askNext')} · ${ask.who} · ${at + 1}/${of}`;
+    $('nextText').textContent = t(`q.${ask.field.key}`);
+    $('next').hidden = false;
+  }
   if (everyone.length) box.append(askRow('ask:family', t('wholeFamily'), everyone, true));
   for (const { person, fields } of people) box.append(askRow(`ask:${person.id}`, person.name || t('newMember'), fields, !box.children.length));
 }
@@ -582,8 +587,8 @@ function render() {
   $('enumerator').textContent = state.enumerator ? `${state.enumerator}\n${t(voiceKnown ? 'voiceKnown' : 'enumerator')}` : '';
   keepAwake(state.listening);
   // The mic starts the recording. While it runs, the same button is a small pill with the line in it, and stops it.
-  // While the demo visit plays, the mic looks the way it does in a real visit: listening.
-  const hearing = state.listening || (state.demoPart === 'playing' && !state.demoPaused);
+  // While the demo visit plays, or the phone asks the questions itself, the mic looks the way it does in a real visit: listening.
+  const hearing = state.listening || (state.demoPart === 'playing' && !state.demoPaused) || Boolean(state.guide && !state.guide.typing);
   $('mic').setAttribute('aria-label', hearing ? t('micOn') : state.enumerator || state.lines.length ? t('micStart') : t('micIntro'));
   $('dock').classList.toggle('listening', hearing);
   if (hearing && !waveFrame) animateWave();
@@ -600,14 +605,20 @@ function render() {
   // Which key is not set is a note for whoever is trying the app out. It stays behind a small "i"
   // button: beside the demo button on a wide screen, where it also opens the small print about
   // the app, and in the top bar on a phone.
-  const { llm, stt } = state.config;
-  $('setup').textContent = llm ? (stt ? '' : t('noSarvam')) : t('noClaude') + (stt ? '' : t('noSarvamToo'));
+  const { llm, stt, limited = [] } = state.config;
+  const speechOff = limited.includes('speech') ? t('limitSarvam') : '';
+  $('setup').textContent = llm
+    ? (stt ? '' : speechOff || t('noSarvam'))
+    : (limited.includes('claude') ? t('limitClaude') : t('noClaude')) + (stt ? '' : speechOff ? ` ${speechOff}` : t('noSarvamToo'));
   $('setupBtn').hidden = !wideScreen.matches && !$('setup').textContent;
   $('setupBtn').classList.toggle('on', state.setupOpen);
   $('setup').hidden = !$('setup').textContent || !state.setupOpen;
   document.querySelector('.stage .about').hidden = !state.setupOpen;
-  $('demoBtn').hidden = state.config.llm || state.demoPart === 'done';
+  // With keys set, the demo button stays beside the phone for whoever is trying the app out, and leaves the app itself.
+  $('demoBtn').hidden = state.demoPart === 'done' || (state.config.llm && !wideScreen.matches);
   $('demoBtn').textContent = t(state.demoPart !== 'playing' ? 'demo1' : state.demoPaused ? 'demoResume' : 'demoPause');
+  $('guideBtn').hidden = !state.config.llm; // filling the sheet from live answers needs Claude
+  $('guideBtn').textContent = t(state.guide ? 'guideStop' : 'guideStart');
 }
 
 function notice(message) {
@@ -722,7 +733,8 @@ async function fill() {
     });
     const data = await reply.json();
     if (state.household.id !== home) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
-    if (!reply.ok) throw new Error(data.message || 'The server could not process that.');
+    if (data.error === 'limit_reached') limitReached('claude');
+    if (!reply.ok) throw new Error(data.error === 'limit_reached' ? t('limitClaude') : data.message || 'The server could not process that.');
     for (const update of data.updates) update.lang = lang;
     // Whatever was filled from talk the phone could barely hear needs checking, all of it.
     if (batch.some((line) => line.faint)) {
@@ -757,6 +769,7 @@ async function fill() {
   }
   render();
   if (ok) fill();
+  if (ok && state.guide && batch.some((line) => line.voice !== 'enumerator')) guideWhenQuiet();
 }
 
 // `said` is one or more pieces of the conversation: { text, voice }. voice is
@@ -764,6 +777,8 @@ async function fill() {
 // when that label holds for the whole visit (voiceprints) and not just this clip.
 // `faint` is true when the clip they came from was hard to hear.
 function understand(said, faint) {
+  // While the phone asks the questions itself, everything the mic hears is the family.
+  if (state.guide) said = said.map((piece) => ({ ...piece, voice: 'family', visit: false }));
   const lines = [];
   for (const { text, voice, visit } of said) {
     const clean = (text || '').trim();
@@ -784,7 +799,7 @@ function understand(said, faint) {
     voices.then((result) => result && confirmVoices(clip, result.turns));
   }
   if (!state.config.llm) {
-    notice(t('noClaudeTyped'));
+    notice(t(state.config.limited?.includes('claude') ? 'limitClaude' : 'noClaudeTyped'));
     return;
   }
   state.waiting.push(...lines);
@@ -839,17 +854,18 @@ function showSpoken(text, done) {
   turn.querySelector('.coming').textContent = text.slice(cut);
 }
 
-// Plays the recording of one demo line and settles a moment after it has been heard.
+// Plays one recording and settles a moment after it has been heard.
 // If it cannot be played, the line just stays up long enough to read.
-function playLine(number) {
+function playSound(file) {
   return new Promise((done) => {
     const wait = (ms) => demoTimers.push(setTimeout(done, ms));
     demoSound.onended = () => wait(DEMO_GAP_MS);
     demoSound.onerror = () => wait(DEMO_LINE_MS);
-    demoSound.src = `demo-audio/${String(number).padStart(2, '0')}.mp3`;
+    demoSound.src = file;
     demoSound.play().catch(() => wait(DEMO_LINE_MS));
   });
 }
+const demoFile = (number) => `demo-audio/${String(number).padStart(2, '0')}.mp3`;
 
 // The demo button plays the demo visit. While it plays, the same button pauses it and carries on.
 function demoButton() {
@@ -866,6 +882,7 @@ function demoButton() {
 }
 
 async function playDemo() {
+  stopGuide();
   state.demoPart = 'playing';
   // The demo plays on the visit page, whatever the phone was showing.
   if ($('screen').classList.contains('signedout')) openApp(false);
@@ -908,7 +925,7 @@ async function playDemo() {
       land((demoSound.currentTime - DEMO_LAND_S) / demoSound.duration);
     }, 100);
     demoTimers.push(following);
-    await playLine(i + 1);
+    await playSound(demoFile(i + 1));
     clearInterval(following);
     if (state.demoPaused) await new Promise((go) => { demoResume = go; });
     if (run !== demoRun) return; // the visit was cleared while this line was playing
@@ -920,13 +937,112 @@ async function playDemo() {
   render();
 }
 
+// ---------- the phone asks, the visitor answers ----------
+
+// For someone trying the app alone on a copy with keys. The enumerator's part is played
+// from two recordings, each asking a few simple things at once, the way an enumerator
+// talks. The visitor answers aloud as the family, in as many breaths as they like, and
+// the sheet fills from what they say the usual way. The mic is off while a recording
+// plays, so only the answers are heard. It is a taste of a visit, not a whole one: what
+// the sheet still lacks stays on the To ask page.
+const GUIDE_ASKS = [
+  {
+    file: 'ask-audio/start.mp3',
+    words: 'नमस्ते जी, मैं राहुल वर्मा, जनगणना से आया हूँ। यह फ़ोन हमारी बात सुनकर फ़ॉर्म भरेगा। सबसे पहले घर के मुखिया के बारे में बताइए: उनका पूरा नाम, उम्र, क्या काम करते हैं, और कहाँ तक पढ़े हैं।',
+    short: 'मुखिया का नाम, उम्र, काम और पढ़ाई',
+    enumerator: 'Rahul Verma',
+  },
+  {
+    file: 'ask-audio/others.mp3',
+    words: 'ठीक है। अब बताइए, घर में और कौन-कौन रहता है? सबके नाम, उम्र, और मुखिया से उनका रिश्ता।',
+    short: 'घर में और कौन-कौन: नाम, उम्र, रिश्ता',
+  },
+];
+const GUIDE_QUIET_MS = 6000; // the answer is over once nothing has been said for this long (longer than it takes to cut a clip)
+
+function stopGuide() {
+  if (!state.guide) return;
+  clearInterval(state.guide.waiting);
+  state.guide = null;
+  demoSound.pause();
+  showSaid();
+  if (state.listening) toggleListening();
+  render();
+}
+
+// The microphone cannot be used here: the visitor types the answers instead. `why` is what went wrong.
+function guideTypes(why) {
+  state.guide.typing = true;
+  state.showTalk = true;
+  drawTranscript();
+  notice(why === t('noSpeech') ? why : `${why} ${t('guideType')}`); // that message already says to type
+}
+
+// Says the enumerator's next line: in the conversation, in the bubble beside the phone,
+// and aloud. Then listens for the answer. After the last line it stops.
+async function guideAsk() {
+  const guide = state.guide;
+  if (!guide) return;
+  const ask = GUIDE_ASKS[guide.at];
+  if (!ask) {
+    stopGuide();
+    notice(t('guideDone'));
+    return;
+  }
+  guide.at += 1;
+  guide.asking = ask.short;
+  if (state.listening) await toggleListening();
+  const line = heard(ask.words, 'Enumerator');
+  line.voice = 'enumerator';
+  showSaid(line);
+  showSpoken(ask.words, 1);
+  render();
+  await playSound(ask.file);
+  if (state.guide !== guide) return; // stopped while the line was playing
+  meet(ask.enumerator);
+  state.waiting.push(line); // it goes to Claude together with the answer
+  if (!state.listening && !guide.typing) toggleListening();
+}
+
+// Something the visitor said has been read into the sheet. They may still be answering,
+// so the next line waits until everything said has been read and nothing more has been
+// said for a few seconds.
+function guideWhenQuiet() {
+  const guide = state.guide;
+  clearInterval(guide.waiting);
+  guide.waiting = setInterval(() => {
+    if (state.guide !== guide) return clearInterval(guide.waiting);
+    if (clipsInFlight || state.filling || state.waiting.length || Date.now() - lastSpoke < GUIDE_QUIET_MS) return;
+    clearInterval(guide.waiting);
+    guideAsk();
+  }, 500);
+}
+
+async function guideButton() {
+  if (state.guide) return stopGuide();
+  if (state.demoPart === 'playing') clearVisit();
+  if ($('screen').classList.contains('signedout')) openApp(false);
+  closeAnswer();
+  showPage('talk');
+  const guide = (state.guide = { at: 0 });
+  render();
+  try {
+    // Ask for the microphone now, while the tap that started this is fresh.
+    (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((track) => track.stop());
+  } catch {
+    if (state.guide === guide) guideTypes(t('micDenied'));
+  }
+  if (state.guide === guide) guideAsk();
+}
+
 // ---------- listening ----------
 
 function stopWithProblem(message) {
   stopListening?.();
   state.listening = false;
   render();
-  notice(message);
+  if (state.guide) guideTypes(message); // the visitor can carry on by typing
+  else notice(message);
 }
 
 // Chrome's own recognition, used when there is no Sarvam key.
@@ -937,6 +1053,7 @@ function listenWithBrowser() {
   recognition.continuous = true;
   let on = true;
   recognition.onresult = (event) => {
+    lastSpoke = Date.now();
     for (let i = event.resultIndex; i < event.results.length; i += 1) {
       if (event.results[i].isFinal) understand([{ text: event.results[i][0].transcript }]);
     }
@@ -944,7 +1061,9 @@ function listenWithBrowser() {
   recognition.onerror = (event) => {
     if (event.error === 'no-speech' || event.error === 'aborted') return;
     on = false;
-    stopWithProblem(t('micProblem', { error: event.error }));
+    // Some browsers have the recognition switched off: Brave, for one, answers "network".
+    const missing = ['network', 'service-not-allowed', 'language-not-supported'].includes(event.error);
+    stopWithProblem(missing ? t('noSpeech') : t('micProblem', { error: event.error }));
   };
   recognition.onend = () => on && recognition.start(); // it stops by itself after a silence
   recognition.start();
@@ -1003,7 +1122,7 @@ async function byVoiceprint(clip, first) {
     if (reply.ok && voice && !short && data.language) voice.language = data.language;
     if (reply.ok) return data.transcript;
     const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
-    throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later });
+    throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
   }));
   // Until the enumerator's voice is known, a label would only say "some voice", so none is sent.
   const labelled = state.voices.some((voice) => voice.role === 'enumerator');
@@ -1039,7 +1158,7 @@ async function transcribe(clip, first) {
   const turns = await voiced();
   if (turns) return turns;
   const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
-  throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later });
+  throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
 }
 
 // A clip that has just been recorded. With no connection it is kept on the phone. So is
@@ -1051,12 +1170,34 @@ async function clipRecorded(clip, first, faint) {
     fillHeld();
     return;
   }
+  clipsInFlight += 1;
   try {
     understand(await transcribe(clip, first), faint);
   } catch (error) {
-    if (error.later) await holdClip(home, clip, first, faint);
+    if (error.limit) speechLimitReached();
+    else if (error.later) await holdClip(home, clip, first, faint);
     else notice(error.message);
+  } finally {
+    clipsInFlight -= 1;
   }
+}
+
+// A public copy with keys gives each day and each visitor a budget (src/limits.js). When
+// the server says one is used up, the app carries on as if that key were not set.
+function limitReached(kind) {
+  state.config = { ...state.config, [kind === 'claude' ? 'llm' : 'stt']: false, limited: [...new Set([...(state.config.limited || []), kind])] };
+}
+
+// The speech budget ran out in the middle of a visit: the next tap on the mic listens
+// with the browser's own recognition.
+function speechLimitReached() {
+  limitReached('speech');
+  if (state.listening) {
+    stopListening?.();
+    state.listening = false;
+  }
+  notice(t('limitSpeechNow'));
+  render();
 }
 
 const idle = (busy) => new Promise((resolve) => {
@@ -1081,6 +1222,7 @@ async function fillHeld() {
         said = await transcribe(new Blob([item.bytes], { type: item.type }), item.first);
       } catch (error) {
         stuck = error.later;
+        if (error.limit) limitReached('speech'); // the clips wait on the phone for another day
       }
       if (!stuck && state.household.id === home) {
         understand(said, item.faint);
@@ -1145,6 +1287,7 @@ async function listenWithSarvam() {
     meter.getFloatTimeDomainData(samples);
     const level = Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
     if (level > LOUD) {
+      lastSpoke = Date.now();
       clip.spoke = true;
       quietFor = 0;
       faintFor = 0;
@@ -1180,9 +1323,6 @@ async function listenWithSarvam() {
 
 async function toggleListening() {
   if (state.demoPart === 'playing') return demoButton(); // during the demo visit the mic pauses it and carries on
-  try {
-    (sound ||= new AudioContext()).resume(); // a tap is what lets the browser play the tick later
-  } catch { /* no sound on this phone */ }
   if (state.listening) {
     stopListening?.();
     state.listening = false;
@@ -1265,6 +1405,7 @@ function clearVisit() {
   demoRun += 1;
   demoSound.pause();
   demoResume = null;
+  state.guide = null;
   showSaid();
   Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, introVoice: -1, voices: state.voices.filter((voice) => voice.role === 'enumerator'), demoPart: 'talk', demoPaused: false, skip: 0, showTalk: false, household: newHousehold() });
   $('says').hidden = true;
@@ -1450,8 +1591,9 @@ async function start() {
     event.preventDefault();
     closeHouse(true);
   });
-  $('mic').addEventListener('click', toggleListening);
+  $('mic').addEventListener('click', () => (state.guide ? stopGuide() : toggleListening())); // during Try it the mic stops it
   $('demoBtn').addEventListener('click', demoButton);
+  $('guideBtn').addEventListener('click', guideButton);
   $('readBtn').addEventListener('click', readToFamily);
   $('finishBtn').addEventListener('click', () => {
     if (state.listening) toggleListening();
@@ -1489,12 +1631,12 @@ state.saved = loadHouseholds();
 const wideScreen = matchMedia('(min-width: 901px)');
 const placeDemoButton = () => {
   if (wideScreen.matches) {
-    document.querySelector('.demorow').append($('demoBtn'), $('setupBtn'));
+    document.querySelector('.demorow').append($('guideBtn'), $('demoBtn'), $('setupBtn'));
     document.querySelector('.demorow').after($('setup'));
   } else {
     document.querySelector('.appbar select.lang').before($('setupBtn'));
     $('notice').after($('setup'));
-    document.querySelector('.page.talk').append($('demoBtn'));
+    document.querySelector('.page.talk').append($('demoBtn'), $('guideBtn'));
   }
 };
 // The note opens from its button. Inside the phone a tap on the note closes it again.
