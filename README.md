@@ -38,7 +38,7 @@ Without Docker: `npm install`, `npm run models`, then `npm start`.
 
 Copy `.env.example` to `.env`.
 
-- `ANTHROPIC_API_KEY`: lets the app fill the sheet from live speech. Requests use Claude's fast mode (about twice the speed, measured at roughly 3 seconds a stretch instead of 5 on the demo visit) and fall back to standard speed on an account or model that does not have it.
+- `ANTHROPIC_API_KEY`: lets the app fill the sheet from live speech. Requests use Claude's fast mode (about twice the speed, measured at roughly 1.5 seconds a stretch instead of 2.7 on a replayed visit) and fall back to standard speed on an account or model that does not have it.
 - `SARVAM_API_KEY`: speech recognition for mixed Indian languages. Without it the app uses Chrome's built-in speech recognition.
 
 ## How it works
