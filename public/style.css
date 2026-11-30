@@ -374,7 +374,7 @@ form { flex: none; display: flex; gap: 8px; }
   .tabs { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
 }
 @media print {
-  .stage, .flow, .glow, .login, .appbar, .notice, .dock, .tabs, .answer, .page:not(.share), #printBtn, #nextBtn, #shareNote, .phone::before, .screen::after { display: none !important; }
+  .stage, .flow, .glow, .login, .appbar, .notice, .dock, .tabs, .answer, .page:not(.share), #printBtn, #nextBtn, .phone::before, .screen::after { display: none !important; }
   body { display: block; padding: 0; background: #fff; }
   .phone { width: auto; height: auto; padding: 0; border-radius: 0; background: none; box-shadow: none; }
   .screen, .pages, .page { display: block; height: auto; overflow: visible; border-radius: 0; background: #fff; animation: none; }

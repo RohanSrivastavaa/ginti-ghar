@@ -83,7 +83,6 @@ const UI = {
   finish: 'Finish this household',
 
   shareTitle: 'Sheet for this household',
-  shareNote: 'Print or save this sheet, then enter it into the official census app. The code opens the same sheet on another phone. The answers, ID numbers included, travel inside the code itself and are not kept on any server, so show the code and the printout only to people who should see them.',
   print: 'Print or save as PDF',
   nextHouse: 'Next household',
   qrAlt: 'QR code that opens this sheet on another phone',
