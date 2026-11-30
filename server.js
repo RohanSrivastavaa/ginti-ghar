@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { extractChanges, describeError, hasKey } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
 import { hasVoiceprints, turnsOf } from './src/voiceprint.js';
-import { createLimits, capsFromEnv, clipSeconds } from './src/limits.js';
+import { createLimits, capsFromEnv, clipSeconds, createRate } from './src/limits.js';
 import { hasLocalSpeech, transcribeLocally } from './src/speech.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -17,6 +17,18 @@ const SARVAM_KEY = process.env.SARVAM_API_KEY || '';
 // With no caps set, as on an enumerator's own copy, there is no limit.
 const limits = createLimits(capsFromEnv(process.env));
 const LIMIT_REACHED = { error: 'limit_reached', message: 'Today\'s limit for live use of this copy has been reached.' };
+
+// Against scripts on a public copy: a speed limit per visitor for each endpoint that does
+// work, set by VISITOR_REQUESTS_PER_MINUTE (unset: no limit). A real visit sends a clip every
+// few seconds at most, so a limit of 40 never touches one.
+const PER_MINUTE = Math.max(0, Number(process.env.VISITOR_REQUESTS_PER_MINUTE) || 0);
+const rate = { voiceprint: createRate(PER_MINUTE), transcribe: createRate(PER_MINUTE), extract: createRate(PER_MINUTE) };
+const TOO_FAST = { error: 'too_fast', message: 'Too many requests at once. Wait a moment and try again.' };
+const slowDown = (kind) => (req, res, next) => (rate[kind].allows(req.ip) ? next() : res.status(429).json(TOO_FAST));
+// The most one request may carry: what a real visit sends is far less.
+const MAX_UTTERANCE = 4000; // characters of new talk in one stretch
+const MAX_CONTEXT = 1500;   // characters of earlier talk (the app sends 700)
+const MAX_PERSONS = 25;     // people on one sheet
 
 const app = express();
 app.set('trust proxy', 1); // behind a web server such as Caddy, the visitor's address is the one it passes on
@@ -38,7 +50,7 @@ app.get('/api/config', (req, res) => {
 
 // A clip in; its turns, each with a voiceprint, out. Open models on this
 // server do it, so it needs no key and the audio goes nowhere else.
-app.post('/api/voiceprint', express.raw({ type: 'audio/*', limit: '6mb' }), (req, res) => {
+app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*', limit: '6mb' }), (req, res) => {
   if (!hasVoiceprints()) return res.status(503).json({ error: 'no_voiceprints', message: 'The voiceprint models are not installed.' });
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
   try {
@@ -50,7 +62,7 @@ app.post('/api/voiceprint', express.raw({ type: 'audio/*', limit: '6mb' }), (req
 
 // Audio in, transcript out: through Sarvam speech-to-text, or through this server's own
 // model when there is no Sarvam key or its budget is used up.
-app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
+app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
   if (!SARVAM_KEY || !limits.allows('speech', req.ip)) {
     // Telling voices apart from an introduction is Sarvam's, so that request is turned away here too.
@@ -108,18 +120,21 @@ app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), asyn
 });
 
 // The sheet so far plus a stretch of conversation in; the changes to the sheet out.
-app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
+app.post('/api/extract', slowDown('extract'), express.json({ limit: '200kb' }), async (req, res) => {
   if (!hasKey()) return res.status(503).json({ error: 'key_not_set', message: 'Claude key not set.' });
   const { persons, context, utterance, enumerator, labels, show } = req.body || {};
   if (!Array.isArray(persons) || typeof utterance !== 'string' || !utterance.trim()) {
     return res.status(400).json({ error: 'bad_request', message: 'Send persons and an utterance.' });
+  }
+  if (utterance.length > MAX_UTTERANCE || persons.length > MAX_PERSONS) {
+    return res.status(413).json({ error: 'too_large', message: 'That is more than one stretch of a visit.' });
   }
   if (!limits.allows('claude', req.ip)) return res.status(429).json(LIMIT_REACHED);
   limits.spend('claude', req.ip);
   try {
     res.json(await extractChanges({
       persons,
-      context: typeof context === 'string' ? context : '',
+      context: typeof context === 'string' ? context.slice(-MAX_CONTEXT) : '',
       utterance,
       enumerator: typeof enumerator === 'string' ? enumerator : '',
       labels: labels === 'visit' ? 'visit' : 'stretch',

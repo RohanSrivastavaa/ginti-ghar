@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLimits, capsFromEnv, clipSeconds } from '../src/limits.js';
+import { createLimits, capsFromEnv, clipSeconds, createRate } from '../src/limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -46,4 +46,15 @@ test('a clip is counted by its real length when it is WAV, and as the longest cl
   assert.equal(clipSeconds(wav, 'audio/wav'), 30);
   assert.equal(clipSeconds(Buffer.alloc(5000), 'audio/webm;codecs=opus'), 30);
   assert.equal(clipSeconds(Buffer.alloc(5000), 'audio/wav'), 30); // says WAV but is not
+});
+
+test('the speed limit lets a visitor through at a normal pace and stops a burst', () => {
+  let time = 0;
+  const rate = createRate(3, () => time);
+  for (let i = 0; i < 3; i += 1) assert.ok(rate.allows('a'));
+  assert.ok(!rate.allows('a')); // a fourth in the same minute
+  assert.ok(rate.allows('b'));  // someone else is not held up
+  time += 61000;
+  assert.ok(rate.allows('a'));  // a minute later the visitor is through again
+  assert.ok(createRate(0).allows('a'));
 });

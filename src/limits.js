@@ -59,3 +59,29 @@ export function clipSeconds(bytes, type = '') {
   if (rate < 8000 || rate > 48000 || frame < 1 || frame > 8) return UNKNOWN_CLIP_SECONDS;
   return (bytes.length - 44) / (rate * frame);
 }
+
+// A speed limit for one visitor on one kind of request, so a script cannot fire requests
+// as fast as it likes: at most `perMinute` in any 60 seconds. 0 means no limit. Old
+// visitors are forgotten as their minute runs out, so the memory it uses stays small.
+export function createRate(perMinute, now = Date.now) {
+  const seen = new Map(); // visitor -> times of their requests in the last minute
+  let swept = now();
+  return {
+    allows(visitor) {
+      if (!perMinute) return true;
+      const t = now();
+      if (t - swept > 60000) {
+        for (const [who, times] of seen) if (t - times.at(-1) > 60000) seen.delete(who);
+        swept = t;
+      }
+      const times = (seen.get(visitor) || []).filter((at) => t - at < 60000);
+      if (times.length >= perMinute) {
+        seen.set(visitor, times);
+        return false;
+      }
+      times.push(t);
+      seen.set(visitor, times);
+      return true;
+    },
+  };
+}

@@ -49,7 +49,7 @@ With the Claude key set, a "Try it" button appears. For someone trying the app a
 
 ### Limits for a public copy
 
-A copy that anyone can open, with keys set, would let anyone spend them. Four more settings give each day and each visitor a budget: `DAILY_SPEECH_MINUTES`, `VISITOR_SPEECH_MINUTES`, `DAILY_CLAUDE_REQUESTS` and `VISITOR_CLAUDE_REQUESTS`. Past a limit the server answers as if that key were not set, and the app falls back the way it already does: speech to the browser's own recognition, filling the sheet to the recorded demo visit. The counts are kept in memory only, by the visitor's address, and start again at midnight UTC. Leave the settings empty for no limit.
+A copy that anyone can open, with keys set, would let anyone spend them. Four more settings give each day and each visitor a budget: `DAILY_SPEECH_MINUTES`, `VISITOR_SPEECH_MINUTES`, `DAILY_CLAUDE_REQUESTS` and `VISITOR_CLAUDE_REQUESTS`. Past a limit the server answers as if that key were not set, and the app falls back the way it already does: speech to the browser's own recognition, filling the sheet to the recorded demo visit. The counts are kept in memory only, by the visitor's address, and start again at midnight UTC. Against scripts, `VISITOR_REQUESTS_PER_MINUTE` sets the most requests one visitor may send to each endpoint in a minute, and the server refuses a request that carries more than one stretch of a visit. Leave the settings empty for no limit.
 
 ## How it works
 
