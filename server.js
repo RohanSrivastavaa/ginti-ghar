@@ -7,6 +7,7 @@ import { extractChanges, describeError, hasKey } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
 import { hasVoiceprints, turnsOf } from './src/voiceprint.js';
 import { createLimits, capsFromEnv, clipSeconds } from './src/limits.js';
+import { hasLocalSpeech, transcribeLocally } from './src/speech.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
@@ -26,10 +27,13 @@ app.get('/vendor/qrcode.mjs', (req, res) => {
 
 // Tells the browser which features it can use, so it can say "key not set", and whether
 // this server can tell voices apart by itself. A key whose budget is used up counts as
-// not set, and `limited` names it so the app can say why.
+// not set, and `limited` names it so the app can say why. Without Sarvam, speech can
+// still become text on this server when its own model is there: `localSpeech` says so.
 app.get('/api/config', (req, res) => {
   const limited = [hasKey() && !limits.allows('claude', req.ip) && 'claude', SARVAM_KEY && !limits.allows('speech', req.ip) && 'speech'].filter(Boolean);
-  res.json({ llm: hasKey() && !limited.includes('claude'), stt: Boolean(SARVAM_KEY) && !limited.includes('speech'), voice: hasVoiceprints(), limited });
+  const sarvam = Boolean(SARVAM_KEY) && !limited.includes('speech');
+  const localSpeech = !sarvam && hasLocalSpeech();
+  res.json({ llm: hasKey() && !limited.includes('claude'), stt: sarvam || localSpeech, localSpeech, voice: hasVoiceprints(), limited });
 });
 
 // A clip in; its turns, each with a voiceprint, out. Open models on this
@@ -44,11 +48,24 @@ app.post('/api/voiceprint', express.raw({ type: 'audio/*', limit: '6mb' }), (req
   }
 });
 
-// Audio in, transcript out, through Sarvam speech-to-text.
+// Audio in, transcript out: through Sarvam speech-to-text, or through this server's own
+// model when there is no Sarvam key or its budget is used up.
 app.post('/api/transcribe', express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
-  if (!SARVAM_KEY) return res.status(503).json({ error: 'key_not_set', message: 'Sarvam key not set.' });
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
-  if (!limits.allows('speech', req.ip)) return res.status(429).json(LIMIT_REACHED);
+  if (!SARVAM_KEY || !limits.allows('speech', req.ip)) {
+    // Telling voices apart from an introduction is Sarvam's, so that request is turned away here too.
+    if (!hasLocalSpeech() || Number(req.query.intro) > 0) {
+      return SARVAM_KEY ? res.status(429).json(LIMIT_REACHED) : res.status(503).json({ error: 'key_not_set', message: 'Sarvam key not set.' });
+    }
+    if (req.body.toString('latin1', 0, 4) !== 'RIFF') return res.status(415).json({ error: 'wav_only', message: 'This server reads WAV clips only.' });
+    try {
+      return res.json({ transcript: await transcribeLocally(req.body), language: 'hi-IN' });
+    } catch (error) {
+      return error.message === 'busy'
+        ? res.status(503).json({ error: 'stt_unreachable', message: 'Speech recognition is busy. Try again in a moment.' })
+        : res.status(502).json({ error: 'stt_failed', message: 'Speech recognition failed.' });
+    }
+  }
   limits.spend('speech', req.ip, clipSeconds(req.body, req.get('content-type')));
 
   // When the clip arrives with the enumerator's introduction in front, the
@@ -116,5 +133,5 @@ app.post('/api/extract', express.json({ limit: '200kb' }), async (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`Ginti Ghar is running on http://localhost:${PORT}`);
-  console.log(`Claude key: ${hasKey() ? 'set' : 'not set'} | Sarvam key: ${SARVAM_KEY ? 'set' : 'not set'} | Voiceprints: ${hasVoiceprints() ? 'on' : 'off'}`);
+  console.log(`Claude key: ${hasKey() ? 'set' : 'not set'} | Sarvam key: ${SARVAM_KEY ? 'set' : 'not set'} | Voiceprints: ${hasVoiceprints() ? 'on' : 'off'} | Own speech model: ${hasLocalSpeech() ? 'on' : 'off'}`);
 });

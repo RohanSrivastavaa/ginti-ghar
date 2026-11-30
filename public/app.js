@@ -6,8 +6,11 @@ import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
 const MAX_CLIP_MS = 25000; // Sarvam's quick endpoint is meant for clips under 30 seconds.
-const MIN_CLIP_MS = 5000;  // do not cut a clip shorter than this
-const PAUSE_MS = 700;      // a pause this long is a good place to cut
+// Clips are cut at short pauses, so the answers in a long reply land while it is still being
+// said. On a replayed visit the first ones came about 9 seconds sooner than with a 5-second
+// minimum and a 0.7-second pause, for about half as many requests again.
+const MIN_CLIP_MS = 2500;  // do not cut a clip shorter than this
+const PAUSE_MS = 500;      // a pause this long is a good place to cut
 const TICK_MS = 100;
 const LOUD = 0.02;         // microphone level that counts as speech
 const FAINT = 0.005;       // above this but under LOUD, someone is talking too softly to be heard
@@ -605,11 +608,14 @@ function render() {
   // Which key is not set is a note for whoever is trying the app out. It stays behind a small "i"
   // button: beside the demo button on a wide screen, where it also opens the small print about
   // the app, and in the top bar on a phone.
-  const { llm, stt, limited = [] } = state.config;
-  const speechOff = limited.includes('speech') ? t('limitSarvam') : '';
-  $('setup').textContent = llm
-    ? (stt ? '' : speechOff || t('noSarvam'))
-    : (limited.includes('claude') ? t('limitClaude') : t('noClaude')) + (stt ? '' : speechOff ? ` ${speechOff}` : t('noSarvamToo'));
+  const { llm, stt, localSpeech, limited = [] } = state.config;
+  const claudeNote = llm ? '' : t(limited.includes('claude') ? 'limitClaude' : 'noClaude');
+  // Speech: Sarvam, or this server's own model, or the browser's own recognition, in that order.
+  const speechNote = localSpeech ? t(limited.includes('speech') ? 'limitSarvamLocal' : 'localSpeech')
+    : stt ? ''
+    : limited.includes('speech') ? t('limitSarvam')
+    : llm ? t('noSarvam') : t('noSarvamToo').trim();
+  $('setup').textContent = [claudeNote, speechNote].filter(Boolean).join(' ');
   $('setupBtn').hidden = !wideScreen.matches && !$('setup').textContent;
   $('setupBtn').classList.toggle('on', state.setupOpen);
   $('setup').hidden = !$('setup').textContent || !state.setupOpen;
@@ -799,6 +805,9 @@ function understand(said, faint) {
     voices.then((result) => result && confirmVoices(clip, result.turns));
   }
   if (!state.config.llm) {
+    // Nothing fills the sheet, so the words themselves are shown: the conversation opens.
+    state.showTalk = true;
+    drawTranscript();
     notice(t(state.config.limited?.includes('claude') ? 'limitClaude' : 'noClaudeTyped'));
     return;
   }
@@ -958,7 +967,7 @@ const GUIDE_ASKS = [
     short: 'घर में और कौन-कौन: नाम, उम्र, रिश्ता',
   },
 ];
-const GUIDE_QUIET_MS = 6000; // the answer is over once nothing has been said for this long (longer than it takes to cut a clip)
+const GUIDE_QUIET_MS = 3500; // the answer is over once nothing has been said for this long (longer than it takes to cut a clip)
 
 function stopGuide() {
   if (!state.guide) return;
@@ -1147,7 +1156,9 @@ async function transcribe(clip, first) {
   let reply;
   let data;
   try {
-    reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': clip.type }, body: clip });
+    // This server's own speech model reads WAV only; Sarvam takes the clip as the browser recorded it.
+    const wav = state.config.localSpeech ? toWav([await toSamples(clip)]) : null;
+    reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': wav ? 'audio/wav' : clip.type }, body: wav || clip });
     data = await reply.json();
   } catch {
     const turns = await voiced();

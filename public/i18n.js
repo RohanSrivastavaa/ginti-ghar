@@ -162,6 +162,8 @@ const UI = {
   noSarvamToo: ' Sarvam key not set: using the browser’s own speech recognition.',
   noSarvam: 'Sarvam key not set: using the browser’s own speech recognition, which is weaker on mixed languages.',
   noClaudeTyped: 'Claude key not set, so the app can write down what it hears but cannot fill the sheet. Play the demo visit to see the flow.',
+  localSpeech: 'Sarvam key not set: speech is turned into text on this server by an open model. It knows Hindi only and makes more mistakes.',
+  limitSarvamLocal: 'Today’s limit for the speech service on this link has been reached: speech is turned into text on this server by an open model, in Hindi only.',
   limitClaude: 'Today’s limit for live use of this link has been reached. Play the demo visit to see the flow.',
   limitSarvam: 'Today’s limit for the speech service on this link has been reached: using the browser’s own speech recognition.',
   limitSpeechNow: 'Today’s limit for the speech service on this link has been reached. Tap the mic to carry on with the browser’s own speech recognition.',
@@ -169,7 +171,7 @@ const UI = {
 };
 
 // These are for whoever sets the app up, so they stay in English in every language.
-export const ENGLISH_ONLY = ['noClaude', 'noSarvamToo', 'noSarvam', 'noClaudeTyped', 'noSpeech', 'limitClaude', 'limitSarvam', 'limitSpeechNow'];
+export const ENGLISH_ONLY = ['noClaude', 'noSarvamToo', 'noSarvam', 'noClaudeTyped', 'noSpeech', 'limitClaude', 'limitSarvam', 'limitSpeechNow', 'localSpeech', 'limitSarvamLocal'];
 
 // Each field as a question the enumerator can read out. Our own wording, not the official schedule's.
 const QUESTIONS = {

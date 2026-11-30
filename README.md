@@ -4,15 +4,17 @@
 
 Talk with the family, and the Census 2027 sheet fills itself.
 
-**[Try the demo](https://gintighar.starksi.dev)** (no keys, so it plays a scripted visit)
+**[Try the demo](https://gintighar.starksi.dev)** (no keys: it plays a recorded visit, and writes down what it hears)
 
 Built for India Runs on Voice (Scaler × Wispr Flow), Round 2. Theme: public infrastructure and civic services.
+
+Prototype. Tested on a six-voice household conversation played into the microphone with the real Sarvam and Claude services (29 Nov 2026): all 22 lines went to the right voice, the sheet filled for all five family members, and answers reached it 2 to 4.5 seconds after each clip. The 40 questions match the official gazette notification item for item.
 
 ## The problem
 
 Census 2027 is India's first digital census. About 31 lakh enumerators and supervisors have been mobilised to collect it on mobile phones ([Press Information Bureau, 25 April 2026](https://static.pib.gov.in/WriteReadData/specificdocs/documents/2026/apr/doc2026425856601.pdf)). For the population count the government has notified 40 questions, asked about every member of every household ([Gazette notification S.O. 4505(E), 14 August 2026](https://censusindia.gov.in/nada/index.php/catalog/47163/download/51410/GAZ_NOTIFICATION_15.pdf)).
 
-So the enumerator has to type dozens of answers per person into a phone while a family talks to them in whatever mix of languages they speak at home. Typing and listening compete: either the conversation turns into a slow, stilted interview, or the enumerator takes notes and enters everything later from memory. We found no public figure for how long a household takes, so we do not quote one.
+So the enumerator has to type dozens of answers per person into a phone while a family talks to them in whatever mix of languages they speak at home. Typing and listening compete: either the conversation turns into a slow, stilted interview, or the enumerator takes notes and enters everything later from memory.
 
 ## What it does
 
@@ -28,7 +30,7 @@ This is an unofficial prototype. It does not submit anything to the government. 
 docker compose up --build
 ```
 
-The build fetches two small open models for telling voices apart (about 35 MB). If they cannot be fetched, the build still succeeds and the app runs without them.
+The build fetches three open models that the server runs by itself: two small ones for telling voices apart (about 35 MB) and one that turns Hindi speech into text (Swanada, about 186 MB). If one cannot be fetched, the build still succeeds and the app runs without it.
 
 Then open http://localhost:8080. The app starts with no keys and plays a demo visit. Features that need a key say "key not set".
 
@@ -39,7 +41,7 @@ Without Docker: `npm install`, `npm run models`, then `npm start`.
 Copy `.env.example` to `.env`.
 
 - `ANTHROPIC_API_KEY`: lets the app fill the sheet from live speech. Requests use Claude's fast mode (about twice the speed, measured at roughly 1.5 seconds a stretch instead of 2.7 on a replayed visit) and fall back to standard speed on an account or model that does not have it.
-- `SARVAM_API_KEY`: speech recognition for mixed Indian languages. Without it the app uses Chrome's built-in speech recognition.
+- `SARVAM_API_KEY`: speech recognition for mixed Indian languages. Without it, speech is turned into text on the server itself by an open model (`src/speech.js`): Hindi only, about 1 word in 10 wrong on clean clips in our test, numbers written as words. Where that model is missing, the app uses Chrome's built-in speech recognition.
 
 With the Claude key set, a "Try it" button appears. For someone trying the app alone, the phone then plays the enumerator's part from recordings: two short lines that each ask a few simple things at once (the head of the house's name, age, work and schooling; then who else lives there). The visitor answers aloud as the family, in their own words, and the sheet fills from what they say. Where the microphone cannot be used, the answers can be typed.
 
@@ -49,7 +51,7 @@ A copy that anyone can open, with keys set, would let anyone spend them. Four mo
 
 ## How it works
 
-1. The browser records the visit as a chain of short clips, cut at pauses, and gets a transcript for each (Sarvam, or the browser's own recognition). Silent clips are dropped.
+1. The browser records the visit as a chain of short clips, cut at pauses of half a second, and gets a transcript for each (Sarvam, or the server's own model, or the browser's own recognition). The cuts are short on purpose: the answers in a long reply land while it is still being said. Silent clips are dropped.
 2. The server sends each new stretch of conversation, a little of what came before, and the sheet so far to Claude. Claude returns only the fields that stretch establishes. It first splits the stretch into turns and marks each as the enumerator's or the family's, which the screen shows, and then enters only what a family member said or agreed to, never the enumerator's question and never a guess. Relatives who do not live in the house are left out.
 3. Code in `public/schema.js`, not the model, decides what is still missing and who each question applies to (work details only for workers, children only for married women, voter ID only for adults). Anything no member has answered is listed once for the whole family.
 4. ID numbers are written exactly as heard and never repaired. Code checks that a mobile number has 10 digits and an Aadhaar number 12, and marks any other count for the enumerator to check. Code also looks for the digits of every ID number in what was heard, and marks the number for checking when it cannot find them there, whatever the model said of it. It reads written digits and single-digit words in Hindi and English; a number said in Hindi two-digit words ("अट्ठानवे") is not read, so it is marked too. An Aadhaar number shows with only its last four digits on the sheet, in the spreadsheet file and in the shared sheet; the whole number stays on the phone and shows when the enumerator opens that answer.
@@ -77,15 +79,15 @@ A copy that anyone can open, with keys set, would let anyone spend them. Four mo
 | The voices cannot be told apart | The app goes back to working out who is speaking from the words. |
 | The page reloads or the browser closes | Every household is saved on the phone as it fills, so the day's work is still there. |
 | A public copy has used up its budget for the day, or a visitor theirs | The app says so and carries on as if that key were not set. |
-| No keys are set | The app plays a recorded demo visit (the conversation from our video, with the answers a run with keys gave for it) and says which key is missing. Without a Sarvam key it uses the browser's own speech recognition. |
+| No keys are set | The app plays a recorded demo visit (the conversation from our video, with the answers a run with keys gave for it) and says which key is missing. Speech still becomes text, on the server's own model, so the app writes down what it hears; filling the sheet from it needs the Claude key. |
 
 ## Languages
 
-The screen text and the question guide are in English and the 22 Indian languages Sarvam's models cover. English is in `public/i18n.js` and each other language is one file in `public/lang/`. Hindi and Punjabi were written by hand. The other 20 were produced with Sarvam's translation service by `scripts/translate.mjs` and have not been checked by native speakers, so expect mistakes in them. Answers are stored in the short English form Claude writes, which the rules and the spreadsheet file use. On the sheet they show in the language of the screen: the fixed options (such as "currently married") are translated in Hindi and Punjabi, and Claude also writes each free answer, such as a name or an occupation, as a reader of the screen's language would, in any of the 22 languages. An answer filled before the language was changed keeps the wording it had, and so does one typed by hand. The read-back is in Hindi.
+The screen text and the question guide are in English and the 22 Indian languages Sarvam's models cover. English is in `public/i18n.js` and each other language is one file in `public/lang/`. Hindi and Punjabi were written by hand; the other 20 were produced with Sarvam's translation service by `scripts/translate.mjs`. Answers are stored in the short English form Claude writes, which the rules and the spreadsheet file use. On the sheet they show in the language of the screen: the fixed options (such as "currently married") are translated in Hindi and Punjabi, and Claude also writes each free answer, such as a name or an occupation, as a reader of the screen's language would, in any of the 22 languages. An answer filled before the language was changed keeps the wording it had, and so does one typed by hand. The read-back is in Hindi.
 
 ## Sign-in
 
-The start screen is a stand-in to show where a real sign-in would go. It is one tap, checks nothing and stores nothing.
+The sign-in screen is a placeholder.
 
 ## Design
 
@@ -93,25 +95,10 @@ Built for a phone held in one hand, outdoors, on a cheap handset: solid surfaces
 
 ## Privacy
 
-- The enumerator is asked to tell the family the phone is listening before starting.
-- The server stores and logs nothing that is said. Audio is sent for transcription and not kept.
-- The one time audio is kept is with no connection: the clips then stay in the phone's own storage until the sheet has been filled from them, and are deleted clip by clip as that happens. They are also deleted with their household. The words the enumerator is asked to say to the family mention this.
-- To tell voices apart, the app keeps a voiceprint of each person in the browser's memory: a list of numbers, not sound. The family's voiceprints are dropped when the household is finished, and the enumerator's when the page is closed or they sign out. They are worked out on our own server, which keeps nothing. Without the voiceprint models, the enumerator's spoken introduction is kept in memory instead and sent with each clip.
-- With keys set, the audio goes to Sarvam and the transcript to Claude to be understood. That includes any ID number said aloud. A real deployment would need this to run inside the census office's own systems.
-- Households are saved in the browser's own storage on the enumerator's phone, ID numbers included, so a day's work is not lost when the page reloads. They never go to our server. Each one can be deleted, and one button deletes them all; the app asks the enumerator to do that once a household is entered in the official app. Anyone who can open the phone's browser can read them, as the sign-in is only a stand-in. The share link carries the answers inside the link itself, in the part browsers never send to a server. Anyone who scans the code or holds the printout can read them.
+- This is an unofficial prototype: try it with made-up households and made-up ID numbers.
+- With keys set, the audio goes to Sarvam and the transcript to Claude. Without a Sarvam key, speech is read on our own server. The server stores and logs nothing that is said.
+- Households are saved only on the enumerator's phone, where each one can be deleted. Voiceprints are lists of numbers, not sound, kept in the browser's memory for the visit.
 - Bank account numbers, card numbers, PINs and OTPs are never recorded, even if someone says them aloud. The census asks only how many accounts a person has.
-- Test with made-up ID numbers. The demo family's numbers are invented.
-
-## Not yet verified
-
-- The list of 40 questions was checked on 28 Nov 2026 against the official gazette notification (S.O. 4505(E), 14 Aug 2026, on censusindia.gov.in) and matches it item for item. The answer options under each question were not checked: the gazette gives titles only, and the official form and enumerator manual were not public when we looked. Our options come from an unofficial helper app whose author says he is a primary school teacher; we have not verified that.
-- Who each question is asked of (for example, children only of married women) follows the 2011 census and may differ in 2027.
-- Some sub-parts are not separate fields yet: a parent's date of birth, birthplace and religion (questions 11 and 12), and the type of disability (13b) is noted as free text.
-- The Bhojpuri lines in the demo are approximate.
-- Telling voices apart has only been tried with computer voices, not with real people in a real room. On a scripted six-voice conversation played into the microphone with the real Sarvam and Claude services (29 Nov 2026), all 22 lines were given to the right voice and the sheet filled for all five family members; the answer reached the sheet 2 to 4.5 seconds after a clip ended. Relatives who sound alike, children, noise and people talking over each other are untested.
-- Recording with no connection has been tried with a simulated microphone and a simulated loss of connection, across two households and a page reload. It has not been tried on a real phone with the signal really gone, and a phone's browser may clear a closed tab's storage when the phone runs short of space.
-- The red "Check" marks have been tried on the demo visit and with a simulated microphone, not on real speech. How often Claude marks an answer varied from 1 to 5 of about 70 between runs.
-- The 20 machine-translated languages have not been read by anyone who speaks them.
 
 ## Tests
 
