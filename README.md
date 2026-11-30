@@ -14,17 +14,17 @@ Built for India Runs on Voice (Scaler × Wispr Flow), Round 2.
 
 - **Field-level accuracy: 97.2%.** On a scripted five-person household (17 stretches of Hindi and Bhojpuri conversation), 173 of 178 census fields were filled correctly, identically across two runs. Of the 175 fields it filled, 173 were correct (98.9%); the other 3 were left for the enumerator to ask.
 - **Speaker attribution accuracy: 100%.** In a six-voice conversation played into the microphone, all 22 lines were attributed to the right speaker.
-- **Home trial.** Family members tried it at home, and the results matched the scripted test.
+- **Home trial.** Family members used it at home, and the results were consistent with the scripted test.
 
-## Try it in 2 minutes
+## Try it in two minutes
 
 1. Open [gintighar.starksi.dev](https://gintighar.starksi.dev) and tap **Try it**.
 2. The enumerator's side is automated: the phone asks the questions aloud.
-3. Answer normally, as a member of the family, in Hindi, English or a mix. The census sheet fills as you speak. No microphone? Type the answers instead.
+3. Answer normally, as a member of the family, in Hindi, English or a mix. The census sheet fills as you speak. If no microphone is available, the answers can be typed instead.
 
 ## The problem
 
-India's next Census is its first digital one: 31 lakh enumerators and supervisors, and 40 questions for every member of every household, typed on a phone while the family talks. Typing and listening compete at the door.
+India's next Census is its first digital one: 31 lakh enumerators and supervisors, and 40 questions for every member of every household, typed on a phone while the family talks. At the doorstep, the enumerator has to type and listen at the same time.
 
 ## What it does
 
@@ -32,7 +32,7 @@ India's next Census is its first digital one: 31 lakh enumerators and supervisor
 - Fills all 40 census questions for every member as they speak, and tells voices apart.
 - Lists only what is still missing, ready to read out.
 - Marks unsure answers in red and never repairs an ID number.
-- Works offline: records now, fills the sheet once back online.
+- Works offline: it records during the visit and fills the sheet once the phone is back online.
 
 ## Run it
 
@@ -56,7 +56,7 @@ Copy `.env.example` to `.env`.
 3. Claude fills only what a family member said, and marks how sure it is.
 4. Our own code decides what is missing and who each question applies to.
 
-More: [the 40 questions](QUESTIONS.md) · [what we measured](RESEARCH.md)
+Further reading: [the 40 questions](QUESTIONS.md) · [what we measured](RESEARCH.md)
 
 ## Privacy
 
@@ -70,7 +70,7 @@ More: [the 40 questions](QUESTIONS.md) · [what we measured](RESEARCH.md)
 npm test
 ```
 
-We used Wispr Flow to dictate while building Ginti घर.
+Wispr Flow was used for dictation while building Ginti घर.
 
 ---
 

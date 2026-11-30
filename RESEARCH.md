@@ -1,6 +1,6 @@
 # Research notes
 
-What we looked up and measured while building Ginti घर, with where each fact comes from. Figures we measured ourselves are marked "measured".
+Research and measurements gathered while building Ginti घर, with the source of each fact. Figures we measured ourselves are marked "measured".
 
 Last updated 30 November 2026.
 
@@ -29,17 +29,17 @@ Last updated 30 November 2026.
 
 Tried on our server with the open sherpa-onnx toolkit, on the 44 voiced lines made for the demo video (six voices: the enumerator, a grandfather, a grandmother, a son, a daughter-in-law and a child, 22 lines in two takes). No paid service was used.
 
-- **Voiceprints.** A 28 MB model (3D-Speaker CAM++) heard one line from each person and then named the speaker of all 38 other clips correctly. Clips of the same person scored at least 0.57 for similarity and clips of different people at most 0.48, so one cut-off separates them. A 40 MB model (NeMo TitaNet small) also got 38 of 38.
+- **Voiceprints.** A 28 MB model (3D-Speaker CAM++) heard one line from each person and then correctly identified the speaker in all 38 remaining clips. Clips of the same person scored at least 0.57 for similarity and clips of different people at most 0.48, so one cut-off separates them. A 40 MB model (NeMo TitaNet small) also got 38 of 38.
 - **A visit in order.** Given only the enumerator's first line, and treating any voice that matched nobody as a new person, the 28 MB model found exactly six people and labelled all 22 lines correctly.
-- **Short replies.** From only the loudest half second of each clip it still named 22 of 22.
+- **Short replies.** From only the loudest half second of each clip it still identified 22 of 22.
 - **Speed.** About 0.1 second a clip on three server cores.
-- **Pitch alone** named only 12 of 22: the enumerator's pitch ranged from 137 to 215 Hz across his lines, which overlaps three other people. Voiceprints are needed.
+- **Pitch alone** identified only 12 of 22: the enumerator's pitch ranged from 137 to 215 Hz across his lines, which overlaps three other people. Voiceprints are needed.
 - **In the app.** The server cuts each clip into turns and takes a voiceprint of every turn; the browser keeps one voice per person for the visit. Matched against the whole visit, this got 22 of 22 and found exactly six people, in about a quarter of a second a clip. Played into the app's microphone in a browser, all 22 lines again went to the right voice.
 - **Next.** Relatives who sound alike, children, background noise and people talking over each other.
 
 ## Language models
 
-- **Sarvam-30B and Sarvam-105B.** Open weights under Apache 2.0, for all 22 scheduled languages. They need a GPU workstation: on our 3-core server with no graphics card, a shrunk Sarvam-30B took 20 seconds to 2 minutes an answer.
+- **Sarvam-30B and Sarvam-105B.** Open weights under Apache 2.0, for all 22 scheduled languages. They need a GPU workstation: on our 3-core server with no graphics card, a compressed version of Sarvam-30B took 20 seconds to 2 minutes an answer.
 - **Claude models, measured by us** on six stretches of the scripted visit in `test/scripted-visit.js`: Opus 5.5 took 5.3 s a stretch, or 2.8 s in fast mode with the same answers; Sonnet 5.5 took 3.2 s and filled fewer answers; Haiku 5.5 took 6.6 s and filled the fewest.
 - **Claude Fable 5.2, measured by us** by replaying the 20 stretches of a live run through each model three times in fast mode: Fable 5.2 filled the same 90 answers every time and took about 1.5 s a stretch; Opus 5.5 filled 86 to 88 and took about 2.0 s. Fable 5.2 also followed our rules more closely. The app uses Fable 5.2 unless `CLAUDE_MODEL` says otherwise.
 
