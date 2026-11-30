@@ -85,3 +85,26 @@ export function createRate(perMinute, now = Date.now) {
     },
   };
 }
+
+// Counts of what a public copy is used for, logged once an hour so its owner can watch the
+// spending: numbers only, never what anyone said, and visitors only as a count.
+export function createTally() {
+  let counts = {};
+  let visitors = new Set();
+  return {
+    add(kind, visitor, amount = 1) {
+      counts[kind] = (counts[kind] || 0) + amount;
+      if (visitor) visitors.add(visitor);
+    },
+    // One line for the log, or '' when nothing happened. Starts the next count afresh.
+    take() {
+      const n = (kind) => Math.round(counts[kind] || 0);
+      const line = Object.keys(counts).length
+        ? `Last hour: ${visitors.size} visitors | Sarvam ${n('sarvam')} clips (${n('sarvamSeconds')} s) | own speech model ${n('local')} clips | Claude ${n('claude')} requests | voice checks ${n('voiceprint')} | refused: ${n('overBudget')} over budget, ${n('tooFast')} too fast, ${n('tooLarge')} too large`
+        : '';
+      counts = {};
+      visitors = new Set();
+      return line;
+    },
+  };
+}

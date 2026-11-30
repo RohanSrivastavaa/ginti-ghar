@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLimits, capsFromEnv, clipSeconds, createRate } from '../src/limits.js';
+import { createLimits, capsFromEnv, clipSeconds, createRate, createTally } from '../src/limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -57,4 +57,19 @@ test('the speed limit lets a visitor through at a normal pace and stops a burst'
   time += 61000;
   assert.ok(rate.allows('a'));  // a minute later the visitor is through again
   assert.ok(createRate(0).allows('a'));
+});
+
+test('the hourly usage line has numbers only and starts afresh', () => {
+  const tally = createTally();
+  assert.equal(tally.take(), '');
+  tally.add('claude', '1.2.3.4');
+  tally.add('claude', '1.2.3.4');
+  tally.add('sarvam', '5.6.7.8');
+  tally.add('sarvamSeconds', null, 4.4);
+  const line = tally.take();
+  assert.match(line, /2 visitors/);
+  assert.match(line, /Claude 2 requests/);
+  assert.match(line, /Sarvam 1 clips \(4 s\)/);
+  assert.ok(!line.includes('1.2.3.4'));
+  assert.equal(tally.take(), '');
 });

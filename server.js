@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { extractChanges, describeError, hasKey } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
 import { hasVoiceprints, turnsOf } from './src/voiceprint.js';
-import { createLimits, capsFromEnv, clipSeconds, createRate } from './src/limits.js';
+import { createLimits, capsFromEnv, clipSeconds, createRate, createTally } from './src/limits.js';
 import { hasLocalSpeech, transcribeLocally } from './src/speech.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -24,7 +24,17 @@ const LIMIT_REACHED = { error: 'limit_reached', message: 'Today\'s limit for liv
 const PER_MINUTE = Math.max(0, Number(process.env.VISITOR_REQUESTS_PER_MINUTE) || 0);
 const rate = { voiceprint: createRate(PER_MINUTE), transcribe: createRate(PER_MINUTE), extract: createRate(PER_MINUTE) };
 const TOO_FAST = { error: 'too_fast', message: 'Too many requests at once. Wait a moment and try again.' };
-const slowDown = (kind) => (req, res, next) => (rate[kind].allows(req.ip) ? next() : res.status(429).json(TOO_FAST));
+const slowDown = (kind) => (req, res, next) => {
+  if (rate[kind].allows(req.ip)) return next();
+  tally.add('tooFast', req.ip);
+  res.status(429).json(TOO_FAST);
+};
+// What this copy is used for, as numbers, written to the log once an hour (see createTally).
+const tally = createTally();
+setInterval(() => {
+  const line = tally.take();
+  if (line) console.log(`${new Date().toISOString()} ${line}`);
+}, Number(process.env.USAGE_LOG_MS) || 3600000).unref();
 // The most one request may carry: what a real visit sends is far less.
 const MAX_UTTERANCE = 4000; // characters of new talk in one stretch
 const MAX_CONTEXT = 1500;   // characters of earlier talk (the app sends 700)
@@ -54,6 +64,7 @@ app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*
   if (!hasVoiceprints()) return res.status(503).json({ error: 'no_voiceprints', message: 'The voiceprint models are not installed.' });
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
   try {
+    tally.add('voiceprint', req.ip);
     res.json({ turns: turnsOf(req.body) });
   } catch {
     res.status(422).json({ error: 'voiceprint_failed', message: 'Could not read the voices in that clip.' });
@@ -67,18 +78,24 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
   if (!SARVAM_KEY || !limits.allows('speech', req.ip)) {
     // Telling voices apart from an introduction is Sarvam's, so that request is turned away here too.
     if (!hasLocalSpeech() || Number(req.query.intro) > 0) {
+      if (SARVAM_KEY) tally.add('overBudget', req.ip);
       return SARVAM_KEY ? res.status(429).json(LIMIT_REACHED) : res.status(503).json({ error: 'key_not_set', message: 'Sarvam key not set.' });
     }
     if (req.body.toString('latin1', 0, 4) !== 'RIFF') return res.status(415).json({ error: 'wav_only', message: 'This server reads WAV clips only.' });
     try {
-      return res.json({ transcript: await transcribeLocally(req.body), language: 'hi-IN' });
+      const transcript = await transcribeLocally(req.body);
+      tally.add('local', req.ip);
+      return res.json({ transcript, language: 'hi-IN' });
     } catch (error) {
       return error.message === 'busy'
         ? res.status(503).json({ error: 'stt_unreachable', message: 'Speech recognition is busy. Try again in a moment.' })
         : res.status(502).json({ error: 'stt_failed', message: 'Speech recognition failed.' });
     }
   }
-  limits.spend('speech', req.ip, clipSeconds(req.body, req.get('content-type')));
+  const seconds = clipSeconds(req.body, req.get('content-type'));
+  limits.spend('speech', req.ip, seconds);
+  tally.add('sarvam', req.ip);
+  tally.add('sarvamSeconds', null, seconds);
 
   // When the clip arrives with the enumerator's introduction in front, the
   // voices can be told apart. If that fails, the browser sends the clip again
@@ -127,10 +144,15 @@ app.post('/api/extract', slowDown('extract'), express.json({ limit: '200kb' }), 
     return res.status(400).json({ error: 'bad_request', message: 'Send persons and an utterance.' });
   }
   if (utterance.length > MAX_UTTERANCE || persons.length > MAX_PERSONS) {
+    tally.add('tooLarge', req.ip);
     return res.status(413).json({ error: 'too_large', message: 'That is more than one stretch of a visit.' });
   }
-  if (!limits.allows('claude', req.ip)) return res.status(429).json(LIMIT_REACHED);
+  if (!limits.allows('claude', req.ip)) {
+    tally.add('overBudget', req.ip);
+    return res.status(429).json(LIMIT_REACHED);
+  }
   limits.spend('claude', req.ip);
+  tally.add('claude', req.ip);
   try {
     res.json(await extractChanges({
       persons,
