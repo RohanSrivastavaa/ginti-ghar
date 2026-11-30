@@ -256,6 +256,8 @@ form { flex: none; display: flex; gap: 8px; }
 .stage #demoBtn { flex: 1; min-height: 52px; background: var(--accent); color: #fff; font-size: 17px; }
 .stage #guideBtn { order: 1; flex: 1 1 100%; min-height: 52px; background: var(--navy); color: #fff; font-size: 17px; } /* on a line of its own, below the demo button */
 .stage .iconbtn { width: 52px; min-height: 52px; }
+.videolink { display: inline-block; margin: -6px 0 16px; font-size: 16px; font-weight: 700; color: var(--accent); text-decoration: none; }
+.videolink:hover { text-decoration: underline; }
 
 /* ---------- one answer: where it came from, and a way to correct it ---------- */
 .answer { position: absolute; inset: 0; z-index: 8; display: flex; align-items: flex-end; background: rgba(17, 24, 39, 0.5); }
