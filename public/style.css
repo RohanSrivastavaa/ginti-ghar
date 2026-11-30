@@ -257,7 +257,7 @@ form { flex: none; display: flex; gap: 8px; }
 .demorow { display: flex; flex-wrap: wrap; gap: 10px; margin: -8px 0 20px; }
 .demorow:not(:has(> :not([hidden]))) { display: none; }
 .stage #demoBtn { flex: 1; min-height: 52px; background: var(--accent); color: #fff; font-size: 17px; }
-.stage #guideBtn { flex: 1 1 100%; min-height: 52px; background: var(--navy); color: #fff; font-size: 17px; } /* on a line of its own, above the demo button */
+.stage #guideBtn { order: 1; flex: 1 1 100%; min-height: 52px; background: var(--navy); color: #fff; font-size: 17px; } /* on a line of its own, below the demo button */
 .stage .iconbtn { width: 52px; min-height: 52px; }
 /* the small print under the steps on the other side, behind its own "i" button */
 .more summary { width: 40px; height: 40px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--card); cursor: pointer; list-style: none; }
