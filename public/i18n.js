@@ -71,7 +71,6 @@ const UI = {
   askNext: 'Ask next',
   toSheet: 'Review the sheet',
 
-  sheetHint: 'Tap a name to open it. Tap any answer to see where it came from, or to correct it.',
   nobody: 'Nobody added yet.',
   newMember: 'New member',
   years: '{n} years',
@@ -110,7 +109,7 @@ const UI = {
   fillAll: 'Fill the sheets from saved recordings',
   check: 'Check',
   toCheck: '{n} to check',
-  reviewNote: 'The app is not sure of this answer. It was unclear or hard to hear. Check it with the family.',
+  reviewNote: 'Not sure of this answer. Check it with the family.',
   reviewOk: 'It is correct',
   skip: 'Next question',
 
