@@ -4,6 +4,8 @@
 
 Talk with the family, and the Census 2027 sheet fills itself.
 
+![Ginti घर playing its demo visit: the family's words in a bubble beside the phone, and the census sheet filling as they speak](docs/demo-visit.jpg)
+
 **[Try the demo](https://gintighar.starksi.dev)** (no keys: it plays a recorded visit, and writes down what it hears)
 
 Built for India Runs on Voice (Scaler × Wispr Flow), Round 2. Theme: public infrastructure and civic services.
