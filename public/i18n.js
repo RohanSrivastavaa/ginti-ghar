@@ -41,10 +41,8 @@ const UI = {
   s2: 'It lists only what is still missing, as questions ready to read out.',
   s3t: 'Sheet',
   s3: 'Check it, read it back to the family, and finish with a printable sheet and a code.',
-  about: 'Not an official census app. It submits nothing to the government and keeps nothing on a server. Use made-up details: it is not for a real census interview.',
 
   loginBtn: 'Sign in',
-  startNote: 'A real version would ask for the enumerator’s ID here. For now it is one tap.',
   setupInfo: 'About and setup',
   signOut: 'Sign out',
   language: 'Language',
@@ -56,7 +54,6 @@ const UI = {
   readyHead: 'Ready for the next household.',
   readyTap: 'Tap the mic and start talking with the family.',
   consent: 'Tell the family the phone is listening and will note their ID numbers, and start only if they agree. Audio is not kept, with one exception: with no connection the recording stays on this phone until the sheet has been filled from it, and is then deleted. Your introduction stays on this phone until you close the app, so the app can recognise your voice.',
-  disclaimer: 'This is not an official census app. It submits nothing to the government, and the sheet is not kept on any server. Use made-up details: it is not for a real census interview.',
 
   typePlaceholder: 'Or type what was said',
   add: 'Add',

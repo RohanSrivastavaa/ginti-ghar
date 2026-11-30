@@ -24,13 +24,11 @@
       <li><strong data-t="s2t"></strong><span data-t="s2"></span></li>
       <li><strong data-t="s3t"></strong><span data-t="s3"></span></li>
     </ol>
-    <!-- The button that plays a demo visit when a key is not set, and beside it an "i" button
-         that opens the small print: which key is not set, and what this app is not. app.js puts
-         that button here on a wide screen. On a narrow one, where this panel is hidden, the
-         demo button, the "i" button and the note about keys go into the phone. -->
+    <!-- The buttons that play the demo visit and Try it, and, only when a key is not set, an
+         "i" button that opens a note saying which. app.js puts that button here on a wide
+         screen. On a narrow one, where this panel is hidden, they go into the phone. -->
     <div class="demorow"><button id="guideBtn" type="button" hidden></button><button id="demoBtn" type="button" hidden></button></div>
     <p id="setup" class="notice" hidden></p>
-    <p class="about" data-t="about" hidden></p>
   </aside>
 
   <div class="phone">
@@ -45,9 +43,7 @@
         <div class="logincard">
           <label><span data-t="language"></span><select class="lang" data-t-aria="language"></select></label>
           <button id="startBtn" type="button" class="primary" data-t="loginBtn"></button>
-          <p class="hint" data-t="startNote"></p>
         </div>
-        <p class="loginabout" data-t="disclaimer"></p>
       </section>
 
       <header class="appbar">
@@ -57,7 +53,7 @@
             <h1>Ginti घर</h1>
             <p id="enumerator" class="enumerator"></p>
           </div>
-          <!-- Opens the note about keys that are not set. On a wide screen app.js moves it beside the demo button, where it also opens the small print. -->
+          <!-- Opens the note about keys that are not set, shown only when one is not. On a wide screen app.js moves it beside the demo button. -->
           <button id="setupBtn" class="iconbtn" type="button" data-t-aria="setupInfo" data-t-title="setupInfo" hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg>
           </button>
@@ -256,13 +252,6 @@
         <em class="stays">On the phone</em>
       </li>
     </ol>
-    <!-- The small print, opened with an "i" button. -->
-    <details class="more">
-      <summary aria-label="More about this" title="More about this">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg>
-      </summary>
-      <p class="about">Our server keeps nothing. With no connection, the clips wait on the phone and steps 2 to 5 run once it is back online. With no keys set, step 2 runs on our own server in Hindi, and step 3 is a recorded demo visit.</p>
-    </details>
   </aside>
 
   <script type="module" src="app.js"></script>

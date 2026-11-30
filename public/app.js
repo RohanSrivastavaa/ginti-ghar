@@ -608,8 +608,7 @@ function render() {
   $('introBlock').hidden = Boolean(state.enumerator);
   $('readyBlock').hidden = !state.enumerator;
   // Which key is not set is a note for whoever is trying the app out. It stays behind a small "i"
-  // button: beside the demo button on a wide screen, where it also opens the small print about
-  // the app, and in the top bar on a phone.
+  // button, shown only when a key is not set: beside the demo button on a wide screen, in the top bar on a phone.
   const { llm, stt, localSpeech, limited = [] } = state.config;
   const claudeNote = llm ? '' : t(limited.includes('claude') ? 'limitClaude' : 'noClaude');
   // Speech: Sarvam, or this server's own model, or the browser's own recognition, in that order.
@@ -618,10 +617,9 @@ function render() {
     : limited.includes('speech') ? t('limitSarvam')
     : llm ? t('noSarvam') : t('noSarvamToo').trim();
   $('setup').textContent = [claudeNote, speechNote].filter(Boolean).join(' ');
-  $('setupBtn').hidden = !wideScreen.matches && !$('setup').textContent;
+  $('setupBtn').hidden = !$('setup').textContent;
   $('setupBtn').classList.toggle('on', state.setupOpen);
   $('setup').hidden = !$('setup').textContent || !state.setupOpen;
-  document.querySelector('.stage .about').hidden = !state.setupOpen;
   // With keys set, the demo button stays beside the phone for whoever is trying the app out, and leaves the app itself.
   $('demoBtn').hidden = state.viewing || !state.ready || (state.config.llm && !wideScreen.matches);
   $('demoBtn').textContent = t(state.demoPart !== 'playing' ? 'demo1' : state.demoPaused ? 'demoResume' : 'demoPause'); // it can be played again once it has ended
