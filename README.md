@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/RohanSrivastavaa/ginti-ghar/actions/workflows/test.yml/badge.svg)](https://github.com/RohanSrivastavaa/ginti-ghar/actions/workflows/test.yml)
 
-Talk with the family, and the Census 2027 sheet fills itself.
+Talk with the family, and the Census sheet fills itself.
 
 ![Ginti घर playing its demo visit](docs/demo-visit.jpg)
 
@@ -12,7 +12,7 @@ Built for India Runs on Voice (Scaler × Wispr Flow), Round 2.
 
 ## The problem
 
-Census 2027 is India's first digital census: 31 lakh enumerators and supervisors, and 40 questions for every member of every household, typed on a phone while the family talks. Typing and listening compete at the door.
+India's next Census is its first digital one: 31 lakh enumerators and supervisors, and 40 questions for every member of every household, typed on a phone while the family talks. Typing and listening compete at the door.
 
 ## What it does
 

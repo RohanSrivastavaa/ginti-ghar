@@ -1,7 +1,7 @@
 {
   "name": "ginti-ghar",
   "version": "0.1.0",
-  "description": "Talk with the family, and the Census 2027 sheet fills itself.",
+  "description": "Talk with the family, and the Census sheet fills itself.",
   "type": "module",
   "private": true,
   "scripts": {

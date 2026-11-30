@@ -1,4 +1,4 @@
-# The 40 census questions (population enumeration, Census 2027)
+# The 40 census questions (population enumeration)
 
 **Where this comes from.**
 - **The 40 item titles are official.** They were checked on 28 Nov 2026 against the Gazette of India notification S.O. 4505(E) dated 14 Aug 2026 (Ministry of Home Affairs, Office of the Registrar General, India), published on the census website: [catalog record](https://censusindia.gov.in/nada/index.php/catalog/47163) and [PDF](https://censusindia.gov.in/nada/index.php/catalog/47163/download/51410/GAZ_NOTIFICATION_15.pdf). The same list is on the official [Census Questions page](https://censusindia.gov.in/census.website/en/CENSUS_ques). The official title of each item is given in the last section of this file.

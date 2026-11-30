@@ -1,7 +1,7 @@
 {
   "name": "Ginti घर",
   "short_name": "Ginti घर",
-  "description": "Talk with the family, and the Census 2027 sheet fills itself.",
+  "description": "Talk with the family, and the Census sheet fills itself.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f1f3f7",
