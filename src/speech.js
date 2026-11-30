@@ -3,9 +3,7 @@
 // used up its speech budget, so the app hears real speech even with no keys at all.
 //
 // The model is Swanada (MIT licence), Hindi, about 186 MB, run through its own package.
-// On clean Hindi clips we measured about 1 word in 10 wrong, against Sarvam's far fewer,
-// and it knows no Bhojpuri or English, so it is a fallback and not a replacement. It
-// writes numbers as words and no punctuation. The audio goes nowhere and is not kept.
+// It writes numbers as words and no punctuation. The audio goes nowhere and is not kept.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

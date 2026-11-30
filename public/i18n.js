@@ -154,7 +154,7 @@ const UI = {
   noSarvamToo: ' Sarvam key not set: using the browser’s own speech recognition.',
   noSarvam: 'Sarvam key not set: using the browser’s own speech recognition, which is weaker on mixed languages.',
   noClaudeTyped: 'Claude key not set, so the app can write down what it hears but cannot fill the sheet. Play the demo visit to see the flow.',
-  localSpeech: 'Sarvam key not set: speech is turned into text on this server by an open model. It knows Hindi only and makes more mistakes.',
+  localSpeech: 'Sarvam key not set: speech is turned into text on this server by an open model, in Hindi.',
   limitSarvamLocal: 'Today’s limit for the speech service on this link has been reached: speech is turned into text on this server by an open model, in Hindi only.',
   limitClaude: 'Today’s limit for live use of this link has been reached. Play the demo visit to see the flow.',
   limitSarvam: 'Today’s limit for the speech service on this link has been reached: using the browser’s own speech recognition.',

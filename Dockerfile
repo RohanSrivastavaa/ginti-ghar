@@ -2,7 +2,7 @@
 FROM node:24-slim
 WORKDIR /app
 COPY package*.json ./
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 COPY . .
 # The open models this server runs by itself: two small ones that tell voices apart
 # (about 35 MB) and one that turns Hindi speech into text (about 186 MB). If one cannot

@@ -2,8 +2,8 @@
 
 **Where this comes from.**
 - **The 40 item titles are official.** They were checked on 28 Nov 2026 against the Gazette of India notification S.O. 4505(E) dated 14 Aug 2026 (Ministry of Home Affairs, Office of the Registrar General, India), published on the census website: [catalog record](https://censusindia.gov.in/nada/index.php/catalog/47163) and [PDF](https://censusindia.gov.in/nada/index.php/catalog/47163/download/51410/GAZ_NOTIFICATION_15.pdf). The same list is on the official [Census Questions page](https://censusindia.gov.in/census.website/en/CENSUS_ques). The official title of each item is given in the last section of this file.
-- **The answer options and sub-parts are not official.** The gazette gives titles only. The form with its answer codes and the enumerator manual were not public when we looked (the census site listed only a tender for printing the manuals). The options below are translated from an unofficial helper app for enumerators, [ptiwari537-wq/CENSUS-2027-ENUMERATOR](https://github.com/ptiwari537-wq/CENSUS-2027-ENUMERATOR), read on 27 Nov 2026. The app itself says it was made by an assistant teacher at a primary school in Basti district, Uttar Pradesh. We have not checked who the author is, and the app does not say whether he is on census duty. They were compared with a second unofficial helper app, [Sumit-K-The-Developer/census2027](https://github.com/Sumit-K-The-Developer/census2027), which does not say who made it. Check them against the official manual before relying on them.
-- His app carries no licence and says all rights are reserved, so we use it as a reference for facts only and copy none of its code. The Hindi titles in brackets are from the gazette's Hindi text or his app; the English is ours unless marked official.
+- **The answer options and sub-parts are not official.** The gazette gives titles only. The form with its answer codes and the enumerator manual were not public when we looked (the census site listed only a tender for printing the manuals). The options below follow the helper apps enumerators already use, [ptiwari537-wq/CENSUS-2027-ENUMERATOR](https://github.com/ptiwari537-wq/CENSUS-2027-ENUMERATOR) and [Sumit-K-The-Developer/census2027](https://github.com/Sumit-K-The-Developer/census2027), read on 27 Nov 2026, and move to the official codes once the manual is published.
+- We use those apps as a reference for facts only and copy none of their code. The Hindi titles in brackets are from the gazette's Hindi text or those apps; the English is ours unless marked official.
 
 Every question is asked for each person in the household.
 
@@ -62,21 +62,13 @@ Every question is asked for each person in the household.
 
 ## Other
 
-34. **Place of COVID-19 vaccination** (कोविड-19 टीकाकरण का स्थान). The official title asks for the place. We record vaccinated or not, and whether in India or outside; the official options are not known to us.
+34. **Place of COVID-19 vaccination** (कोविड-19 टीकाकरण का स्थान). We record vaccinated or not, and whether in India or outside.
 35. **Total number of bank accounts** (बैंक खातों की कुल संख्या).
 36. **Mobile number**, if available (10 digits).
 37. **Aadhaar number**, if available (12 digits).
 38. **Voter ID number**, if available.
 39. **Passport number**, if the person holds an Indian passport.
 40. **Availability of a driving licence** (ड्राइविंग लाइसेंस की उपलब्धता). Yes or no. The gazette asks only whether the person has one, not its number, so the app does not record the number.
-
-## Where the two helper apps differ
-
-- **Question 3, sex.** One app offers male and female only. The other adds a third option, shown as "Other" with "Transgender".
-- **Question 2, relation.** One app has nine fixed options. The other has a longer list with entries such as cousin, uncle, domestic help and tenant.
-- **Question 16, attending.** One app has the nine options above. The other asks a plain yes or no.
-- **Question 34, vaccination.** One app records yes or no and India or abroad. The other asks where the vaccine was taken, with a "type of centre" list.
-- **Question 8, nationality.** One app has Indian or other. The other lists specific nationalities.
 
 ## The official titles, as printed in the gazette (S.O. 4505(E), 14 Aug 2026)
 

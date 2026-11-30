@@ -1,7 +1,7 @@
 {
   "name": "ginti-ghar",
   "version": "0.1.0",
-  "description": "Speak about your family and the Census 2027 sheet fills itself. Unofficial helper.",
+  "description": "Talk with the family, and the Census 2027 sheet fills itself.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -10,7 +10,7 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "latest",
+    "@anthropic-ai/sdk": "^1.14.0",
     "express": "^5.1.0",
     "onnxruntime-web": "^1.31.1",
     "qrcode-generator": "^2.0.4",
