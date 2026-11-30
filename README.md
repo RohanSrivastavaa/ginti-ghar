@@ -107,3 +107,7 @@ npm test
 ## Built with Wispr Flow
 
 We used Wispr Flow to dictate while building Ginti घर.
+
+---
+
+© 2026 Team Sriyaape. All rights reserved.
