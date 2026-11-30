@@ -36,8 +36,14 @@ test('the budgets start again the next day', () => {
 test('a clip is counted by its real length when it is WAV, and as the longest clip when it is not', () => {
   const wav = Buffer.alloc(44 + 32000 * 4); // 4 seconds at 16 kHz, 16 bits, one channel
   wav.write('RIFF', 0, 'latin1');
+  wav.writeUInt32LE(16000, 24); // samples a second
+  wav.writeUInt16LE(2, 32);     // bytes a sample
   wav.writeUInt32LE(32000, 28);
   assert.equal(clipSeconds(wav, 'audio/wav'), 4);
+  wav.writeUInt32LE(0xffffffff, 28); // a forged byte rate changes nothing
+  assert.equal(clipSeconds(wav, 'audio/wav'), 4);
+  wav.writeUInt32LE(4000000000, 24); // a sample rate no recording has
+  assert.equal(clipSeconds(wav, 'audio/wav'), 30);
   assert.equal(clipSeconds(Buffer.alloc(5000), 'audio/webm;codecs=opus'), 30);
   assert.equal(clipSeconds(Buffer.alloc(5000), 'audio/wav'), 30); // says WAV but is not
 });

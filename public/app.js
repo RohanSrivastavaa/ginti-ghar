@@ -51,6 +51,8 @@ const state = {
   filling: false,  // a request to Claude is in flight
   demoPart: 'talk', // then 'playing', then 'done'
   demoPaused: false,
+  ready: false,    // true once the buttons have been wired up
+  borrowedName: false, // the enumerator's name came from the demo visit or Try it, and goes when that visit does
   guide: null,     // while the phone asks a few questions itself: { at, asking, typing, waiting }
   household: null, // which house the sheet on screen belongs to
   saved: [],       // every household kept on this phone
@@ -497,7 +499,7 @@ function drawAsk() {
 // The button beside the mic opens it, with the box for typing.
 function drawTranscript() {
   // Until something is said or filled, the start card shows.
-  $('welcome').hidden = Boolean(state.lines.length || state.persons.length || state.held[state.household.id]);
+  $('welcome').hidden = Boolean(state.guide || state.lines.length || state.persons.length || state.held[state.household.id]);
   $('talkBtn').classList.toggle('on', state.showTalk);
   $('talkPanel').hidden = !state.showTalk;
   $('heard').textContent = '';
@@ -621,9 +623,9 @@ function render() {
   $('setup').hidden = !$('setup').textContent || !state.setupOpen;
   document.querySelector('.stage .about').hidden = !state.setupOpen;
   // With keys set, the demo button stays beside the phone for whoever is trying the app out, and leaves the app itself.
-  $('demoBtn').hidden = state.demoPart === 'done' || (state.config.llm && !wideScreen.matches);
-  $('demoBtn').textContent = t(state.demoPart !== 'playing' ? 'demo1' : state.demoPaused ? 'demoResume' : 'demoPause');
-  $('guideBtn').hidden = !state.config.llm; // filling the sheet from live answers needs Claude
+  $('demoBtn').hidden = state.viewing || !state.ready || (state.config.llm && !wideScreen.matches);
+  $('demoBtn').textContent = t(state.demoPart !== 'playing' ? 'demo1' : state.demoPaused ? 'demoResume' : 'demoPause'); // it can be played again once it has ended
+  $('guideBtn').hidden = state.viewing || !state.ready || !state.config.llm; // filling the sheet from live answers needs Claude
   $('guideBtn').textContent = t(state.guide ? 'guideStop' : 'guideStart');
 }
 
@@ -892,12 +894,17 @@ function demoButton() {
 
 async function playDemo() {
   stopGuide();
+  if (state.listening) toggleListening(); // the mic must not hear the demo
+  // The demo is a household of its own: whatever is on the sheet is put away first, and
+  // an earlier run of the demo is replaced rather than saved a second time.
+  if (state.persons.length || state.lines.length) clearVisit();
+  state.saved = state.saved.filter((home) => !home.demo);
   state.demoPart = 'playing';
   // The demo plays on the visit page, whatever the phone was showing.
   if ($('screen').classList.contains('signedout')) openApp(false);
   closeAnswer();
   showPage('talk');
-  Object.assign(state.household, DEMO_HOUSE);
+  Object.assign(state.household, DEMO_HOUSE, { demo: true });
   const run = (demoRun += 1);
   const hindi = language() === 'hi';
   for (const [i, line] of DEMO.entries()) {
@@ -916,6 +923,7 @@ async function playDemo() {
     const land = (done) => {
       while (steps.length && steps[0].at <= done) {
         const step = steps.shift();
+        if (step.enumerator && !state.enumerator) state.borrowedName = true;
         meet(step.enumerator);
         if (step.updates) {
           const result = applyUpdates(state.persons, hindi ? step.updates.map((u) => ({ ...u, lang: 'hi', shown: demoShown(u) })) : step.updates);
@@ -1001,15 +1009,19 @@ async function guideAsk() {
   guide.at += 1;
   guide.asking = ask.short;
   if (state.listening) await toggleListening();
-  const line = heard(ask.words, 'Enumerator');
-  line.voice = 'enumerator';
-  showSaid(line);
+  showSaid({ who: 'Enumerator', text: ask.words });
   showSpoken(ask.words, 1);
   render();
   await playSound(ask.file);
   if (state.guide !== guide) return; // stopped while the line was playing
+  // Once said, the line joins the conversation, straight after the note of his name, so
+  // that it and the answer reach Claude as one unbroken stretch.
+  if (ask.enumerator && !state.enumerator) state.borrowedName = true;
   meet(ask.enumerator);
-  state.waiting.push(line); // it goes to Claude together with the answer
+  const line = heard(ask.words, 'Enumerator');
+  line.voice = 'enumerator';
+  state.waiting.push(line);
+  render();
   if (!state.listening && !guide.typing) toggleListening();
 }
 
@@ -1029,7 +1041,8 @@ function guideWhenQuiet() {
 
 async function guideButton() {
   if (state.guide) return stopGuide();
-  if (state.demoPart === 'playing') clearVisit();
+  // Try it is a household of its own too: it never asks its questions on top of another sheet.
+  if (state.persons.length || state.lines.length || state.demoPart === 'playing') clearVisit();
   if ($('screen').classList.contains('signedout')) openApp(false);
   closeAnswer();
   showPage('talk');
@@ -1156,8 +1169,8 @@ async function transcribe(clip, first) {
   let reply;
   let data;
   try {
-    // This server's own speech model reads WAV only; Sarvam takes the clip as the browser recorded it.
-    const wav = state.config.localSpeech ? toWav([await toSamples(clip)]) : null;
+    // Sent as WAV: Sarvam and this server's own model both read it, and the server can count its length exactly.
+    const wav = await toSamples(clip).then((samples) => toWav([samples]), () => null); // null if this browser cannot read its own clip back
     reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': wav ? 'audio/wav' : clip.type }, body: wav || clip });
     data = await reply.json();
   } catch {
@@ -1333,7 +1346,6 @@ async function listenWithSarvam() {
 }
 
 async function toggleListening() {
-  if (state.demoPart === 'playing') return demoButton(); // during the demo visit the mic pauses it and carries on
   if (state.listening) {
     stopListening?.();
     state.listening = false;
@@ -1418,6 +1430,10 @@ function clearVisit() {
   demoResume = null;
   state.guide = null;
   showSaid();
+  if (state.borrowedName) {
+    // The demo visit's enumerator leaves with it, so a real visit starts with a real introduction.
+    Object.assign(state, { enumerator: '', intro: null, voices: [], borrowedName: false });
+  }
   Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], read: '', firstClip: null, introVoice: -1, voices: state.voices.filter((voice) => voice.role === 'enumerator'), demoPart: 'talk', demoPaused: false, skip: 0, showTalk: false, household: newHousehold() });
   $('says').hidden = true;
   setStage('');
@@ -1602,9 +1618,11 @@ async function start() {
     event.preventDefault();
     closeHouse(true);
   });
-  $('mic').addEventListener('click', () => (state.guide ? stopGuide() : toggleListening())); // during Try it the mic stops it
+  // During Try it the mic stops it, and during the demo visit it pauses it and carries on.
+  $('mic').addEventListener('click', () => (state.guide ? stopGuide() : state.demoPart === 'playing' ? demoButton() : toggleListening()));
   $('demoBtn').addEventListener('click', demoButton);
   $('guideBtn').addEventListener('click', guideButton);
+  state.ready = true; // the two buttons beside the phone show only once they work
   $('readBtn').addEventListener('click', readToFamily);
   $('finishBtn').addEventListener('click', () => {
     if (state.listening) toggleListening();

@@ -48,10 +48,14 @@ export function capsFromEnv(env) {
 }
 
 // How long a clip is, in seconds, for counting against the speech budget. The app sends
-// WAV, whose header says how many bytes make a second. Anything else is counted as the
-// longest clip the speech service takes, so the budget can never be undercounted.
+// WAV, and the length is worked out from the sample rate and frame size a decoder would
+// use, so a header cannot make a long clip look short. Anything else, or a WAV whose
+// header makes no sense, is counted as the longest clip the speech service takes.
 export function clipSeconds(bytes, type = '') {
   const wav = type.includes('wav') && bytes.length > 44 && bytes.toString('latin1', 0, 4) === 'RIFF';
-  const bytesPerSecond = wav ? bytes.readUInt32LE(28) : 0;
-  return bytesPerSecond ? (bytes.length - 44) / bytesPerSecond : UNKNOWN_CLIP_SECONDS;
+  if (!wav) return UNKNOWN_CLIP_SECONDS;
+  const rate = bytes.readUInt32LE(24);
+  const frame = bytes.readUInt16LE(32); // bytes for one sample of every channel
+  if (rate < 8000 || rate > 48000 || frame < 1 || frame > 8) return UNKNOWN_CLIP_SECONDS;
+  return (bytes.length - 44) / (rate * frame);
 }

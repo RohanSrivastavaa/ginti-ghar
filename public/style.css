@@ -368,6 +368,7 @@ form { flex: none; display: flex; gap: 8px; }
   /* no room beside the phone: the line being spoken shows inside it, as a caption above the mic and the demo button */
   .said.now { display: flex; top: auto; left: 24px; right: 24px; bottom: 236px; width: auto; }
   .said.now .turn { align-self: stretch; padding: 10px 14px; border-radius: 16px; font-size: 15px; }
+  .screen:has(#talkPanel:not([hidden])) ~ .said.now { display: none; } /* the open conversation shows the line itself */
 }
 /* on a real phone the app is the whole screen and the drawn phone goes away */
 @media (max-width: 520px) {
