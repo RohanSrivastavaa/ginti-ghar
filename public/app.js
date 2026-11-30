@@ -1,4 +1,4 @@
-import { FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, setShown, maskAadhaar, progress, applyUpdates, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+import { tidyHomes, FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, setShown, maskAadhaar, progress, applyUpdates, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { recognise, labelOf, voiceOf, nameVoices } from './voiceprints.js';
@@ -1651,7 +1651,12 @@ for (const pick of document.querySelectorAll('.lang')) {
   });
 }
 state.household = newHousehold();
-state.saved = loadHouseholds();
+// Runs of the demo visit, including ones saved before the demo kept a single household,
+// and households saved twice are tidied away when the app opens.
+const DEMO_NAMES = new Set(['Ramesh Kumar', 'Sunita Devi', 'Shanti Devi', 'Priya', 'Amit', ...DEMO.flatMap((line) => (line.steps || []).flatMap((step) => (step.updates || []).map((u) => u.name)).filter(Boolean))]);
+const isDemoHome = (home) => home.demo || (home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && (home.persons || []).every((p) => DEMO_NAMES.has(p.name)));
+state.saved = tidyHomes(loadHouseholds(), isDemoHome);
+storeHouseholds();
 // The demo button and the note about keys are for whoever is trying the app out, not part
 // of the app, so on a wide screen they sit beside the phone. On a narrow one that panel is
 // hidden, and they go inside the app so the demo can still be played.

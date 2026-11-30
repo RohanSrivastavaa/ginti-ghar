@@ -50,10 +50,8 @@ const UI = {
   introHead: 'First, introduce yourself.',
   introTap: 'Tap the mic and say:',
   introSay: '“I am the enumerator, my name is …, and I will be talking to this family.”',
-  introThen: 'Then talk with the family the way you normally would. The app works out who is asking and who is answering.',
   readyHead: 'Ready for the next household.',
   readyTap: 'Tap the mic and start talking with the family.',
-  consent: 'Tell the family the phone is listening and will note their ID numbers, and start only if they agree. Audio is not kept, with one exception: with no connection the recording stays on this phone until the sheet has been filled from it, and is then deleted. Your introduction stays on this phone until you close the app, so the app can recognise your voice.',
 
   typePlaceholder: 'Or type what was said',
   add: 'Add',

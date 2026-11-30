@@ -217,6 +217,28 @@ export function setReview(person, key, on) {
 }
 
 // Every saved household as one spreadsheet file: a row per person, a column per answer.
+// The saved households, tidied: runs of the demo visit kept as one, and households saved
+// twice with the same answers kept once. `isDemo` says whether a household is a run of the
+// demo. The list is newest first, so the newest copy is the one kept.
+export function tidyHomes(homes, isDemo) {
+  const seen = new Set();
+  let demoKept = false;
+  const answers = (home) => JSON.stringify([home.house, home.building, home.block, home.persons.map((p) => KEYS.map((k) => p[k] ?? ''))]);
+  return homes.filter((home) => {
+    if (isDemo(home)) {
+      if (demoKept) return false;
+      demoKept = true;
+      home.demo = true;
+      return true;
+    }
+    if (!home.persons?.length) return Boolean(home.house || home.building || home.block);
+    const key = answers(home);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function toCsv(households) {
   // A cell that starts like a formula gets a leading apostrophe, so a spreadsheet shows it as text.
   const cell = (value) => {

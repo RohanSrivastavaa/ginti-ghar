@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIELDS, applyUpdates, missingFor, looksWrong, needsReview, askList, readback, encodeShare, decodeShare, progress, toCsv, digitsHeard, numberWasHeard } from '../public/schema.js';
+import { tidyHomes, FIELDS, applyUpdates, missingFor, looksWrong, needsReview, askList, readback, encodeShare, decodeShare, progress, toCsv, digitsHeard, numberWasHeard } from '../public/schema.js';
 import { DEMO } from './scripted-visit.js';
 
 const keys = (person) => missingFor(person).map((f) => f.key);
@@ -188,4 +188,20 @@ test('a number on the sheet must be findable in what was heard', () => {
   assert.ok(numberWasHeard('none', heard) && numberWasHeard('not stated', heard) && numberWasHeard('', heard));
   // a number that starts at the end of one stretch and finishes in the next
   assert.ok(numberWasHeard('9876543210', 'मेरा नंबर 98765' + ' ' + '[family 1] 43210 है'));
+});
+
+test('saved households keep one demo run and one copy of each household, newest first', () => {
+  const sunita = [{ id: 'p1', name: 'Sunita', age: '42' }];
+  const homes = [
+    { id: 'a', house: '12', building: '4', block: '7', persons: [{ id: 'p1', name: 'Jagdish Prasad' }] },
+    { id: 'b', house: '', building: '', block: '', persons: sunita },
+    { id: 'c', house: '12', building: '4', block: '7', persons: [{ id: 'p1', name: 'Jagdish Prasad' }, { id: 'p2', name: 'Kamla Devi' }] },
+    { id: 'd', house: '', building: '', block: '', persons: sunita.map((p) => ({ ...p })) },
+    { id: 'e', house: '3', building: '', block: '', persons: sunita },
+    { id: 'f', house: '', building: '', block: '', persons: [] },
+  ];
+  const isDemo = (home) => home.house === '12' && home.persons.every((p) => ['Jagdish Prasad', 'Kamla Devi'].includes(p.name));
+  const kept = tidyHomes(homes, isDemo);
+  assert.deepEqual(kept.map((h) => h.id), ['a', 'b', 'e']);
+  assert.equal(kept[0].demo, true);
 });
