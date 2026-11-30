@@ -10,6 +10,18 @@ Talk with the family, and the Census sheet fills itself.
 
 Built for India Runs on Voice (Scaler × Wispr Flow), Round 2.
 
+## Results
+
+- **Field-level accuracy: 97.2%.** On a scripted five-person household (17 stretches of Hindi and Bhojpuri conversation), 173 of 178 census fields were filled correctly, identically across two runs. Of the 175 fields it filled, 173 were correct (98.9%); the other 3 were left for the enumerator to ask.
+- **Speaker attribution accuracy: 100%.** In a six-voice conversation played into the microphone, all 22 lines were attributed to the right speaker.
+- **Home trial.** Family members tried it at home, and the results matched the scripted test.
+
+## Try it in 2 minutes
+
+1. Open [gintighar.starksi.dev](https://gintighar.starksi.dev) and tap **Try it**.
+2. The enumerator's side is automated: the phone asks the questions aloud.
+3. Answer normally, as a member of the family, in Hindi, English or a mix. The census sheet fills as you speak. No microphone? Type the answers instead.
+
 ## The problem
 
 India's next Census is its first digital one: 31 lakh enumerators and supervisors, and 40 questions for every member of every household, typed on a phone while the family talks. Typing and listening compete at the door.
