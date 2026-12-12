@@ -509,13 +509,14 @@ function shown(person, key) {
 
 // One answer on the sheet. An empty one shows as "+ Label", ready to be filled by hand.
 // A dashed border marks an answer that can still change before the whole reply comes.
-function fieldChip(person, field, editable, fresh, provisional = false) {
+function fieldChip(person, field, editable, fresh, provisional = false, preview = false) {
   const value = person[field.key];
   const wrong = looksWrong(field, value);
   const unsure = needsReview(person, field.key);
   editable &&= !provisional;
   // An answer to check is red, and says so in words as well as colour.
   const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh && !provisional ? ' new' : '') + (wrong || unsure ? ' review' : ''));
+  if (fresh && preview) chip.style.animation = 'none';
   if (provisional) {
     chip.style.borderStyle = 'dashed';
     if (!wrong && !unsure) chip.style.borderColor = 'var(--soft)';
@@ -532,7 +533,7 @@ function fieldChip(person, field, editable, fresh, provisional = false) {
 const redCount = (person) => FIELDS.filter((f) => needsReview(person, f.key) || looksWrong(f, person[f.key])).length;
 
 // A person folds down to one line: name, age and relation, and how much is filled.
-function personCard(person, editable, provisional = [], saved = person) {
+function personCard(person, editable, provisional, saved, preview) {
   const onSheet = Boolean(saved);
   const sample = Boolean(state.household.showcase); // the sample household is only looked at
   const canEdit = editable && onSheet && !saved.approved;
@@ -542,24 +543,30 @@ function personCard(person, editable, provisional = [], saved = person) {
 
   const required = requiredFor(person);
   const needed = new Set(required.map((f) => f.key));
-  const done = required.length - missingFor(person).length;
-  const freshKeys = [...(state.fresh[person.id] || []), ...provisional];
+  const freshKeys = [...(saved ? state.fresh[person.id] || [] : []), ...provisional];
 
   const summary = el('summary');
   if (editable && onSheet) summary.addEventListener('click', () => { state.open[person.id] = !card.open; });
+  // For a saved member, the headline and counts agree with the saved sheet until the final reply.
+  const headline = saved || person;
+  const name = shown(headline, 'name');
   const who = el('div', 'who');
-  who.append(el('strong', '', shown(person, 'name') || t('newMember')), el('span', '', [person.age && t('years', { n: person.age }), shown(person, 'relation')].filter(Boolean).join(' · ')));
+  who.append(el('strong', '', name || t('newMember')), el('span', '', [headline.age && t('years', { n: headline.age }), shown(headline, 'relation')].filter(Boolean).join(' · ')));
   const counts = el('div', 'counts');
-  counts.append(el('span', 'count' + (done === required.length ? ' full' : ''), t('ofCount', { a: done, b: required.length })));
-  const toCheck = reviewKeys(person).length;
-  if (toCheck) counts.append(el('span', 'count review', t('toCheck', { n: toCheck })));
-  if (person.approved) counts.append(el('span', 'count full', t('approved')));
-  summary.append(el('span', 'avatar', [...(shown(person, 'name') || '?')][0].toUpperCase()), who, counts);
+  if (saved) {
+    const total = preview ? requiredFor(saved).length : required.length;
+    const done = total - missingFor(saved).length;
+    counts.append(el('span', 'count' + (done === total ? ' full' : ''), t('ofCount', { a: done, b: total })));
+    const toCheck = reviewKeys(saved).length;
+    if (toCheck) counts.append(el('span', 'count review', t('toCheck', { n: toCheck })));
+    if (saved.approved) counts.append(el('span', 'count full', t('approved')));
+  }
+  summary.append(el('span', 'avatar', [...(name || '?')][0].toUpperCase()), who, counts);
   // While the card is folded, what was just heard about this person still shows.
   const freshFields = FIELDS.filter((f) => freshKeys.includes(f.key));
   if (freshFields.length) {
     const line = el('div', 'freshline');
-    for (const field of freshFields) line.append(fieldChip(person, field, false, true, provisional.includes(field.key)));
+    for (const field of freshFields) line.append(fieldChip(person, field, false, true, provisional.includes(field.key), preview));
     summary.append(line);
   }
   card.append(summary);
@@ -573,7 +580,7 @@ function personCard(person, editable, provisional = [], saved = person) {
       section = here;
       fields.append(el('h4', '', t(`s.${here.from}`)));
     }
-    fields.append(fieldChip(person, field, canEdit, freshKeys.includes(field.key), provisional.includes(field.key)));
+    fields.append(fieldChip(person, field, canEdit, freshKeys.includes(field.key), provisional.includes(field.key), preview));
   }
   if (canEdit && !sample) {
     const remove = el('button', 'remove', t('remove'));
@@ -609,12 +616,22 @@ function personCard(person, editable, provisional = [], saved = person) {
 
 function drawSheet(target, editable) {
   target.textContent = '';
-  const preview = editable && state.preview;
-  const { persons, changed } = preview ? applyUpdates(state.persons, preview) : { persons: state.persons, changed: {} };
+  const preview = editable && Boolean(state.preview);
+  const applied = preview ? applyUpdates(state.persons, state.preview) : { persons: state.persons, changed: {} };
+  // Learned warnings already on the sheet still apply to the same values. Scoring runs once
+  // answers land in state.persons, so provisional values cannot affect the learned warnings.
+  const persons = preview ? markClashes(applied.persons) : applied.persons;
   if (!persons.length) target.append(note(t('nobody')));
   for (const person of persons) {
     const saved = preview ? state.persons.find((p) => p.id === person.id) || null : person;
-    target.append(personCard(person, editable, changed[person.id], saved));
+    const provisional = new Set(applied.changed[person.id]);
+    // A new answer can also change the review status of an answer already on the sheet.
+    if (preview && saved) {
+      for (const key of new Set([...reviewKeys(person), ...reviewKeys(saved)])) {
+        if (needsReview(person, key) !== needsReview(saved, key)) provisional.add(key);
+      }
+    }
+    target.append(personCard(person, editable, [...provisional], saved, preview));
   }
 }
 

@@ -50,7 +50,8 @@ const bodyOf = (text, size) => {
   });
 };
 
-test('a streamed reply is read one object to a line, even when a line or a letter is split between pieces', async () => {
+test('a streamed reply is read one object to a line without TextDecoderStream, even when a letter is split between pieces', async (t) => {
+  t.mock.method(globalThis, 'TextDecoderStream', () => { throw new Error('TextDecoderStream is unavailable'); });
   const objects = [{ answer: line(0, null, 'name', 'रवि वर्मा') }, { answer: line(0, null, 'age', '38') }, { done: { updates: [], turns: [{ text: 'मैं रवि' }] } }];
   const text = `${objects.map((o) => JSON.stringify(o)).join('\n')}\n\n`;
   for (const size of [1, 2, 5, 1000]) {
@@ -64,7 +65,7 @@ test('a streamed reply is read one object to a line, even when a line or a lette
   assert.deepEqual(read, [{ error: 'extract_failed', status: 504 }]);
 });
 
-test('Leaving the stream after the final line cancels the rest of its body.', async () => {
+test('leaving the stream after the final line cancels the rest of its body', async () => {
   let cancelled = false;
   const body = new ReadableStream({
     start(controller) {

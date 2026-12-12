@@ -202,17 +202,19 @@ export function typedNumber(text) {
 // soon as its line is whole. A line split across two pieces of the stream, even in the middle of
 // a letter, is put back together first.
 export async function* jsonLines(body) {
-  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
   let rest = '';
   try {
     for (let piece = await reader.read(); !piece.done; piece = await reader.read()) {
-      rest += piece.value;
+      rest += decoder.decode(piece.value, { stream: true });
       for (let end = rest.indexOf('\n'); end >= 0; end = rest.indexOf('\n')) {
         const line = rest.slice(0, end);
         rest = rest.slice(end + 1);
         if (line.trim()) yield JSON.parse(line);
       }
     }
+    rest += decoder.decode();
     if (rest.trim()) yield JSON.parse(rest);
   } finally {
     await reader.cancel().catch(() => {});
