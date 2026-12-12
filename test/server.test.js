@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 // machine instead, named by SARVAM_STAND_IN.
 const toSarvamStandIn = `data:text/javascript,${encodeURIComponent("const sent = globalThis.fetch; globalThis.fetch = (url, init) => sent(String(url).replace('https://api.sarvam.ai', process.env.SARVAM_STAND_IN), init);")}`;
 
-async function startServer(t, requestsPerMinute = '0', claude = null, sarvam = null) {
+async function startServer(t, requestsPerMinute = '0', claude = null, sarvam = null, extraEnv = {}) {
   const reservation = createServer();
   reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening');
@@ -31,6 +31,7 @@ async function startServer(t, requestsPerMinute = '0', claude = null, sarvam = n
   if (claude) Object.assign(env, { ANTHROPIC_API_KEY: 'made-up-key', ANTHROPIC_BASE_URL: claude, CLAUDE_MODEL: 'claude-fable-5-2' });
   // The same for Sarvam.
   if (sarvam) Object.assign(env, { SARVAM_API_KEY: 'made-up-key', SARVAM_STAND_IN: sarvam });
+  Object.assign(env, extraEnv);
 
   const child = spawn(process.execPath, [...(sarvam ? ['--import', toSarvamStandIn] : []), 'server.js'], {
     cwd: root,
@@ -138,9 +139,11 @@ test('A limit of two requests per minute rejects the third request to the same e
 // A stand-in for Claude's messages endpoint. It gives `reply` as Claude would: in one
 // piece, or as a stream of small pieces when asked to stream. The stream stops after the
 // first answer until `release` is called, so a test can see that answer arrive on its own.
-// With `refuse` set it turns every request away, as Claude does a key it does not know.
-async function startClaude(t, reply) {
-  const claude = { refuse: false, requests: [] };
+// With `holdPlain`, a reply in one piece waits for `release` too. With `refuse` set it turns
+// every request away, as Claude does a key it does not know. `cancelled` counts the requests
+// stopped by the server before their reply was done.
+async function startClaude(t, reply, { holdPlain = false } = {}) {
+  const claude = { refuse: false, requests: [], cancelled: 0 };
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   claude.release = release;
@@ -151,12 +154,14 @@ async function startClaude(t, reply) {
     for await (const chunk of req) body += chunk;
     body = JSON.parse(body);
     claude.requests.push(body);
+    res.on('close', () => { if (!res.writableFinished) claude.cancelled += 1; });
     if (claude.refuse) {
       res.writeHead(401, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }));
     }
     const message = { id: 'msg_made_up', type: 'message', role: 'assistant', model: body.model, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } };
     if (!body.stream) {
+      if (holdPlain) await held;
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ ...message, content: [{ type: 'text', text }], stop_reason: 'end_turn' }));
     }
@@ -216,8 +221,9 @@ test('With ?stream=1, each checked answer arrives on its own line before the res
     }
   }
   assert.equal(rest, '');
-  assert.deepEqual(JSON.parse(lines[0]), { answer: { person: 0, update: { id: null, name: 'Ravi Verma', unsure: [], quotes: { name: 'मेरा नाम रवि वर्मा है' }, shown: {}, checks: { name: { sure: true, quoted: true } } } } });
+  assert.deepEqual(JSON.parse(lines[0]), { answer: { person: 0, update: { id: null, name: 'Ravi Verma', unsure: [], quotes: { name: 'मेरा नाम रवि वर्मा है' }, shown: {}, checks: { name: { sure: true, quoted: true } } }, provisional: true } });
   assert.deepEqual(JSON.parse(lines[1]).answer.update.occupation, 'farmer');
+  assert.equal(JSON.parse(lines[1]).answer.provisional, true);
   assert.equal(lines.length, 3); // the answer outside the fixed options was dropped, never streamed
   assert.equal(lines[2], `{"done":${plainBody}}`);
   const [plainRequest, streamRequest] = claude.requests;
@@ -238,18 +244,40 @@ test('With ?stream=1, a request Claude turns away gets the same error reply as w
   assert.equal(await streamed.text(), await plain.text());
 });
 
-test('With ?stream=1, a phone that goes away in the middle of a reply leaves the server running.', async (t) => {
+// Sends a stretch over a plain connection the test can cut, as a phone losing its network would.
+const sendStretch = (request, path) => new Promise((resolve, reject) => {
+  const sending = httpRequest(`${request.origin}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' } }, resolve);
+  sending.on('error', reject);
+  sending.end(JSON.stringify(stretch));
+});
+const until = async (check, what) => {
+  for (let i = 0; i < 60 && !check(); i += 1) await delay(50);
+  assert.ok(check(), what);
+};
+
+test('With ?stream=1, a phone that goes away in the middle of a reply stops the request to Claude, and the server keeps running.', async (t) => {
   const claude = await startClaude(t, claudeReply);
   const request = await startServer(t, '0', claude.url);
-  const reply = await new Promise((resolve, reject) => {
-    const sending = httpRequest(`${request.origin}/api/extract?stream=1`, { method: 'POST', headers: { 'Content-Type': 'application/json' } }, resolve);
-    sending.on('error', reject);
-    sending.end(JSON.stringify(stretch));
-  });
+  const reply = await sendStretch(request, '/api/extract?stream=1');
   await once(reply, 'data'); // the first answer, while Claude holds back the rest
   reply.destroy(); // the connection is gone
-  claude.release(); // the rest of the reply now goes to a phone that is no longer there
-  await delay(300);
+  await until(() => claude.cancelled === 1, 'the request to Claude was not stopped');
+  claude.release();
+  const after = await request('/api/config');
+  assert.equal(after.status, 200);
+});
+
+test('A phone that goes away while it waits for the plain reply stops the request to Claude, and the server keeps running.', async (t) => {
+  const claude = await startClaude(t, claudeReply, { holdPlain: true });
+  const request = await startServer(t, '0', claude.url);
+  const sending = httpRequest(`${request.origin}/api/extract`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+  sending.on('error', () => {}); // the test cuts it
+  sending.end(JSON.stringify(stretch));
+  await until(() => claude.requests.length === 1, 'the request never reached Claude');
+  sending.destroy();
+  await until(() => claude.cancelled === 1, 'the request to Claude was not stopped');
+  claude.release();
+  assert.equal(claude.requests.length, 1); // and it was not sent again
   const after = await request('/api/config');
   assert.equal(after.status, 200);
 });
@@ -321,4 +349,23 @@ test('When Sarvam asks for a wait of more than a few seconds, the app is told to
   const request = await startServer(t, '0', null, sarvam.url);
   await assertError(await request('/api/transcribe', clip), 503, 'stt_unreachable');
   assert.equal(sarvam.requests.length, 1);
+});
+
+// Half a second of speech counts as 0.5 s against the speech budget, and a cap is given in minutes.
+test('When Sarvam is busy and the speech budget has no room for the clip again, it is not sent again.', async (t) => {
+  const sarvam = await startSarvam(t, [{ status: 503, body: sarvamError('internal_server_error') }, heardWords]);
+  const request = await startServer(t, '0', null, sarvam.url, { VISITOR_SPEECH_MINUTES: String(0.3 / 60) });
+  await assertError(await request('/api/transcribe', clip), 503, 'stt_unreachable');
+  assert.equal(sarvam.requests.length, 1);
+});
+
+test('When Sarvam is busy and the clip is sent again, the second sending counts against the speech budget too.', async (t) => {
+  const sarvam = await startSarvam(t, [{ status: 503, body: sarvamError('internal_server_error') }, heardWords]);
+  const request = await startServer(t, '0', null, sarvam.url, { VISITOR_SPEECH_MINUTES: String(0.75 / 60) });
+  const response = await request('/api/transcribe', clip);
+  assert.equal(response.status, 200);
+  assert.equal(sarvam.requests.length, 2);
+  // One sending (0.5 s) would leave room under 0.75 s; two (1 s) use it up.
+  const { limited } = await (await request('/api/config')).json();
+  assert.deepEqual(limited, ['speech']);
 });

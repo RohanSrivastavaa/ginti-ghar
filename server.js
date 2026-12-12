@@ -100,9 +100,13 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
     }
   }
   const seconds = clipSeconds(req.body, req.get('content-type'));
-  limits.spend('speech', req.ip, seconds);
-  tally.add('sarvam', req.ip);
-  tally.add('sarvamSeconds', null, seconds);
+  // Each time the clip goes to Sarvam, it is counted against the speech budget first.
+  const charge = () => {
+    limits.spend('speech', req.ip, seconds);
+    tally.add('sarvam', req.ip);
+    tally.add('sarvamSeconds', null, seconds);
+  };
+  charge();
 
   // When the clip arrives with the enumerator's introduction in front, the
   // voices can be told apart. If that fails, the browser sends the clip again
@@ -142,7 +146,11 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
     const wait = Math.max(1000, (Number(reply.headers.get('retry-after')) || 0) * 1000);
     if (sarvamBusy(reply, data) && wait <= SARVAM_MAX_WAIT_MS) {
       await delay(wait);
-      ({ reply, data } = await send());
+      // Not past the budget: a clip sent again counts like any other.
+      if (limits.allows('speech', req.ip)) {
+        charge();
+        ({ reply, data } = await send());
+      }
     }
     if (sarvamBusy(reply, data)) return res.status(503).json({ error: 'stt_unreachable', message: 'Speech recognition is busy. Try again in a moment.' });
     if (!reply.ok) {
@@ -180,29 +188,35 @@ app.post('/api/extract', slowDown('extract'), express.json({ limit: '200kb' }), 
     labels: labels === 'visit' ? 'visit' : 'stretch',
     show: typeof show === 'string' ? show.slice(0, 40) : '',
   };
-  if (req.query.stream === '1') return streamChanges(stretch, res);
+  // When the phone goes away, its request to Claude is stopped: nobody is left to read the reply.
+  const gone = new AbortController();
+  res.on('close', () => { if (!res.writableFinished) gone.abort(); });
+  if (req.query.stream === '1') return streamChanges(stretch, res, gone.signal);
   try {
-    res.json(await extractChanges(stretch));
+    res.json(await extractChanges(stretch, { signal: gone.signal }));
   } catch (error) {
+    if (gone.signal.aborted) return;
     const { status, message } = describeError(error);
     res.status(status).json({ error: 'extract_failed', message });
   }
 });
 
 // With ?stream=1 the reply comes one JSON object to a line, as soon as each is ready:
-// { answer: { person, update } } for each answer as Claude writes it, already checked
-// (see extractChanges), then { done } with exactly what the plain request would return,
-// which is what the phone applies. A failure before the first line is the usual error
-// reply; after it, it is a last line { error, status, message }.
-async function streamChanges(stretch, res) {
+// { answer: { person, update, provisional: true } } for each answer as Claude writes it,
+// already checked (see extractChanges), then { done } with exactly what the plain request
+// would return. An answer line is only for showing early: Claude can write the same field
+// again later in the reply, so `done` is what the phone applies. A failure before the
+// first line is the usual error reply; after it, it is a last line { error, status, message }.
+async function streamChanges(stretch, res, gone) {
   const line = (data) => {
     if (!res.headersSent) res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' }); // a proxy in front must pass each line on at once
     res.write(`${JSON.stringify(data)}\n`);
   };
   try {
-    const done = await extractChanges(stretch, (answer) => line({ answer }));
+    const done = await extractChanges(stretch, { onAnswer: (answer) => line({ answer: { ...answer, provisional: true } }), signal: gone });
     line({ done });
   } catch (error) {
+    if (gone.aborted) return;
     const { status, message } = describeError(error);
     if (!res.headersSent) return res.status(status).json({ error: 'extract_failed', message });
     line({ error: 'extract_failed', status, message });

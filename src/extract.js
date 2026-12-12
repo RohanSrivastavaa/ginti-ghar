@@ -7,15 +7,14 @@ import { ENUMS, FIELDS, KEYS, ALWAYS_HERE, missingFor, numberWasHeard, looksWron
 
 const MODEL = process.env.CLAUDE_MODEL || 'claude-fable-5-2';
 const ID_NUMBERS = ['mobile', 'aadhaar', 'voter_id', 'passport'];
-// On a crowded network a request can stall without failing. The library would wait ten
-// minutes, and only for the reply to start. Here one try is given up 30 seconds after it was
-// sent, wherever the reply has got to. A stretch is tried at most twice (fast, then
-// standard), so it is given up within a minute. The slowest stretch in 6,358 measured ones
-// took 39 seconds, at standard speed; fast mode takes about half as long.
-const TRY_MS = 30000;
-// What the same request at standard speed would meet again: a key that is not accepted, an
-// unknown model, a request too large or not understood. Anything else goes again.
-const SAME_AT_ANY_SPEED = [401, 404, 413, 422];
+// Fast mode turned away (400, 403), busy (429) or over capacity (529).
+const FAST_TURNED_AWAY = [400, 403, 429, 529];
+// The library's time limit only waits for a reply to start, and a streamed reply starts long
+// before it ends. So a streamed try is given up 60 seconds after it was sent, wherever the
+// reply has got to. The slowest stretch in 6,358 measured ones took 39 seconds.
+const STREAM_TRY_MS = 60000;
+// A streamed try that ran out of time.
+class NoAnswerInTime extends Error {}
 
 // With 47 fields per person, Claude returns only the fields a stretch
 // establishes, as a short list, instead of every field with most left empty.
@@ -144,11 +143,15 @@ let client;
 // anything the enumerator corrected by hand in the meantime is not lost.
 // With `onAnswer`, the reply is read as Claude writes it, and each answer is checked and
 // handed to `onAnswer` as { person, update } the moment it is complete: `person` is its
-// place in `updates`, and `update` is what checkReply makes of that one answer. The
-// returned changes are the same as without it, and they are what counts: an early answer
-// only lets the phone show it sooner.
-export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }, onAnswer) {
-  client ||= new Anthropic();
+// place in `updates`, and `update` is what checkReply makes of that one answer. An early
+// answer is only provisional: Claude can write the same field again later in the reply,
+// and a reply can break off. The returned changes are the same as without `onAnswer`, and
+// they are what counts. `signal` stops the request, when nobody is left to read the reply.
+export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }, { onAnswer, signal } = {}) {
+  // On a crowded network a request can stall without failing. The library would wait ten
+  // minutes and try three times. Here a request is given up after a minute and sent once
+  // more: the slowest stretch in 6,358 measured ones took 39 seconds.
+  client ||= new Anthropic({ timeout: 60000, maxRetries: 1 });
   // What is kept only for showing on the screen is not sent.
   // Long numbers never reach Claude: each is swapped for a marker here, and the markers in
   // the reply are swapped back below.
@@ -171,30 +174,37 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   };
   // Fast mode runs the same model at about twice the speed for twice the price: on a
   // replayed visit a stretch took about 1.5 seconds instead of 2.7. It has its own limits and
-  // is not open to every account or model. So when it is turned away, busy, failing or too
-  // slow, the request goes again at once at standard speed, which gives the same answers
-  // more slowly. The library does not try again by itself, so nothing waits before that.
-  // The two speeds keep separate caches, so that request reads the instructions afresh.
-  // Once an early answer has gone to the phone, nothing is sent again: every early answer
-  // must come from the one reply that ends the stretch.
+  // is not open to every account or model, so when it is turned away the request goes
+  // again at standard speed, which gives the same answers more slowly. The two speeds keep
+  // separate caches, so that request reads the instructions afresh. A streamed try that ran
+  // out of time goes again the same way, but only if no early answer has gone out yet:
+  // every early answer must come from the one reply that ends the stretch.
   let handedOn = false;
-  const send = (body) => {
-    const options = { maxRetries: 0, timeout: TRY_MS, signal: AbortSignal.timeout(TRY_MS) };
-    if (!onAnswer) return client.messages.parse(body, options);
-    const stream = client.messages.stream(body, options);
+  const send = async (body) => {
+    if (!onAnswer) return client.messages.parse(body, signal && { signal });
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(), STREAM_TRY_MS);
+    const stream = client.messages.stream(body, { signal: signal ? AbortSignal.any([late.signal, signal]) : late.signal });
     stream.on('text', answersIn((person, id, answer) => {
       const [update] = checkReply({ enumerator_name: null, turns: [], speakers: [], updates: [{ id, set: [answer] }], remove_ids: [] }, { numbers, context, utterance, show }).updates;
       if (!update.checks[answer.field]) return; // a value the checks dropped is never shown
       handedOn = true;
       onAnswer({ person, update });
     }));
-    return stream.finalMessage();
+    try {
+      return await stream.finalMessage();
+    } catch (error) {
+      throw late.signal.aborted ? new NoAnswerInTime() : error;
+    } finally {
+      clearTimeout(timer);
+    }
   };
   let response;
   try {
     response = await send({ ...request, speed: 'fast' });
   } catch (error) {
-    if (!(error instanceof Anthropic.APIError) || SAME_AT_ANY_SPEED.includes(error.status) || handedOn) throw error;
+    const turnedAway = error instanceof Anthropic.APIError && FAST_TURNED_AWAY.includes(error.status);
+    if (handedOn || !(turnedAway || error instanceof NoAnswerInTime)) throw error;
     response = await send(request);
   }
 
@@ -312,10 +322,10 @@ export function checkReply(reply, { numbers, context, utterance, show }) {
 }
 
 export function describeError(error) {
+  if (error instanceof NoAnswerInTime) return { status: 504, message: 'Claude did not answer in time.' };
   if (error instanceof Anthropic.AuthenticationError) return { status: 401, message: 'The Claude key was rejected.' };
   if (error instanceof Anthropic.RateLimitError) return { status: 429, message: 'Claude is busy. Try again in a moment.' };
   if (error instanceof Anthropic.APIConnectionError) return { status: 504, message: 'Could not reach Claude. Check the connection.' };
-  if (error instanceof Anthropic.APIUserAbortError) return { status: 504, message: 'Claude took too long to answer. Try again in a moment.' };
   if (error instanceof Anthropic.APIError) return { status: 502, message: `Claude returned an error (${error.status}).` };
   return { status: 500, message: 'Something went wrong on the server.' };
 }

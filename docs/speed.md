@@ -66,35 +66,41 @@ Timed from the moment the stretch is sent, streamed:
 
 **Streaming, opt-in.** `POST /api/extract?stream=1` takes the same request and answers one JSON object to a line (`application/x-ndjson`):
 
-- `{"answer": {"person": 0, "update": {...}}}` for each answer, as soon as Claude has written it. `person` is the person's place in the reply's `updates`, so the answers of a new person (whose `id` is null) can be kept together. `update` is what `checkReply` makes of that one answer: the same shape as one entry of `updates`, with `unsure`, `quotes`, `shown` and `checks`. Every check runs on it, and an answer the checks drop (a value outside a field's options, a number marker that was never issued) is never sent.
-- `{"done": {...}}` last, byte for byte what the plain request returns. This is what counts. An early answer only lets the phone show it sooner.
+- `{"answer": {"person": 0, "update": {...}, "provisional": true}}` for each answer, as soon as Claude has written it. `person` is the person's place in the reply's `updates`, so the answers of a new person (whose `id` is null) can be kept together. `update` is what `checkReply` makes of that one answer: the same shape as one entry of `updates`, with `unsure`, `quotes`, `shown` and `checks`. Every check runs on it, and an answer the checks drop (a value outside a field's options, a number marker that was never issued) is never sent.
+- `{"done": {...}}` last, byte for byte what the plain request returns. This is what counts.
 - A failure before the first line is the usual error reply with its status. After it, the last line is `{"error": "extract_failed", "status": ..., "message": ...}`.
+
+**Early answers are provisional, and `done` is what the phone applies.** Claude can write the same field twice in one reply, for example a relation it first reads as "son" and then corrects to "head". Both are streamed as they are written, and the whole reply keeps the second, as the plain request always has. A reply can also break off after some answers. So an early answer is only ever shown, never saved, and `done` replaces all of them. Holding each person back until their part of the reply is complete would avoid showing a value that changes, but most stretches are about one person, so it would take back most of the gain: on the long stretch sent through `server.js`, 18 of the 20 answers belonged to one person, and they would all have waited until 4.35 seconds instead of starting at 2.73.
 
 Without `?stream=1` nothing changed: the same request goes to Claude, and the same reply comes back.
 
-How it works: `extractChanges` in `src/extract.js` takes an optional second argument. With it, the request goes through the library's `stream` instead of `parse`, the reply is read as it is written, and each answer is checked by `checkReply` and handed on once its closing brace has come. The request itself is the same, byte for byte (a test checks it). Once an early answer has gone out, a reply that breaks off is not sent again, so every early answer comes from the reply that ends the stretch.
+How it works: `extractChanges` in `src/extract.js` takes an optional second argument, `{ onAnswer, signal }`. With `onAnswer`, the request goes through the library's `stream` instead of `parse`, the reply is read as it is written, and each answer is checked by `checkReply` and handed on once its closing brace has come. The request itself is the same, byte for byte (a test checks it). `signal` stops the request (below).
 
 Tests (`test/extract.test.js`, `test/server.test.js`), with Claude stubbed or stood in for on this machine:
 
 - The streamed reply ends with the same changes as the plain one, written 1, 7 or 1,000 characters at a time, and the early answers put together are the final updates.
 - Each early answer has been through the checks: words never said turn it red, a 9-digit mobile number fails its length check, a value outside the options is never sent.
 - Each answer is handed on as soon as its closing brace is written.
-- Through `server.js`: the first answer arrives while Claude is still holding back the rest, the last line is the plain reply byte for byte, and the streamed request is the plain request with `stream: true`.
-- A refused key gets the same error reply with or without `?stream=1`. A phone that hangs up mid-reply leaves the server running.
+- A field written twice is streamed twice, and the whole reply keeps the second.
+- Through `server.js`: the first answer arrives while Claude is still holding back the rest, each answer line says it is provisional, the last line is the plain reply byte for byte, and the streamed request is the plain request with `stream: true`.
+- A refused key gets the same error reply with or without `?stream=1`.
 
-**Also changed, for failures** (asked for by the coordinator after a review of failures):
+**Also changed, for failures** (asked for by the coordinator after a review of failures, then settled in code review):
 
-- Fast mode falls back to standard speed at once, with no retries by the library first, on anything except a rejected key, an unknown model, or a request too large or not understood (401, 404, 413, 422). That covers 429 and 529 (over capacity), 500 and 503, and a connection that fails. The two speeds keep separate prompt caches, so the standard request reads the instructions afresh.
-- Each try is given up 30 seconds after it was sent, wherever the reply has got to. The library's own limit only covered the wait for the reply to start, so a streamed reply that stalled halfway would have waited for ever. With two tries at most, a stretch is given up within a minute. The slowest stretch the lab measured took 39 seconds at standard speed.
-- `/api/transcribe`: when Sarvam answers 429, 500, 502 or 503, the clip is sent once more after a second (or the wait Sarvam asks for, up to 3 seconds). If that fails too, the reply is `503 stt_unreachable`, so the app keeps the clip and sends it again later. Before, these were `502 stt_failed` and the clip was dropped. A used-up Sarvam budget (`seat_budget_exhausted_error`) is not sent again and stays a final failure.
+- **The plain request keeps its settings.** The library waits up to a minute and tries once more by itself, as before. Fast mode falls back to standard speed on 400, 403 and 429 as before, and now on 529 (over capacity) too. The two speeds keep separate prompt caches, so the standard request reads the instructions afresh.
+- **A streamed try has a time limit of its own: 60 seconds** from sending, wherever the reply has got to. The library's own limit only waits for the reply to start, so without this a streamed reply that stalled halfway would wait for ever. 60 seconds is above the slowest stretch the lab measured (39 seconds, at standard speed). A try that runs out of time ends with `504`, "Claude did not answer in time." A fast try that runs out of time goes again at standard speed, but only if no answer line has gone out yet, so every early answer comes from the reply that ends the stretch. For the same reason, a reply that breaks off after an answer line is never sent again.
+- **When the phone goes away, the request to Claude is stopped**, plain or streamed, so nothing is spent on a reply nobody will read. It is not sent again.
+- **`/api/transcribe`**: when Sarvam answers 429, 500, 502 or 503, the clip is sent once more after a second (or the wait Sarvam asks for, up to 3 seconds), but only if the speech budget (`src/limits.js`) still has room, and the second sending is counted against it before it goes. If the clip is not sent again, or fails again, the reply is `503 stt_unreachable`, so the app keeps the clip and sends it again later. Before, these were `502 stt_failed` and the clip was dropped. A used-up Sarvam budget (`seat_budget_exhausted_error`) is not sent again and stays a final failure.
+
+Tests for these, with Claude and Sarvam stubbed or stood in for: the plain request's own limits; which statuses fall back and which do not; the 60-second limit, with and without an answer gone out; a phone that hangs up during a plain or a streamed reply, which stops the request to the stand-in Claude and leaves the server running; and a Sarvam retry that is counted against the budget, or not made when the budget has no room. Each of the last three was checked by taking its fix out: the tests then fail.
 
 ## What the app needs to use it
 
 In `fill()` in `public/app.js`:
 
 1. Send to `/api/extract?stream=1`. If the reply is not `application/x-ndjson` (an error, or an older server), read it as JSON, as now.
-2. Read the body line by line. For each `answer`, keep it with the others of its `person`, and draw the sheet from a preview: `applyUpdates(state.persons, merged)`, where `merged` has one update per `person`, so a new person gets one row however many answers arrive. Do not write the preview into `state.persons`. Apply the same rules as now: `lang` on each update, and every field unsure when the clip was faint.
-3. On `done`, drop the preview and run today's code unchanged with `done` as `data`. Hand edits made meanwhile are kept, as now.
+2. Read the body line by line. For each `answer`, keep it with the others of its `person`, and draw the sheet from a preview: `applyUpdates(state.persons, merged)`, where `merged` has one update per `person`, so a new person gets one row however many answers arrive. A later answer for the same field replaces the earlier one in `merged`. Do not write the preview into `state.persons`: the answers are provisional. Apply the same rules as now: `lang` on each update, and every field unsure when the clip was faint.
+3. On `done`, drop the preview and run today's code unchanged with `done` as `data`. `done` is the only thing applied to the sheet. Hand edits made meanwhile are kept, as now.
 4. On an `error` line, or a body that ends without `done`, drop the preview and fail as now, so the stretch waits for the next request.
 5. If the household on screen changes meanwhile, drop the preview.
 
