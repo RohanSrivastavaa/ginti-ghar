@@ -2606,6 +2606,11 @@ const isDemoHome = (home) => home.demo === true || (home.demo === undefined && h
 // The sample household is never saved; one an earlier copy of the app did save goes too.
 state.saved = tidyHomes(loadHouseholds().filter((home) => !home.showcase), isDemoHome);
 storeHouseholds();
+// The notices share one area under the top bar, which scrolls when several show at once, so they
+// never push the visit under the mic (style.css). The note about keys joins them on a narrow screen.
+const notices = el('div', 'notices');
+$('notice').before(notices);
+notices.append($('notice'), $('faint'), $('held'));
 // The demo button and the note about keys are for whoever is trying the app out, not part
 // of the app, so on a wide screen they sit beside the phone. On a narrow one, or a phone on its
 // side, that panel is hidden, and they go inside the app so the demo can still be played.
