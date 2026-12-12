@@ -15,10 +15,14 @@ It has been trained and measured. **It is not in the app yet.**
 
 - **The data is simulated.** 142 households were written by Claude, with an answer key written in a separate call. 26 of them were voiced by computer voices with home noise. The app's own code filled the sheets. Nothing here comes from a real family.
 - Turning red every green answer with a risk of **0.1 or more**, on households the model never saw, would cut silent errors from **149 to 87** (62 fewer; 95% interval 43 to 84 fewer). It adds **147** right answers to check, on top of today's 2,808 (interval 115 to 182 more).
-- About **30%** of the answers the model turns red are wrong. Of the answers that are red today, 4.7% are wrong. A red mark from the model is worth checking more often than a red mark today.
-- **Most of the gain is one pattern.** At 0.1 the model turns red exactly two kinds of answer. 158 are a plain class, such as "Class 9", for someone still at school or college, and 54 of them are wrong: "Class 9" is often the class they are in now, but the census asks for the class passed. A single rule written by hand would catch the same 54 for the same 104 added reds. The other 51 are an occupation or industry that names two kinds of work, and 8 of them are wrong. So the model adds 8 catches to the hand-written rule, for 43 more reds.
 - The risk means what it says. Answers given a risk between 0.2 and 0.4 were wrong 31% of the time, against an average risk of 30%.
-- **A caution.** Five of the model's facts were chosen after reading the lab's silent errors, the schooling one among them. Testing on unseen households cannot undo that, so on real visits the gain will probably be smaller. A model without those five facts still catches 57 errors in its 200 riskiest answers, against 62 with them (see below).
+
+## Four caveats
+
+1. **Most of the gain is one pattern, which a rule written by hand also catches.** At 0.1 the model turns red exactly two kinds of answer. 158 are a plain class, such as "Class 9", for someone still at school or college, and 54 of them are wrong: "Class 9" is often the class they are in now, but the census asks for the class passed. A single rule written by hand would catch the same 54 for the same 104 added reds. The other 51 are an occupation or industry that names two kinds of work, and 8 of them are wrong. So the model adds 8 catches to the hand-written rule, for 43 more reds.
+2. **Five of the model's facts were chosen after reading the lab's silent errors, so the held-out numbers are optimistic.** They are `edu_plain_studying` (the schooling one), `two_works`, `edu_course_year`, `one_language` and `name_one_word`. Testing on unseen households cannot undo a choice made by looking at every household, so on real visits the gain will probably be smaller. Without those five facts, the model still finds 57 wrong answers among its 200 riskiest, against 62 with them. Its area under the ROC curve falls from 0.840 to 0.810. It still finds most of the schooling errors, from the question, the person's age and the missing brackets.
+3. **The households are simulated, voiced by computer, and partly judged by Claude.** Claude wrote the conversations and the answer key. 26 households were voiced by computer voices with added noise. Some answers were scored right or wrong by Claude as a judge. Real families, real accents and real noise will make different errors.
+4. **Most of what the model turns red is still right.** 147 of the 209 answers it turns red (70%) are right, and the enumerator checks them for nothing. That is still a better rate than today's red marks, of which 95% are right: about 30% of the model's red marks are wrong, against 4.7% of today's.
 
 ## What the model learns from
 
@@ -141,12 +145,13 @@ Green answers, households held out:
 Mostly yes. Few answers fall between 0.05 and 0.2, so those rows rest on a handful of answers.
 Almost every answer is either below 0.05 or between 0.2 and 0.4. That is why any threshold between 0.05 and 0.2 gives nearly the same result, and why 0.1, in the middle of the gap, is the one to use.
 
-## Limits
+## Other limits
 
-- **Simulated households, voiced by computer.** Claude wrote the conversations and the answer key. Real families, real accents and real noise will make different errors.
-- **The labels are partly judged.** A free-text answer is scored right or wrong by `lab/score.js`, sometimes with Claude as the judge. Some "wrong" answers are a matter of convention: "shopkeeper" against "grocery shopkeeper", or "Class 9" against "Class 8" when it is not clear which class was passed.
-- **Facts chosen after looking.** See "In short". The honest expectation is a smaller gain on real visits.
-- **Lab red is not quite app red.** The lab's replay does not fill family links (`linkFamily`) or mark faint audio, which the app does. Both only add red marks.
+Besides the four caveats above:
+
+- **Some "wrong" answers are a matter of convention.** "Shopkeeper" against "grocery shopkeeper", or "Class 9" against "Class 8" when it is not clear which class was passed.
+- **Some facts could not be used.** The lab kept no quotes and no record of which check made an answer red (see "What the model learns from").
+- **Lab red is not quite app red.** The lab's replay does not fill family links (`linkFamily`) or mark faint audio, which the app does. Both only add red marks. The lab heard audio through Scribe; the app uses Sarvam or its own model.
 - **It only adds red marks.** It does nothing about the 2,808 right answers that are red today.
 
 ## Run it again
