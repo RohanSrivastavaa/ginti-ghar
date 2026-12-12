@@ -508,6 +508,10 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
     }
     for (const key of KEYS) {
       if (!filled(u[key])) continue;
+      // An answer the enumerator cleared by hand is filled again only from words found in what
+      // was heard, whichever way its person was found. Once it is, it is an answer like any other.
+      const cleared = Boolean(target.cleared?.includes(key));
+      if (cleared && !u.checks?.[key]?.quoted) continue;
       const value = String(u[key]).trim();
       // `unsure` names the answers in this update that need checking. An answer said
       // again without doubt is no longer in question.
@@ -516,6 +520,8 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
       if (same && doubted === hasBaselineReview(target, key)) continue;
       if (!same) forgetReviewState(target, key);
       target[key] = value;
+      if (cleared) target.cleared = target.cleared.filter((k) => k !== key);
+      if (cleared && !target.cleared.length) delete target.cleared;
       setReview(target, key, doubted);
       setShown(target, key, u.lang, u.shown?.[key]);
       (changed[target.id] ||= []).push(key);

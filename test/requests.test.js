@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { sendAgain, retryDelay, RETRY_FOR_MS, splitText, fitting, typedNumber, MAX_UTTERANCE } from '../public/voiceprints.js';
 
 test('only a request turned away for a passing reason is sent again', () => {
-  for (const status of [429, 500, 502, 503, 504]) assert.equal(sendAgain(status), true, status); // over the speed limit, or the server or Claude failed
-  for (const status of [400, 401, 413]) assert.equal(sendAgain(status), false, status); // 413: too large, and always will be
+  for (const status of [429, 502, 503, 504]) assert.equal(sendAgain(status), true, status); // over the speed limit, Claude failed on its side, or busy
+  for (const status of [400, 401, 413, 422, 500]) assert.equal(sendAgain(status), false, status); // 413: too large, 422: refused as it stands
 });
 
 test('a request is sent again by itself, waiting twice as long each time, for about a minute', () => {

@@ -267,6 +267,8 @@ const CLAUDE_TROUBLE = {
   // Either the server could not reach Claude, or Claude took too long: both are 504.
   '504 extract_failed': ['Claude did not answer in time, or could not be reached', `${AGAIN} If it repeats, check the server's internet connection.`],
   '502 extract_failed': ['Claude answered with an error', `${AGAIN} If it repeats, check CLAUDE_MODEL in .env.`],
+  // Claude refused the request as it stands (400, 403, 404): the app does not send such a stretch again either.
+  '422 extract_failed': ['Claude turned the request down as it stands, so running this again will not help', `Check CLAUDE_MODEL in .env names a model this Claude key may use. ${RESTART}`],
 };
 const SPEECH_TROUBLE = {
   '503 key_not_set': ['the Sarvam key is not set', keyFix('SARVAM_API_KEY')],

@@ -28,6 +28,24 @@ test('an update without an id joins the person with the same name', () => {
   assert.equal(persons[0].age, '47');
 });
 
+test('an answer cleared by hand is filled again only from words that were heard, however the person is found', () => {
+  const start = [{ id: 'p2', name: 'Sunita Devi', relation: 'wife', cleared: ['spouse_name'] }];
+  const unheard = { spouse_name: 'Ramesh Kumar', checks: { spouse_name: { quoted: false } } };
+  // Claude may give no id, and the update joins her by her name: the guard still holds.
+  for (const update of [{ id: null, name: 'Sunita Devi', ...unheard }, { id: 'p2', ...unheard }]) {
+    const { persons, changed } = applyUpdates(start, [update]);
+    assert.equal(persons[0].spouse_name, undefined);
+    assert.deepEqual(persons[0].cleared, ['spouse_name']);
+    assert.equal(changed.p2, undefined);
+  }
+  // Words found in what was heard fill it, and from then on it is an answer like any other.
+  const { persons, changed } = applyUpdates(start, [{ id: null, name: 'Sunita Devi', spouse_name: 'Ramesh Kumar', checks: { spouse_name: { quoted: true } } }]);
+  assert.equal(persons[0].spouse_name, 'Ramesh Kumar');
+  assert.equal(persons[0].cleared, undefined);
+  assert.deepEqual(changed.p2, ['spouse_name']);
+  assert.deepEqual(start[0].cleared, ['spouse_name']); // the sheet it was given is left as it was
+});
+
 test('a person the family says does not live here is removed', () => {
   const start = [{ id: 'p1', name: 'Ramesh' }, { id: 'p2', name: 'Guddu' }];
   const { persons } = applyUpdates(start, [], ['p2']);

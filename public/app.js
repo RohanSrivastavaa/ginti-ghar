@@ -1,27 +1,15 @@
-import { tidyHomes, FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+import { tidyHomes, FIELDS, KEYS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
-import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcriptOf, turnsIn, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcriptOf, turnsIn, mainVoice, recorderType, TICK_MS, LOUD, clipCutter, vadMode, clipQueue, within, heldStore, finishedClips, withClaude, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
 import { addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from './quick.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
-const MAX_CLIP_MS = 25000; // Sarvam's quick endpoint is meant for clips under 30 seconds.
-// Clips are cut at short pauses, so the answers in a long reply land while it is still being
-// said. On a replayed visit the first ones came about 9 seconds sooner than with a 5-second
-// minimum and a 0.7-second pause, for about half as many requests again.
-const MIN_CLIP_MS = 2500;  // do not cut a clip shorter than this
-const PAUSE_MS = 500;      // a pause this long is a good place to cut
-const TICK_MS = 100;
-const LOUD = 0.02;         // microphone level that counts as speech
-const FAINT = 0.005;       // above this but under LOUD, someone is talking too softly to be heard
-const FAINT_MS = 1500;     // this much soft talk brings up "bring the phone closer"
-const INTRO_MIN_MS = 2500;   // the first clip is cut sooner, so it holds just the enumerator's introduction
-const INTRO_PAUSE_MS = 1000;
 const INTRO_MAX_SECONDS = 10;
 const INTRO_MIN_SECONDS = 2; // a shorter sample is not enough to recognise a voice
 const GAP_SECONDS = 2;       // silence between the introduction and a clip, so they come back as separate lines
@@ -36,6 +24,10 @@ const SLOW_MS = 15000; // a wait for Claude longer than this is said on screen, 
 const EXTRACT_MS = 130000;
 const SPEECH_MS = 60000;
 const timeout = (ms) => AbortSignal.timeout?.(ms); // an older browser just waits, as before
+// A clip is given this long to become text, decoding and every request included, so one that is
+// stuck never holds up the clips after it (clipRecorded). Reading a clip back gets the first part.
+const CLIP_MS = 75000;
+const DECODE_MS = 10000;
 const AGES = ['age', 'age_at_marriage']; // answers that are a number of years
 const DEMO_LINE_MS = 2500; // how long a demo line stays up when its recording cannot be played
 const DEMO_GAP_MS = 400;   // the pause between one demo line and the next
@@ -124,6 +116,7 @@ function saveHousehold() {
 // With no signal a clip cannot be turned into text, so it waits in the phone's own
 // storage (IndexedDB, which can hold sound), tagged with its household. Once a clip
 // has been read into the sheet it is deleted.
+const STORE_MS = 5000; // the phone's storage answers in a moment; one that has not in this long has failed
 let clipStore;
 function clips(mode) {
   clipStore ||= new Promise((resolve, reject) => {
@@ -139,34 +132,80 @@ const done = (request) => new Promise((resolve, reject) => {
   request.onerror = () => reject(request.error);
 });
 
-// Every waiting clip as { key, home, bytes, type, first, faint }, oldest first.
-async function heldClips() {
-  const store = await clips('readonly');
-  const [keys, values] = await Promise.all([done(store.getAllKeys()), done(store.getAll())]);
-  return values.map((value, i) => ({ key: keys[i], ...value }));
-}
+// Gives way once everything asked of a store's transaction is written, and fails if it was not.
+const written = (store) => new Promise((resolve, reject) => {
+  const { transaction } = store;
+  transaction.oncomplete = () => resolve();
+  transaction.onerror = transaction.onabort = () => reject(transaction.error || new Error('Not written.'));
+});
 
-async function holdClip(home, clip, first, faint) {
+// The clips on the phone, read and deleted each within STORE_MS. A clip read into the sheet, or
+// left out for good, is never sent again, even when deleting it failed (heldStore in voiceprints.js).
+const stored = heldStore({
+  read: () => within((async () => {
+    const store = await clips('readonly');
+    const [keys, values] = await Promise.all([done(store.getAllKeys()), done(store.getAll())]);
+    return values.map((value, i) => ({ key: keys[i], ...value }));
+  })(), STORE_MS),
+  remove: (keys) => within((async () => {
+    const store = await clips('readwrite');
+    for (const key of keys) store.delete(key);
+    await written(store);
+  })(), STORE_MS),
+});
+
+// Every waiting clip as { key, home, bytes, type, first, faint }, oldest first.
+const heldClips = () => stored.waiting();
+
+// `run` is the visit the clip was recorded in: a problem keeping it is said only while that visit is on screen.
+// `signal` says the clip queue has given up on keeping it (clipQueue): it is then not written, and
+// a write already started is undone, so it can never land behind a clip recorded after it.
+async function holdClip(home, clip, first, faint, run = visitRun, signal) {
+  const stop = new AbortController();
+  const quit = () => stop.abort();
+  signal?.addEventListener('abort', quit);
+  if (signal?.aborted) quit();
+  const wanted = () => {
+    if (stop.signal.aborted) throw new Error('No longer kept.');
+  };
   try {
-    const bytes = await clip.arrayBuffer();
-    await done((await clips('readwrite')).add({ home, bytes, type: clip.type, first, faint }));
+    await within((async () => {
+      const bytes = await clip.arrayBuffer();
+      wanted();
+      const store = await clips('readwrite');
+      wanted();
+      stop.signal.addEventListener('abort', () => {
+        try {
+          store.transaction.abort();
+        } catch { /* already written, so in its place, before any clip recorded after it */ }
+      });
+      store.add({ home, bytes, type: clip.type, first, faint });
+      await written(store);
+    })(), STORE_MS, stop);
     state.held[home] = (state.held[home] || 0) + 1;
   } catch {
-    notice(t('heldFull'));
+    if (run === visitRun && !signal?.aborted) notice(t('heldFull')); // given up on, it is left out with its own notice (clipRecorded)
+  } finally {
+    signal?.removeEventListener('abort', quit);
   }
   drawTranscript(); // the start card gives way to the note about what is waiting
+  render();
+}
+
+// Waiting clips of this household that are done: read into the sheet, or left out for good.
+// They are not waiting any more, and are deleted.
+function finishClips(keys, home) {
+  if (!keys.length) return;
+  stored.finish(keys);
+  state.held[home] = Math.max(0, (state.held[home] || 0) - keys.length);
   render();
 }
 
 // Deletes waiting clips: the ones with these keys, or every clip of the households given.
 async function dropClips(keys, homes = []) {
   try {
-    const all = await heldClips();
-    const store = await clips('readwrite');
-    for (const clip of all) {
-      if (!keys.includes(clip.key) && !homes.includes(clip.home)) continue;
-      store.delete(clip.key);
-      state.held[clip.home] = Math.max(0, (state.held[clip.home] || 0) - 1);
+    for (const clip of await heldClips()) {
+      if (keys.includes(clip.key) || homes.includes(clip.home)) finishClips([clip.key], clip.home);
     }
   } catch { /* nothing could be read, so nothing was there to delete */ }
 }
@@ -190,8 +229,8 @@ const demoSound = new Audio(); // plays the demo's recordings, one line at a tim
 let demoResume = null; // while a paused demo waits between two lines: what lets it carry on
 let languageLoading = null; // a language just picked, while its words load: the demo waits for it before choosing its visit
 let clipCount = 0;   // numbers each clip, so its voices can find its lines when they arrive
-let clipsInFlight = 0; // clips recorded and still on their way to becoming lines of the conversation
 let lastSpoke = 0;   // when the mic last heard someone speak
+let lastSoft = 0;    // and when it last heard someone talk softly (clipCutter)
 let regain = null;   // a recording a call or a locked screen took away, to open again once the app is back on screen (micLost)
 let extracting = null; // the request to Claude in flight, stopped when the visit changes (clearVisit)
 let stageTimer = null;
@@ -874,13 +913,15 @@ function meet(name) {
 
 // Any recorded clip as plain sound samples.
 async function toSamples(clip) {
-  const decoded = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await clip.arrayBuffer());
-  const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * RATE), RATE);
-  const source = offline.createBufferSource();
-  source.buffer = decoded;
-  source.connect(offline.destination);
-  source.start();
-  return (await offline.startRendering()).getChannelData(0);
+  return within((async () => {
+    const decoded = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await clip.arrayBuffer());
+    const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * RATE), RATE);
+    const source = offline.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offline.destination);
+    source.start();
+    return (await offline.startRendering()).getChannelData(0);
+  })(), DECODE_MS); // a browser that cannot read it back in time is treated as one that cannot read it
 }
 
 // Sound samples as a WAV file, which is simple enough to build by hand.
@@ -913,8 +954,10 @@ function toWav(parts) {
 // The enumerator's introduction becomes the sample of their voice. Without one
 // the app carries on telling speakers apart by their words alone.
 async function keepIntro(clip) {
+  const run = visitRun;
   try {
     const samples = (await toSamples(clip)).slice(0, RATE * INTRO_MAX_SECONDS);
+    if (run !== visitRun) return; // the visit changed meanwhile: its introduction is not the next visit's
     if (samples.length < RATE * INTRO_MIN_SECONDS) return;
     state.intro = samples;
     render();
@@ -922,11 +965,12 @@ async function keepIntro(clip) {
 }
 
 // Sends a clip with the introduction in front, so the speech service can say
-// which lines are in the enumerator's voice. Gives nothing back if that fails.
-async function transcribeWithVoices(clip) {
+// which lines are in the enumerator's voice. Gives nothing back if that fails. `signal` is the clip's (clipSignal).
+async function transcribeWithVoices(clip, signal) {
+  const { intro } = state;
   try {
-    const body = toWav([state.intro, new Float32Array(RATE * GAP_SECONDS), await toSamples(clip)]);
-    const reply = await fetch(`/api/transcribe?intro=${state.intro.length / RATE}&gap=${GAP_SECONDS}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body, signal: timeout(SPEECH_MS) });
+    const body = toWav([intro, new Float32Array(RATE * GAP_SECONDS), await toSamples(clip)]);
+    const reply = await fetch(`/api/transcribe?intro=${intro.length / RATE}&gap=${GAP_SECONDS}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body, signal: clipSignal(signal, SPEECH_MS) });
     return reply.ok ? await reply.json() : null;
   } catch {
     return null;
@@ -982,6 +1026,7 @@ async function fill() {
     if (faint) {
       for (const update of data.updates) update.unsure = Object.keys(update);
     }
+    // An answer cleared by hand is filled again only from words found in what was heard (applyUpdates).
     const result = applyUpdates(state.persons, data.updates, data.remove_ids);
     // Spouse and parent names the family never says out loud. A member approved before these changes needs approving again.
     state.persons = keepApprovals(state.persons, markClashes(keepClears(linkFamily(result.persons))));
@@ -999,6 +1044,8 @@ async function fill() {
       drawTranscript();
     }
     landed(result.changed, stretch, result.quotes, result.checks, { sent: data.sent, faint });
+    // A clip kept on the phone is done once Claude has read every line of it, in this very stretch.
+    finishClips(finishedClips(batch, state.waiting), state.household.id);
     // The voice heard most in the words the introduction was found in is the enumerator's.
     if (data.enumerator_name && !state.enumerator) state.introVoice = mainVoice(batch);
     meet(data.enumerator_name);
@@ -1029,6 +1076,7 @@ async function fill() {
       }
     } else {
       next = true;
+      finishClips(finishedClips(batch, state.waiting), state.household.id); // left out for good, so not kept on the phone either
     }
     notice(error.message);
   } finally {
@@ -1043,7 +1091,12 @@ async function fill() {
   }
   render();
   if (ok || next) fill();
-  if (ok && state.guide && batch.some((line) => line.voice !== 'enumerator')) guideWhenQuiet();
+  if (state.guide && batch.some((line) => line.voice !== 'enumerator')) {
+    if (ok) {
+      state.guide.again = false;
+      guideWhenQuiet();
+    } else if (next) guideRefused();
+  }
 }
 
 // Claude may revise an answer later in the same reply. Only the final line can settle the sheet.
@@ -1073,10 +1126,11 @@ function drawPreviewSoon() {
 // `said` is one or more pieces of the conversation: { text, voice }. voice is
 // 'enumerator' or 'family…' when whose voice it is was recognised, and `visit` is true
 // when that label holds for the whole visit (voiceprints) and not just this clip.
-// `faint` is true when the clip they came from was hard to hear.
+// `faint` is true when the clip they came from was hard to hear, and `held` is the key of
+// the clip kept on the phone they came from, if they did (fillHeld).
 let quickLineCount = 0;
 
-function understand(said, faint) {
+function understand(said, faint, held) {
   if (state.household.showcase) return; // nothing said or typed goes into the sample household, or on to Claude
   // While the phone asks the questions itself, everything the mic hears is the family.
   if (state.guide) said = said.map((piece) => ({ ...piece, voice: 'family', visit: false }));
@@ -1091,6 +1145,7 @@ function understand(said, faint) {
       line.visit = visit; // its voice label holds for the whole visit
       line.name = visit ? voiceOf(state.voices, voice)?.name : undefined;
       line.faint = faint;
+      if (held != null) line.held = held;
       Object.assign(line, { speaker, seconds }); // which of the known voices said it, and for how long (byVoiceprint)
       lines.push(line);
     }
@@ -1143,7 +1198,7 @@ function confirmVoices(clip, turns) {
   const label = (who) => (who === 'enumerator' ? 'Enumerator' : 'Family');
   const at = state.waiting.indexOf(lines[0]);
   if (lines.length === 1 && at !== -1) {
-    const voiced = turns.map((turn) => ({ who: label(turn.who), text: turn.text, voice: turn.who, faint: lines[0].faint, clip }));
+    const voiced = turns.map((turn) => ({ who: label(turn.who), text: turn.text, voice: turn.who, faint: lines[0].faint, held: lines[0].held, clip }));
     state.waiting.splice(at, 1, ...voiced);
     state.lines.splice(state.lines.indexOf(lines[0]), 1, ...voiced);
   } else if (lines.length === turns.length && !lines.some((line) => state.waiting.includes(line))) {
@@ -1337,6 +1392,7 @@ const GUIDE_ASKS = [
 ];
 const GUIDE_SETTLE_MS = 1500; // the speaker needs about this long to settle once the microphone has opened
 const GUIDE_QUIET_MS = 3500; // the answer is over once nothing has been said for this long (longer than it takes to cut a clip)
+const GUIDE_SOFT_MS = 15000; // soft talk alone holds the next question back at most this long, so a murmuring room never stops Try it
 
 function stopGuide() {
   if (!state.guide) return;
@@ -1405,16 +1461,28 @@ async function guideAsk() {
 
 // Something the visitor said has been read into the sheet. They may still be answering,
 // so the next line waits until everything said has been read and nothing more has been
-// said for a few seconds.
+// said for a few seconds. Soft talk counts too, for GUIDE_SOFT_MS at most.
 function guideWhenQuiet() {
   const guide = state.guide;
+  const since = Date.now();
   clearInterval(guide.waiting);
   guide.waiting = setInterval(() => {
     if (state.guide !== guide) return clearInterval(guide.waiting);
-    if (clipsInFlight || state.filling || state.waiting.length || Date.now() - lastSpoke < GUIDE_QUIET_MS) return;
+    const now = Date.now();
+    const soft = now - lastSoft < GUIDE_QUIET_MS && now - since < GUIDE_SOFT_MS;
+    if (visitClips.size || state.filling || state.waiting.length || now - lastSpoke < GUIDE_QUIET_MS || soft) return;
     clearInterval(guide.waiting);
     guideAsk();
   }, 500);
+}
+
+// Claude would never take what the visitor said (a 422 or the like), and the notice says so.
+// The phone asks the same question once more, then moves on, so Try it never stays stuck.
+function guideRefused() {
+  const guide = state.guide;
+  guide.again = !guide.again;
+  if (guide.again) guide.at -= 1;
+  guideWhenQuiet();
 }
 
 function guideButton() {
@@ -1496,11 +1564,15 @@ const SHORT_SECONDS = 3;  // a turn shorter than this is sent with the language 
 // A clip of a visit that has changed since it was recorded: nothing more of it is sent, and it
 // is not taken as heard either, so a clip waiting on the phone stays there.
 const visitChanged = () => Object.assign(new Error(t('noServer')), { later: true });
+// A clip's own signal, which stops its requests once its visit has ended or its time is up, joined
+// with a time limit for one request where the browser can (an older one keeps the clip's alone).
+const clipSignal = (signal, ms) => (signal && AbortSignal.any ? AbortSignal.any([signal, timeout(ms)].filter(Boolean)) : signal || timeout(ms));
 
 // A clip as turns, each with the words (from Sarvam) and whose voice it is (from the
 // voiceprints kept for this visit). Gives null when the voices could not be read, or no
 // turn was found in the clip, and fails like transcribe() when the words could not be fetched.
-async function byVoiceprint(clip) {
+// `signal` is the clip's (clipSignal).
+async function byVoiceprint(clip, signal) {
   const run = visitRun;
   let samples;
   try {
@@ -1510,7 +1582,7 @@ async function byVoiceprint(clip) {
   }
   const turnsOf = async (path) => {
     try {
-      const reply = await fetch(path, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: timeout(SPEECH_MS) });
+      const reply = await fetch(path, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: clipSignal(signal, SPEECH_MS) });
       return reply.ok ? turnsIn(await reply.json()) : null;
     } catch {
       return null;
@@ -1548,17 +1620,19 @@ async function byVoiceprint(clip) {
     let data;
     if (run !== visitRun) throw visitChanged();
     try {
-      reply = await fetch('/api/transcribe' + hint, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples.subarray(from, to)]), signal: timeout(SPEECH_MS) });
+      reply = await fetch('/api/transcribe' + hint, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples.subarray(from, to)]), signal: clipSignal(signal, SPEECH_MS) });
       data = await reply.json();
-    } catch {
-      throw Object.assign(new Error(t('noServer')), { later: true });
+    } catch (error) {
+      throw Object.assign(new Error(t('noServer')), { later: true, timedOut: error.name === 'TimeoutError' });
     }
+    if (run !== visitRun) throw visitChanged(); // what its voices spoke is not the next visit's to keep
     const text = transcriptOf(reply, data);
     if (text !== null && voice && !short && data.language) voice.language = data.language;
     if (text !== null) return text;
     const later = reply.ok || reply.status === 503 || reply.status === 429 || data?.error === 'stt_unreachable';
     throw Object.assign(new Error(data?.message || 'Speech recognition failed.'), { later, limit: data?.error === 'limit_reached' });
   }));
+  if (run !== visitRun) throw visitChanged();
   // Until the enumerator's voice is known, a label would only say "some voice", so none is sent.
   const labelled = state.voices.some((voice) => voice.role === 'enumerator');
   return turns.map((turn, i) => ({ text: words[i], voice: labelled ? labelOf(state.voices, turn.voice) : undefined, visit: labelled, speaker: turn.voice, seconds: turn.end - turn.start }));
@@ -1566,32 +1640,34 @@ async function byVoiceprint(clip) {
 
 // One clip as pieces of conversation, ready for understand(). It fails with `later`
 // true when there was no connection to do it with (try again another time), and
-// false when the speech service would not take the clip (it never will).
-async function transcribe(clip, first) {
+// false when the speech service would not take the clip (it never will). `signal`, the
+// clip's own, stops its requests (clipSignal).
+async function transcribe(clip, first, signal) {
   const run = visitRun;
   if (first) state.firstClip = clip;
   if (!state.filling) setStage('heard');
   // Where the server can tell voices apart by itself, it cuts the clip into turns and each
   // person keeps one voice for the whole visit. If that step fails, the older way below runs.
-  const pieces = state.config.voice ? await byVoiceprint(clip) : null;
+  const pieces = state.config.voice ? await byVoiceprint(clip, signal) : null;
   if (pieces) return pieces;
+  // A clip of a visit that has ended is not sent again with what the next visit knows, such as its introduction.
   if (run !== visitRun) throw visitChanged();
   // Telling voices apart goes through Sarvam's slow batch service (about 6 seconds),
   // so it runs alongside the quick transcript instead of before it. The sheet fills
   // from the quick one; the voices arrive later and confirm who said what.
-  const voices = state.intro ? transcribeWithVoices(clip) : null;
+  const voices = state.intro ? transcribeWithVoices(clip, signal) : null;
   const voiced = async () => (await voices)?.turns.map((turn) => ({ text: turn.text, voice: turn.who }));
   let reply;
   let data;
   try {
     // Sent as WAV: Sarvam and this server's own model both read it, and the server can count its length exactly.
     const wav = await toSamples(clip).then((samples) => toWav([samples]), () => null); // null if this browser cannot read its own clip back
-    reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': wav ? 'audio/wav' : clip.type }, body: wav || clip, signal: timeout(SPEECH_MS) });
+    reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': wav ? 'audio/wav' : clip.type }, body: wav || clip, signal: clipSignal(signal, SPEECH_MS) });
     data = await reply.json();
-  } catch {
+  } catch (error) {
     const turns = await voiced();
     if (turns) return turns;
-    throw Object.assign(new Error(t('noServer')), { later: true });
+    throw Object.assign(new Error(t('noServer')), { later: true, timedOut: error.name === 'TimeoutError' });
   }
   const text = transcriptOf(reply, data);
   if (text !== null) return [{ text, voices }];
@@ -1602,30 +1678,30 @@ async function transcribe(clip, first) {
   throw Object.assign(new Error(data?.message || 'Speech recognition failed.'), { later, limit: data?.error === 'limit_reached' });
 }
 
-// A clip that has just been recorded. With no connection it is kept on the phone. So is
-// a clip that arrives while earlier ones are still waiting, so the order holds.
-async function clipRecorded(clip, first, faint) {
+// A clip that has just been recorded. It joins its visit's queue (clipQueue in voiceprints.js),
+// which turns each clip into text as soon as it is recorded but passes the words on in the order
+// the clips were recorded. With no connection, or with earlier clips already waiting on the phone,
+// it is kept on the phone behind them instead, and so is a clip that failed for a passing reason,
+// with every clip after it. A clip that ran out of time, or that the speech service would never
+// take, is left out with a notice, and the rest go on. Its requests are stopped when its time is
+// up or its visit ends (`run`), and nothing it says afterwards reaches the next visit.
+function clipRecorded(clip, first, faint) {
   const home = state.household.id;
-  const run = visitRun;
-  if (!navigator.onLine || state.held[home]) {
-    await holdClip(home, clip, first, faint);
-    fillHeld();
-    return;
-  }
-  clipsInFlight += 1;
-  try {
-    const said = await transcribe(clip, first);
-    // The visit changed while the clip was turned into text: its words are not for the sheet on screen.
-    if (run === visitRun) understand(said, faint);
-  } catch (error) {
-    if (run !== visitRun) return; // the visit has ended: an error about its clip, such as a used-up limit, must not stop the next one's mic
-    if (error.limit) speechLimitReached();
-    else if (error.later) await holdClip(home, clip, first, faint);
-    else notice(error.message);
-  } finally {
-    clipsInFlight -= 1;
-  }
+  visitClips.add({ clip, first, faint, home, run: visitRun }, !navigator.onLine || state.held[home] ? null : (signal) => transcribe(clip, first, signal));
 }
+
+const newClips = () => clipQueue({
+  budget: CLIP_MS,
+  holdMs: 2 * STORE_MS, // reading the clip, then writing it
+  holding: (item) => !navigator.onLine || Boolean(state.held[item.home]),
+  apply: (item, said) => understand(said, item.faint),
+  hold: async (item, error, signal) => {
+    await holdClip(item.home, item.clip, item.first, item.faint, item.run, signal);
+    if (!error && item.run === visitRun && !signal.aborted) fillHeld(); // with a connection again, the clips kept on the phone go first
+  },
+  drop: (item, error) => (error.limit ? speechLimitReached() : notice(t('clipLeftOut'))),
+});
+let visitClips = newClips(); // the visit's clips not yet in the conversation; a new visit starts a new queue (clearVisit)
 
 // A public copy with keys gives each day and each visitor a budget (src/limits.js). When
 // the server says one is used up, the app carries on as if that key were not set.
@@ -1652,29 +1728,47 @@ const idle = (busy) => new Promise((resolve) => {
 });
 
 // Back online: reads the waiting clips of the household on screen into its sheet,
-// oldest first, deleting each once Claude has read it. It stops at the first clip
-// that cannot be done yet and tries again later.
+// oldest first. Each is deleted once Claude has read every line of it (finishedClips in
+// fill), or at once when it has nothing for Claude. It stops at the first clip that cannot
+// be done yet and tries again later. Once the visit changes (`run`), nothing more is done
+// here: the clip being read is stopped, and no notice, limit or word of it reaches the next visit.
+let replaying = null; // the request for the waiting clip being read now, stopped when the visit changes (clearVisit)
 async function fillHeld() {
   const home = state.household.id;
+  const run = visitRun;
   if (state.catching || !state.held[home] || !state.config.stt || !navigator.onLine) return;
-  state.catching = true;
+  const catching = {};
+  state.catching = catching;
   render();
   let stuck = false;
+  let stop = null;
   try {
     for (const item of (await heldClips()).filter((clip) => clip.home === home)) {
+      if (run !== visitRun) return; // the enumerator opened another household: the rest waits
       let said = [];
       let replayed = [];
       try {
-        said = await transcribe(new Blob([item.bytes], { type: item.type }), item.first);
+        stop = new AbortController();
+        replaying = stop;
+        said = await within(transcribe(new Blob([item.bytes], { type: item.type }), item.first, stop.signal), CLIP_MS, stop);
       } catch (error) {
-        stuck = error.later;
+        if (run !== visitRun) return;
+        stuck = error.later && !error.timedOut;
         if (error.limit) limitReached('speech'); // the clips wait on the phone for another day
+        else if (!stuck) notice(t('clipLeftOut')); // it ran out of time, or will never be taken: left out, and the rest go on
       }
-      if (!stuck && state.household.id === home) {
-        replayed = understand(said, item.faint) || [];
-        await idle(() => state.filling);
+      if (run !== visitRun) return;
+      if (!stuck) {
+        // understand() gives back the lines it made, which went to Claude when Claude reads them.
+        const llm = state.config.llm;
+        replayed = understand(said, item.faint, item.key) || [];
+        if (!replayed.length || !llm) finishClips([item.key], home); // nothing in it for Claude
+        // Deleted only once Claude has read it (finishedClips in fill); until then it stays on the phone.
+        else await idle(() => run === visitRun && withClaude({ key: item.key, done: stored.done(item.key), waiting: state.waiting, filling: state.filling }));
       }
-      if (state.household.id !== home) return; // the enumerator opened another household: the rest waits
+      if (run !== visitRun) return; // the enumerator opened another household: the rest waits
+      // Its lines are known by the clip's key too, as Claude's voices can swap them for others (confirmVoices).
+      replayed = [...replayed, ...state.lines.filter((line) => line.held === item.key), ...state.waiting.filter((line) => line.held === item.key)];
       const replayedIds = new Set(replayed.map((line) => line.id).filter(Boolean));
       const replayedClips = new Set(replayed.map((line) => line.clip).filter(Boolean));
       const pendingReplay = state.waiting.some((line) => replayed.includes(line) || replayedIds.has(line.id) || (line.clip && replayedClips.has(line.clip)));
@@ -1701,16 +1795,16 @@ async function fillHeld() {
         drawTranscript();
         break;
       }
-      await dropClips([item.key]);
       render();
     }
   } catch {
     stuck = true; // the phone's storage could not be read
   } finally {
-    state.catching = false;
+    if (replaying === stop) replaying = null;
+    if (state.catching === catching) state.catching = false;
     render();
   }
-  if (!stuck) fillHeld(); // clips recorded in the meantime
+  if (!stuck && run === visitRun) fillHeld(); // clips recorded in the meantime
 }
 
 // From the Homes page: every household with clips waiting, one after another.
@@ -1724,8 +1818,8 @@ async function fillAll() {
   showPage('homes');
 }
 
-// Records the whole visit as a chain of short clips, cut at pauses, because
-// Sarvam's quick endpoint takes clips under 30 seconds. Silent clips are dropped.
+// Records the whole visit as a chain of short clips, cut at pauses, because Sarvam's quick
+// endpoint takes clips under 30 seconds. Silent clips are dropped.
 async function listenWithSarvam() {
   const run = visitRun; // the visit these clips belong to
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1741,23 +1835,28 @@ async function listenWithSarvam() {
   const type = recorderType((kind) => MediaRecorder.isTypeSupported?.(kind));
 
   let clip;
-  let quietFor = 0;
-  let faintFor = 0;
-  let first = !state.guide && !state.enumerator && !state.lines.length; // nothing said yet, so the first clip should be the introduction
+  // Where each clip ends is clipCutter's (voiceprints.js): by the fixed levels, or by the level
+  // of the room when ?vad=room turned it on (roomLevels).
+  const cutter = clipCutter(!state.guide && !state.enumerator && !state.lines.length, Date.now(), { fixed: !roomLevels() }); // nothing said yet, so the first clip should be the introduction
   let deaf = false; // in Try it, while the phone itself is speaking: the microphone is open but takes nothing in
-  const halt = (recorder) => recorder.state !== 'inactive' && recorder.stop(); // a microphone taken away has stopped it already
   const startClip = () => {
     const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
-    const mine = { recorder, parts: [], spoke: false, soft: 0, faint: false, startedAt: Date.now(), first };
+    const mine = { recorder, parts: [], how: null };
     recorder.ondataavailable = (event) => event.data.size && mine.parts.push(event.data);
     // The last clip finishes only after the microphone has stopped. If the visit has changed by
     // then, it is dropped, and so is a clip that holds no sound. It goes with the type it was recorded in.
     recorder.onstop = () => {
+      const { keep, first, faint } = mine.how || cutter.sofar(); // a microphone taken away stops the clip by itself
       const sound = new Blob(mine.parts, { type: recorder.mimeType || type });
-      if (mine.spoke && sound.size && run === visitRun) clipRecorded(sound, mine.first, mine.faint);
+      if (keep && sound.size && run === visitRun) clipRecorded(sound, first, faint);
     };
     recorder.start();
     clip = mine;
+  };
+  // `how` is the clip's ending from clipCutter: whether it is kept, faint, and may be the introduction.
+  const endClip = (how) => {
+    clip.how = how;
+    if (clip.recorder.state !== 'inactive') clip.recorder.stop(); // a microphone taken away has stopped it already
   };
   startClip();
 
@@ -1765,36 +1864,20 @@ async function listenWithSarvam() {
     const speaking = Boolean(state.guide?.speaking);
     if (deaf && !speaking) {
       // The phone has finished its line: what was recorded of its own voice is thrown away.
-      clip.spoke = false;
-      halt(clip.recorder);
+      endClip({ keep: false });
       startClip();
-      quietFor = 0;
+      cutter.restart(Date.now());
     }
     deaf = speaking;
     meter.getFloatTimeDomainData(samples);
-    const level = deaf ? 0 : Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
-    if (level > LOUD) {
-      lastSpoke = Date.now();
-      clip.spoke = true;
-      quietFor = 0;
-      faintFor = 0;
-      clip.soft = 0;
-    } else {
-      quietFor += TICK_MS;
-      if (level > FAINT) {
-        faintFor += TICK_MS;
-        clip.soft += TICK_MS;
-        if (clip.soft >= FAINT_MS) clip.faint = true; // what comes out of this clip gets marked for checking
-      }
-    }
-    waveHeard = Math.min(1, level / (LOUD * 4)); // the line shows what the phone hears
-    $('faint').hidden = faintFor < FAINT_MS;
-    const age = Date.now() - clip.startedAt;
-    const cutAtPause = clip.spoke && age >= (first ? INTRO_MIN_MS : MIN_CLIP_MS) && quietFor >= (first ? INTRO_PAUSE_MS : PAUSE_MS);
-    const stillSilent = !clip.spoke && age >= MIN_CLIP_MS; // start afresh so speech gets a full clip
-    if (cutAtPause || stillSilent || age >= MAX_CLIP_MS) {
-      if (clip.spoke) first = false;
-      halt(clip.recorder);
+    const level = Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
+    const { heard: sound, end, faint, talking } = cutter.hear(level, Date.now(), deaf);
+    if (sound === 'speech') lastSpoke = Date.now();
+    else if (talking) lastSoft = Date.now();
+    waveHeard = deaf ? 0 : Math.min(1, level / (LOUD * 4)); // the line shows what the phone hears
+    $('faint').hidden = !faint;
+    if (end) {
+      endClip(end);
       startClip();
     }
   }, TICK_MS);
@@ -1802,7 +1885,7 @@ async function listenWithSarvam() {
   const stop = () => {
     clearInterval(timer);
     $('faint').hidden = true;
-    halt(clip.recorder); // what was said up to now is sent
+    endClip(cutter.sofar()); // what was said up to now is sent
     stream.getTracks().forEach((track) => track.stop());
     audio.onstatechange = null;
     audio.close();
@@ -1847,6 +1930,19 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const browserListens = () => Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+// How pauses are found. The fixed levels are the default. Opening the app with ?vad=room turns
+// on learning the room's level (soft talk kept), and this phone remembers it; ?vad=fixed turns
+// it off again (vadMode in voiceprints.js).
+let vad;
+try {
+  vad = vadMode(new URLSearchParams(location.search).get('vad'), localStorage.getItem('vad'));
+  if (vad.remember) localStorage.setItem('vad', vad.remember);
+  else localStorage.removeItem('vad');
+} catch {
+  vad = vadMode(new URLSearchParams(location.search).get('vad'), null); // no storage: the address alone decides, for this page
+}
+const roomLevels = () => vad.room;
 
 async function toggleListening() {
   regain = null; // the enumerator has taken over the mic, so it is not opened again by itself
@@ -1975,6 +2071,11 @@ function clearVisit() {
   visitRun += 1;
   micAsked += 1; // a microphone still being asked for is shut as soon as it opens
   clearTimeout(state.backoff?.timer); // words of this visit are not sent again
+  visitClips.end(); // nor are its clips still on their way passed on: their requests are stopped
+  visitClips = newClips();
+  replaying?.abort(Object.assign(new Error('The visit has changed.'), { ended: true })); // nor is a waiting clip still being read (fillHeld)
+  replaying = null;
+  state.catching = false; // so the next household's waiting clips can be read at once
   extracting?.abort(); // and a request still on its way for them is stopped
   extracting = null;
   regain = null; // nor is its microphone opened again
@@ -2254,12 +2355,12 @@ state.household = newHousehold();
 // are common ones, so a real household must never be taken for it by its names.
 // A household now says whether it is the demo (newHousehold), so a real one at the demo's house
 // number is never taken for it. One saved before that, with no flag at all, is taken for the
-// Hindi demo only when it is at the demo's house and holds exactly the people a whole run of the
-// demo leaves, each by name, relation and age. Anything less sure is kept.
-const demoPerson = (p) => [p.name, p.relation, p.age].join('|');
-const DEMO_PEOPLE = DEMO.flatMap((line) => line.steps || []).filter((step) => step.updates)
+// Hindi demo only when it is exactly what a whole run of the demo leaves: at the demo's house,
+// with the same people and every answer the same. Anything less sure is kept.
+const demoPerson = (p) => KEYS.map((key) => p[key] ?? '').join('\u0001');
+const DEMO_RECORD = DEMO.flatMap((line) => line.steps || []).filter((step) => step.updates)
   .reduce((persons, step) => applyUpdates(persons, step.updates).persons, []).map(demoPerson).sort().join('\n');
-const isDemoHome = (home) => home.demo === true || (home.demo === undefined && home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && (home.persons || []).map(demoPerson).sort().join('\n') === DEMO_PEOPLE);
+const isDemoHome = (home) => home.demo === true || (home.demo === undefined && home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && (home.persons || []).map(demoPerson).sort().join('\n') === DEMO_RECORD);
 // The sample household is never saved; one an earlier copy of the app did save goes too.
 state.saved = tidyHomes(loadHouseholds().filter((home) => !home.showcase), isDemoHome);
 storeHouseholds();

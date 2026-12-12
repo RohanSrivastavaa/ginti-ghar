@@ -254,3 +254,27 @@ test('With --live, a Claude call that ran out of time and a busy Sarvam each get
   assert.doesNotMatch(stdout, /could not reach Claude|took too long|Speech recognition is busy/);
   assertEachCrossHasAFix(stdout);
 });
+
+test('With --live, a Claude call turned down as it stands says so, and says that running it again will not help.', async (t) => {
+  const replies = {
+    '/api/config': [200, 'application/json', JSON.stringify(KEYS_SET)],
+    '/api/extract': [422, 'application/json', JSON.stringify({ error: 'extract_failed', message: 'Claude would not take this stretch (404).' })],
+    '/demo-audio/07.mp3': [200, 'audio/mpeg', 'ID3'],
+    '/api/transcribe': [200, 'application/json', JSON.stringify({ transcript: 'नमस्ते' })],
+  };
+  const url = await fakeServer(t, (req, res) => {
+    const reply = replies[req.url];
+    if (!reply) return false;
+    res.writeHead(reply[0], { 'content-type': reply[1] });
+    res.end(reply[2]);
+    return true;
+  });
+  const providers = await fakeServer(t, () => false);
+  const { code, stdout } = await preflight([url, '--live'], { providers });
+
+  assert.equal(code, 1);
+  assert.match(stdout, /^✗ Claude: Claude turned the request down as it stands, so running this again will not help$/m);
+  assert.match(stdout, /^ {2}→ Check CLAUDE_MODEL in \.env names a model this Claude key may use\. /m);
+  assert.doesNotMatch(stdout, /would not take this stretch/);
+  assertEachCrossHasAFix(stdout);
+});

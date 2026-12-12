@@ -220,14 +220,12 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   // out of time goes again the same way, but only if no early answer has gone out yet:
   // every early answer must come from the one reply that ends the stretch.
   let handedOn = false;
-  // A streamed try is stopped at the deadline. A plain try goes exactly as before and is given up
-  // there: the server answers the phone, and the library's own limits end the call.
+  // Every try is stopped at the deadline, or when the phone goes away, so no paid work goes on
+  // after the phone has been answered.
   const deadline = new AbortController();
   const stop = signal ? AbortSignal.any([deadline.signal, signal]) : deadline.signal;
-  const overdue = new Promise((resolve, fail) => deadline.signal.addEventListener('abort', () => fail(new NoAnswerInTime()), { once: true }));
-  overdue.catch(() => {}); // only a try that is still waiting hears it
   const send = async (body) => {
-    if (!onAnswer) return Promise.race([claude().messages.parse(body, signal && { signal }), overdue]);
+    if (!onAnswer) return claude().messages.parse(body, { signal: stop });
     const late = new AbortController();
     const timer = setTimeout(() => late.abort(), STREAM_TRY_MS);
     try {
@@ -392,6 +390,9 @@ export function describeError(error) {
   if (error instanceof Anthropic.AuthenticationError) return { status: 401, message: 'The Claude key was rejected.' };
   if (error instanceof Anthropic.RateLimitError) return { status: 429, message: 'Claude is busy. Try again in a moment.' };
   if (error instanceof Anthropic.APIConnectionError) return { status: 504, message: 'Could not reach Claude. Check the connection.' };
+  // Only a failure on Claude's side is worth the phone sending the stretch again (502). A request
+  // Claude refuses as it stands (400, 403 and the like) would only be refused again.
+  if (error instanceof Anthropic.APIError && !(error.status >= 500)) return { status: 422, message: `Claude would not take this stretch (${error.status}).` };
   if (error instanceof Anthropic.APIError) return { status: 502, message: `Claude returned an error (${error.status}).` };
   return { status: 500, message: 'Something went wrong on the server.' };
 }
