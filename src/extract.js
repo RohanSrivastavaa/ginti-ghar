@@ -28,7 +28,7 @@ const PersonUpdate = z.object({
   set: z.array(Answer),
 });
 
-// `turns` comes first so Claude settles who said what before it fills anything.
+// The original format writes the turns before filling the sheet to establish who spoke.
 const Changes = z.object({
   enumerator_name: z.string().nullable(),
   turns: z.array(z.object({ who: z.enum(['enumerator', 'family']), voice: z.string().nullable(), text: z.string() })),
@@ -171,7 +171,11 @@ let client;
 // answer is only provisional: Claude can write the same field again later in the reply,
 // and a reply can break off. The returned changes are the same as without `onAnswer`, and
 // they are what counts. `signal` stops the request, when nobody is left to read the reply.
-export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }, { onAnswer, signal, format = process.env.EXTRACT_FORMAT } = {}) {
+export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }, { onAnswer, signal, format = process.env.EXTRACT_FORMAT ?? 'lean' } = {}) {
+  if (format !== 'lean' && format !== 'current') {
+    console.warn('Invalid EXTRACT_FORMAT. Expected "lean" or "current". Using "lean".');
+  }
+  const lean = format !== 'current';
   // On a crowded network a request can stall without failing. The library would wait ten
   // minutes and try three times. Here a request is given up after a minute and sent once
   // more: the slowest stretch in 6,358 measured ones took 39 seconds.
@@ -189,7 +193,6 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   // household still finds them ready after the walk to its door. Just after this rolls out, an
   // entry written for five minutes by the old code can still be read, and each read keeps it
   // alive, so the hour only applies from the next write. See docs/cost.md.
-  const lean = format !== 'current';
   const request = {
     model: MODEL,
     max_tokens: 16000,

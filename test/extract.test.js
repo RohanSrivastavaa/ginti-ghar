@@ -282,6 +282,23 @@ test('the default writes answers before turns and preserves the checked reply on
   assert.deepEqual(early.at(-1).update.unsure, ['mobile']);
 });
 
+test('only lean and current are accepted and invalid formats warn and use lean', async (t) => {
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => emptyReply);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const savedFormat = process.env.EXTRACT_FORMAT;
+  t.after(() => { process.env.EXTRACT_FORMAT = savedFormat; });
+
+  for (const format of ['lean', 'current', '', 'Lean', 'typo']) {
+    process.env.EXTRACT_FORMAT = format;
+    await extractChanges(firstStretch);
+    const [request] = parse.mock.calls.at(-1).arguments;
+    const { properties } = request.output_config.format.schema;
+    assert.equal(Object.keys(properties)[0], format === 'current' ? 'enumerator_name' : 'updates');
+  }
+  assert.equal(warn.mock.callCount(), 3);
+  for (const { arguments: [message] } of warn.mock.calls) assert.match(message, /Invalid EXTRACT_FORMAT/);
+});
+
 test('a field Claude writes twice is streamed twice, as it is written, and the whole reply keeps the second', async (t) => {
   const reply = { ...streamReply, updates: [{ id: null, set: [answer('name', 'Ravi Verma', 'मेरा नाम रवि वर्मा है'), answer('relation', 'son', 'मैं खेती करता हूँ', false), answer('relation', 'head', 'मैं "घर {का} [मुखिया]" हूँ')] }] };
   t.mock.method(Anthropic.Messages.prototype, 'stream', () => fakeStream(reply, 5));
