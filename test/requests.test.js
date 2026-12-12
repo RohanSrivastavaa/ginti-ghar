@@ -1,17 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sendAgain, retryDelay, splitText, fitting, typedNumber, MAX_UTTERANCE } from '../public/voiceprints.js';
+import { sendAgain, retryDelay, RETRY_FOR_MS, splitText, fitting, typedNumber, MAX_UTTERANCE } from '../public/voiceprints.js';
 
 test('only a request turned away for a passing reason is sent again', () => {
   for (const status of [429, 503, 504]) assert.equal(sendAgain(status), true, status);
   for (const status of [400, 401, 413, 500, 502]) assert.equal(sendAgain(status), false, status); // 413: too large, and always will be
 });
 
-test('a request is sent again by itself three times, a little later each time, then left', () => {
-  assert.deepEqual([0, 1, 2, 3].map((tries) => retryDelay(tries, 0.5)), [1500, 3000, 6000, null]);
-  assert.equal(retryDelay(0, 0), 1125);
-  assert.equal(retryDelay(0, 1), 1875);
-  assert.equal(retryDelay(2, 1), 7500);
+test('a request is sent again by itself, waiting twice as long each time, for about a minute', () => {
+  const waits = [];
+  let waited = 0;
+  for (let tries = 0; ; tries += 1) {
+    const wait = retryDelay(tries, waited, 0.5);
+    if (wait === null) break;
+    waits.push(wait);
+    waited += wait;
+  }
+  assert.deepEqual(waits, [1500, 3000, 6000, 12000, 20000]); // never more than 20 seconds at a time
+  assert.ok(waited <= RETRY_FOR_MS);
+  assert.equal(retryDelay(0, 0, 0), 1125); // each a little more or less
+  assert.equal(retryDelay(0, 0, 1), 1875);
+  assert.equal(retryDelay(9, 59000, 0), null); // past the minute, the words wait for the next thing heard
 });
 
 test('a long paste is cut at spaces into lines that each fit in a request', () => {
@@ -49,4 +58,8 @@ test('an age typed with words around it is kept as its number, and nothing is gu
   assert.equal(typedNumber('30 or 35'), null);
   assert.equal(typedNumber('1200'), null);
   assert.equal(typedNumber(''), null);
+});
+
+test('a typed age with a sign, a range or a fraction is refused, not turned into another age', () => {
+  for (const text of ['-30', '−30', '30-35', '30–35', '+30', '~30', '30½']) assert.equal(typedNumber(text), null, text);
 });
