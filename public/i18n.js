@@ -190,6 +190,9 @@ const UI = {
 
   micDenied: 'Could not use the microphone. Allow microphone access and try again.',
   micProblem: 'Microphone problem: {error}',
+  micLost: 'The microphone stopped, so the phone is not listening. Tap the mic to carry on.',
+  micTapAgain: 'The phone could not start listening. Tap the mic again.',
+  typeNumber: 'Type the age as a number, such as 30.',
   noServer: 'Could not reach the server.',
   slowNet: 'The connection is slow. Still working on it.',
   badLink: 'This shared link is damaged. Ask for the code again.',

@@ -38,7 +38,8 @@ test('every language keeps the blanks, such as {name}, that the English line has
     // The fixed answers ("o.…") are only translated in the hand-written languages so far.
     // The lines for consent, the family's exact words and approving a member (added 11 Dec 2026)
     // are in English, Hindi and Punjabi only, by choice, so they are not counted here.
-    const englishForNow = ['answerWords', 'consentTitle', 'consentSay', 'consentYes', 'consentNo', 'consentDeclined', 'consentAt', 'approve', 'approved', 'unapprove', 'approveCheck', 'approveFirst'];
+    // So are the lines for a microphone that stopped and for an age typed without a number (12 Dec 2026).
+    const englishForNow = ['answerWords', 'consentTitle', 'consentSay', 'consentYes', 'consentNo', 'consentDeclined', 'consentAt', 'approve', 'approved', 'unapprove', 'approveCheck', 'approveFirst', 'micLost', 'micTapAgain', 'typeNumber'];
     // So are the reasons an answer does not agree with another ("c.…") and the lines that
     // show how an answer was made ("w.…"), both added 12 Dec 2026.
     const core = wanted.filter((key) => !/^[ocw]\./.test(key) && !englishForNow.includes(key));

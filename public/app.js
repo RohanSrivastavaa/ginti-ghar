@@ -3,28 +3,25 @@ import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit } from './showcase.js';
-import { recognise, labelOf, voiceOf, nameVoices } from './voiceprints.js';
+import { checkStretch } from './showcase.js';
+import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, TICK_MS, LOUD, recorderType, clipCutter, sendAgain, retryDelay, splitText, fitting, typedNumber } from './voiceprints.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
-const MAX_CLIP_MS = 25000; // Sarvam's quick endpoint is meant for clips under 30 seconds.
-// Clips are cut at short pauses, so the answers in a long reply land while it is still being
-// said. On a replayed visit the first ones came about 9 seconds sooner than with a 5-second
-// minimum and a 0.7-second pause, for about half as many requests again.
-const MIN_CLIP_MS = 2500;  // do not cut a clip shorter than this
-const PAUSE_MS = 500;      // a pause this long is a good place to cut
-const TICK_MS = 100;
-const LOUD = 0.02;         // microphone level that counts as speech
-const FAINT = 0.005;       // above this but under LOUD, someone is talking too softly to be heard
-const FAINT_MS = 1500;     // this much soft talk brings up "bring the phone closer"
-const INTRO_MIN_MS = 2500;   // the first clip is cut sooner, so it holds just the enumerator's introduction
-const INTRO_PAUSE_MS = 1000;
 const INTRO_MAX_SECONDS = 10;
 const INTRO_MIN_SECONDS = 2; // a shorter sample is not enough to recognise a voice
 const GAP_SECONDS = 2;       // silence between the introduction and a clip, so they come back as separate lines
 const RATE = 16000;          // samples per second of the audio sent when voices are told apart
 const CONTEXT_CHARS = 700; // how much earlier conversation Claude gets, to follow the thread
 const SLOW_MS = 15000; // a wait for Claude longer than this is said on screen, so a slow network does not look like a frozen app
+// On a crowded network a request can stall without failing, and nothing would come back. A
+// request with no answer by these times is given up, and sent once more (fill), or its clip
+// kept on the phone to send again (clipRecorded). Claude's slowest stretch in 6,358 measured
+// ones took 39 seconds, and the server gives up on Sarvam after 25.
+const EXTRACT_MS = 45000;
+const SPEECH_MS = 35000;
+const timeout = (ms) => AbortSignal.timeout?.(ms); // an older browser just waits, as before
+const AGES = ['age', 'age_at_marriage']; // answers that are a number of years
 const DEMO_LINE_MS = 2500; // how long a demo line stays up when its recording cannot be played
 const DEMO_GAP_MS = 400;   // the pause between one demo line and the next
 const DEMO_SAID_MS = 1500; // how long the last bubble stays once its line has been heard
@@ -36,7 +33,7 @@ const state = {
   firstClip: null, // the first clip of the visit, which may turn out to be the introduction
   intro: null,     // the introduction as sound samples, kept in memory for this visit so the enumerator's voice can be recognised
   voices: [],      // each voice met in this visit, as a voiceprint (see voiceprints.js). Kept in memory only.
-  introVoice: -1,  // the voice that spoke most of the very first clip, which is the enumerator's if that clip was the introduction
+  introVoice: -1,  // the voice heard most in the stretch where the enumerator introduced themselves
   fresh: {},       // fields filled by the latest stretch, shown in green
   sources: {},     // for each person and field, the part of the conversation it came from and the family's exact words for it (this visit only, never saved)
   stage: '',       // what the app is doing with the last thing heard: 'heard', 'understanding', 'filled' or 'nothing'
@@ -163,7 +160,8 @@ let stopListening = null;
 // listening, where the browser can. The system lets go of it when the app is hidden.
 let awake = null;
 function keepAwake(on) {
-  if (on) awake ??= navigator.wakeLock?.request('screen').then((lock) => { lock.onrelease = () => { awake = null; }; return lock; }, () => null);
+  // A lock refused, as it is while the app is hidden, is asked for again the next time.
+  if (on) awake ??= navigator.wakeLock?.request('screen').then((lock) => { lock.onrelease = () => { awake = null; }; return lock; }, () => { awake = null; return null; });
   else if (awake) { awake.then((lock) => lock?.release()); awake = null; }
 }
 let demoTimers = []; // the demo visit's waits still running
@@ -175,7 +173,11 @@ let demoResume = null; // while a paused demo waits between two lines: what lets
 let languageLoading = null; // a language just picked, while its words load: the demo waits for it before choosing its visit
 let clipCount = 0;   // numbers each clip, so its voices can find its lines when they arrive
 let clipsInFlight = 0; // clips recorded and still on their way to becoming lines of the conversation
+let clipTurn = Promise.resolve(); // clips are turned into text side by side, but reach the sheet in the order they were recorded
 let lastSpoke = 0;   // when the mic last heard someone speak
+let retryTimer = null; // words Claude could not be reached for are sent again by themselves, a few times (fill)
+let retries = 0;
+let regainFor = -1;  // the visit whose microphone was taken away, to open again once the app is back on screen (micLost)
 let stageTimer = null;
 
 // ---------- telling the enumerator what happened, without making them look ----------
@@ -212,9 +214,11 @@ function drawWave() {
   pen.setTransform(sharp, 0, 0, sharp, 0, 0);
   pen.clearRect(0, 0, width, height);
   // With no sound level to go on (the browser's own listening), or while working, the line ripples gently.
-  const target = state.stage === 'understanding' || !state.config.stt || state.demoPart === 'playing' || (state.guide && !state.listening) ? 0.3 + 0.15 * Math.sin(wavePhase / 3) : waveHeard;
-  waveShown += (target - waveShown) * 0.18;
-  wavePhase += 0.07 + waveShown * 0.2;
+  // Where less motion has been asked for, it is drawn once, at rest, and stays still.
+  const still = lessMotion.matches;
+  const target = still ? 0.3 : state.stage === 'understanding' || !state.config.stt || state.demoPart === 'playing' || (state.guide && !state.listening) ? 0.3 + 0.15 * Math.sin(wavePhase / 3) : waveHeard;
+  waveShown = still ? target : waveShown + (target - waveShown) * 0.18;
+  if (!still) wavePhase += 0.07 + waveShown * 0.2;
   $('dock').style.setProperty('--level', waveShown.toFixed(2)); // the glow around the pill follows the voice too
   const colours = state.stage === 'filled' ? ['#4ade80', '#86efac', '#4ade80'] : ['#fb923c', '#60a5fa', '#4ade80'];
   const reach = (height / 2 - 3) * (0.06 + 0.94 * waveShown);
@@ -236,6 +240,7 @@ function drawWave() {
   pen.globalAlpha = 1;
 }
 
+const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
 function animateWave() {
   drawWave();
   waveFrame = requestAnimationFrame(animateWave);
@@ -340,6 +345,7 @@ function openAnswer(personId, field) {
   }
   $('answerForm').hidden = Boolean(options) || sample;
   $('answerInput').value = value || '';
+  $('answerInput').inputMode = AGES.includes(field.key) ? 'numeric' : ''; // a phone shows its number keys for an age
   $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
   $('answerClear').hidden = !value || sample;
   $('answer').hidden = false;
@@ -385,7 +391,18 @@ function closeAnswer() {
 function setAnswer(value) {
   const { personId, key } = state.answer;
   const person = state.persons.find((p) => p.id === personId);
-  const clean = (value || '').trim();
+  let clean = (value || '').trim();
+  // An age is kept as its number, so the questions that depend on it still show: "30 years" is 30.
+  // With no number in it, or two, nothing is saved and the card says to type the number.
+  if (clean && AGES.includes(key)) {
+    clean = typedNumber(clean);
+    if (clean === null) {
+      $('answerSource').querySelector('.typenumber')?.remove();
+      $('answerSource').prepend(el('p', 'clashnote typenumber', t('typeNumber')));
+      $('answerInput').focus();
+      return;
+    }
+  }
   if (person && clean) person[key] = clean;
   else if (person) delete person[key];
   if (person) setReview(person, key, false);
@@ -405,10 +422,11 @@ function confirmAnswer() {
   render();
 }
 
-// After a change made by hand, the answers are compared with each other again. A member
-// approved before a new red mark needs approving again.
+// After a change made by hand, the family links are made again, so a corrected name or a
+// removed spouse carries through to the answers copied from it, and the answers are compared
+// with each other again. A member approved before a new red mark needs approving again.
 function recheck() {
-  state.persons = keepApprovals(state.persons, markClashes(state.persons));
+  state.persons = keepApprovals(state.persons, markClashes(linkFamily(state.persons)));
 }
 
 function el(tag, className, text) {
@@ -689,6 +707,8 @@ function render() {
   const hearing = state.listening || (state.demoPart === 'playing' && !state.demoPaused) || Boolean(state.guide && !state.guide.typing && $('consentAsk').hidden);
   $('mic').setAttribute('aria-label', hearing ? t('micOn') : state.enumerator || state.lines.length ? t('micStart') : t('micIntro'));
   $('dock').classList.toggle('listening', hearing);
+  // Only while sound is really being taken in: not in the demo, and not while Try it's phone speaks.
+  $('dock').classList.toggle('recording', state.listening && !state.guide?.speaking);
   // The sample household takes no live input: no mic and no typing, so nothing from it reaches Claude.
   $('mic').hidden = $('typeForm').hidden = Boolean(state.household.showcase);
   if (hearing && !waveFrame) animateWave();
@@ -806,7 +826,7 @@ async function keepIntro(clip) {
 async function transcribeWithVoices(clip) {
   try {
     const body = toWav([state.intro, new Float32Array(RATE * GAP_SECONDS), await toSamples(clip)]);
-    const reply = await fetch(`/api/transcribe?intro=${state.intro.length / RATE}&gap=${GAP_SECONDS}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body });
+    const reply = await fetch(`/api/transcribe?intro=${state.intro.length / RATE}&gap=${GAP_SECONDS}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body, signal: timeout(SPEECH_MS) });
     return reply.ok ? await reply.json() : null;
   } catch {
     return null;
@@ -816,11 +836,13 @@ async function transcribeWithVoices(clip) {
 // Send everything heard since the last request. Speech keeps arriving while
 // Claude is working, so it piles up in `waiting` and goes in the next request.
 async function fill() {
+  clearTimeout(retryTimer);
   if (state.filling || !state.waiting.length) return;
-  const batch = state.waiting;
   // A line whose voice was recognised carries a label for Claude.
-  const utterance = batch.map((line) => (line.voice ? `[${line.voice}] ${line.text}` : line.text)).join(' ');
-  state.waiting = [];
+  const said = state.waiting.map((line) => (line.voice ? `[${line.voice}] ${line.text}` : line.text));
+  // No more goes in one request than the server takes. The rest goes straight after.
+  const batch = state.waiting.splice(0, fitting(said));
+  const utterance = said.slice(0, batch.length).join(' ');
   state.filling = true;
   const run = visitRun; // the visit these words were heard in
   const lang = language(); // answers also come back written for a reader of the screen's language
@@ -828,16 +850,19 @@ async function fill() {
   render();
   let ok = false;
   const slow = setTimeout(() => notice(t('slowNet')), SLOW_MS);
+  // The request never got through, or stalled and was given up: worth sending again.
+  const lost = () => { throw Object.assign(new Error(t('noServer')), { later: true }); };
   try {
     const reply = await fetch('/api/extract', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ persons: state.persons, context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch', show: lang === 'en' ? '' : LANGS.find(([code]) => code === lang)[2] }),
-    });
-    const data = await reply.json();
+      signal: timeout(EXTRACT_MS),
+    }).catch(lost);
+    const data = await reply.json().catch((error) => (error.name === 'TimeoutError' ? lost() : {}));
     if (run !== visitRun) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
     if (data.error === 'limit_reached') limitReached('claude');
-    if (!reply.ok) throw new Error(data.error === 'limit_reached' ? t('limitClaude') : data.message || 'The server could not process that.');
+    if (!reply.ok) throw Object.assign(new Error(data.error === 'limit_reached' ? t('limitClaude') : data.message || 'The server could not process that.'), { later: sendAgain(reply.status) && data.error !== 'limit_reached' });
     for (const update of data.updates) update.lang = lang;
     // Whatever was filled from talk the phone could barely hear needs checking, all of it.
     if (batch.some((line) => line.faint)) {
@@ -860,15 +885,29 @@ async function fill() {
       drawTranscript();
     }
     landed(result.changed, stretch, result.quotes, result.checks, { sent: data.sent, faint: batch.some((line) => line.faint) });
+    // The voice heard most in the words the introduction was found in is the enumerator's.
+    if (data.enumerator_name && !state.enumerator) state.introVoice = mainVoice(batch);
     meet(data.enumerator_name);
     state.firstClip = null; // only the very first thing said can be the introduction
     notice('');
+    retries = 0;
     ok = true;
   } catch (error) {
     if (run !== visitRun) return; // the visit has changed: its words are not tried again with the next household's
     setStage('');
-    state.waiting.unshift(...batch); // try again together with the next thing heard
-    notice(error instanceof TypeError ? t('noServer') : error.message); // a TypeError is the browser saying the request never got through
+    // Words the server could not take for a passing reason (no connection, too busy) are sent
+    // again by themselves a few times, a little later each time, and after that together with
+    // the next thing heard. Words it will never take, such as a request too large, are not sent
+    // again: they stay in the conversation, unread, and the rest of the visit carries on.
+    if (error.later) {
+      state.waiting.unshift(...batch);
+      const wait = retryDelay(retries, Math.random());
+      if (wait !== null) {
+        retries += 1;
+        retryTimer = setTimeout(() => run === visitRun && fill(), wait);
+      }
+    }
+    notice(error.message);
   } finally {
     clearTimeout(slow);
     state.filling = false;
@@ -887,17 +926,20 @@ function understand(said, faint) {
   // While the phone asks the questions itself, everything the mic hears is the family.
   if (state.guide) said = said.map((piece) => ({ ...piece, voice: 'family', visit: false }));
   const lines = [];
-  for (const { text, voice, visit } of said) {
-    const clean = (text || '').trim();
-    if (!clean) continue;
-    const line = heard(clean, voice && (voice === 'enumerator' ? 'Enumerator' : 'Family'));
-    line.voice = voice;
-    line.visit = visit; // its voice label holds for the whole visit
-    line.name = visit ? voiceOf(state.voices, voice)?.name : undefined;
-    line.faint = faint;
-    lines.push(line);
+  for (const { text, voice, visit, speaker, seconds } of said) {
+    // A piece longer than a request can carry, such as a long paste, becomes several lines.
+    for (const clean of splitText(text)) {
+      const line = heard(clean, voice && (voice === 'enumerator' ? 'Enumerator' : 'Family'));
+      line.voice = voice;
+      line.visit = visit; // its voice label holds for the whole visit
+      line.name = visit ? voiceOf(state.voices, voice)?.name : undefined;
+      line.faint = faint;
+      Object.assign(line, { speaker, seconds }); // which of the known voices said it, and for how long (byVoiceprint)
+      lines.push(line);
+    }
   }
   if (!lines.length) return;
+  retries = 0; // new talk: words still waiting get a fresh few tries with it
   // The voices of this clip are still on their way: tag its lines so they can be found.
   const voices = said.find((piece) => piece.voices)?.voices;
   if (voices) {
@@ -999,6 +1041,15 @@ function demoButton() {
   render();
 }
 
+// A demo step's answers, put through the checks the server runs on a live reply (checkStretch
+// in showcase.js), so each is red for the same reasons a live answer would be, and its card
+// shows how it was made. `turns` is the part of the conversation it came from, `earlier` what
+// was said before it.
+function checkedStep(step, turns, earlier) {
+  const reply = step.updates.map((u) => ({ id: u.id, set: FIELDS.filter((f) => u[f.key]).map((f) => ({ field: f.key, quote: step.after, value: u[f.key], sure: !u.unsure?.includes(f.key), shown: null })) }));
+  return checkStretch({ turns: turns.map((turn) => ({ voice: turn.who.toLowerCase(), text: turn.text })), reply }, earlier).updates;
+}
+
 async function playDemo() {
   // The screen's language chooses the visit, so a language still loading is waited for. Once
   // chosen, the visit plays to its end, its recordings with its own words, whatever the screen
@@ -1039,13 +1090,13 @@ async function playDemo() {
         if (step.enumerator && !state.enumerator) state.borrowedName = true;
         meet(step.enumerator);
         if (step.updates) {
-          const quoted = step.updates.map((u) => ({ ...u, quotes: Object.fromEntries(Object.keys(u).map((key) => [key, step.after])) }));
+          const checked = checkedStep(step, [...before, said], demo.lines.slice(0, i).map((l) => l.heard).join(' '));
           // Each answer keeps the visit's own script beside the English, and the sheet shows it while the screen is in that language.
-          const result = applyUpdates(state.persons, quoted.map((u) => ({ ...u, lang: demo.lang, shown: demo.shown(u) })));
+          const result = applyUpdates(state.persons, checked.map((u, j) => ({ ...u, lang: demo.lang, shown: demo.shown(step.updates[j]) })));
           state.persons = result.persons;
           for (const [id, keys] of Object.entries(result.changed)) fresh[id] = [...new Set([...(fresh[id] || []), ...keys])];
           state.fresh = fresh;
-          landed(result.changed, [...before, said], result.quotes);
+          landed(result.changed, [...before, said], result.quotes, result.checks);
         }
         render();
       }
@@ -1210,6 +1261,7 @@ async function guideAnswered(given) {
   const guide = state.guide;
   notice(''); // what an earlier Try it said, such as a no, does not hold for this one
   if (!given) guideTypes(t('consentDeclined'));
+  else if (!state.config.stt && !browserListens()) guideTypes(t('noSpeech')); // nothing here could hear them, so they type at once
   else if (!state.config.stt) {
     try {
       // Ask for the microphone now, while the tap on their yes is fresh.
@@ -1265,33 +1317,26 @@ const PAD_SECONDS = 0.15; // a little sound either side of a turn, so no word is
 const SHORT_SECONDS = 3;  // a turn shorter than this is sent with the language its voice spoke before
 
 // A clip as turns, each with the words (from Sarvam) and whose voice it is (from the
-// voiceprints kept for this visit). Gives null when the voices could not be read, and
-// fails like transcribe() when the words could not be fetched.
-async function byVoiceprint(clip, first) {
+// voiceprints kept for this visit). Gives null when the voices could not be read, or no
+// turn was found in the clip, and fails like transcribe() when the words could not be fetched.
+async function byVoiceprint(clip) {
   const run = visitRun;
   let samples;
   let cut;
   try {
     samples = await toSamples(clip);
-    const reply = await fetch('/api/voiceprint', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]) });
+    const reply = await fetch('/api/voiceprint', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: timeout(SPEECH_MS) });
     if (!reply.ok) return null;
     cut = await reply.json();
   } catch {
     return null;
   }
   if (run !== visitRun) return []; // the visit changed meanwhile: its voices must not join the next visit's
+  // The turn cutter found nobody, as it can in a cough or in soft talk: the clip is heard whole instead.
+  if (!cut.turns?.length) return null;
   const who = cut.turns.map((turn) => recognise(state.voices, turn));
-  if (first && cut.turns.length) {
-    const longest = cut.turns.reduce((a, b) => (b.seconds > a.seconds ? b : a));
-    state.introVoice = who[cut.turns.indexOf(longest)];
-  }
   // Turns by the same person that follow one another are sent for their words as one.
-  const turns = [];
-  cut.turns.forEach((turn, i) => {
-    const last = turns.at(-1);
-    if (last && last.voice === who[i]) last.end = turn.end;
-    else turns.push({ start: turn.start, end: turn.end, voice: who[i] });
-  });
+  const turns = joinTurns(cut.turns, who);
   const words = await Promise.all(turns.map(async (turn) => {
     // A short turn gives the speech service too little to tell the language from (a
     // two-second Bhojpuri line came back in Gujarati letters), so it is told the
@@ -1304,19 +1349,19 @@ async function byVoiceprint(clip, first) {
     let reply;
     let data;
     try {
-      reply = await fetch('/api/transcribe' + hint, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples.subarray(from, to)]) });
+      reply = await fetch('/api/transcribe' + hint, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples.subarray(from, to)]), signal: timeout(SPEECH_MS) });
       data = await reply.json();
     } catch {
       throw Object.assign(new Error(t('noServer')), { later: true });
     }
     if (reply.ok && voice && !short && data.language) voice.language = data.language;
     if (reply.ok) return data.transcript;
-    const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
+    const later = sendAgain(reply.status) || data.error === 'stt_unreachable';
     throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
   }));
   // Until the enumerator's voice is known, a label would only say "some voice", so none is sent.
   const labelled = state.voices.some((voice) => voice.role === 'enumerator');
-  return turns.map((turn, i) => ({ text: words[i], voice: labelled ? labelOf(state.voices, turn.voice) : undefined, visit: labelled }));
+  return turns.map((turn, i) => ({ text: words[i], voice: labelled ? labelOf(state.voices, turn.voice) : undefined, visit: labelled, speaker: turn.voice, seconds: turn.end - turn.start }));
 }
 
 // One clip as pieces of conversation, ready for understand(). It fails with `later`
@@ -1327,7 +1372,7 @@ async function transcribe(clip, first) {
   if (!state.filling) setStage('heard');
   // Where the server can tell voices apart by itself, it cuts the clip into turns and each
   // person keeps one voice for the whole visit. If that step fails, the older way below runs.
-  const pieces = state.config.voice ? await byVoiceprint(clip, first) : null;
+  const pieces = state.config.voice ? await byVoiceprint(clip) : null;
   if (pieces) return pieces;
   // Telling voices apart goes through Sarvam's slow batch service (about 6 seconds),
   // so it runs alongside the quick transcript instead of before it. The sheet fills
@@ -1339,7 +1384,7 @@ async function transcribe(clip, first) {
   try {
     // Sent as WAV: Sarvam and this server's own model both read it, and the server can count its length exactly.
     const wav = await toSamples(clip).then((samples) => toWav([samples]), () => null); // null if this browser cannot read its own clip back
-    reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': wav ? 'audio/wav' : clip.type }, body: wav || clip });
+    reply = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': wav ? 'audio/wav' : clip.type }, body: wav || clip, signal: timeout(SPEECH_MS) });
     data = await reply.json();
   } catch {
     const turns = await voiced();
@@ -1349,7 +1394,7 @@ async function transcribe(clip, first) {
   if (reply.ok) return [{ text: data.transcript, voices }];
   const turns = await voiced();
   if (turns) return turns;
-  const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
+  const later = sendAgain(reply.status) || data.error === 'stt_unreachable';
   throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
 }
 
@@ -1364,8 +1409,16 @@ async function clipRecorded(clip, first, faint) {
     return;
   }
   clipsInFlight += 1;
+  // A short clip can come back before a long one recorded earlier. It waits for that one, so
+  // the conversation stays in the order it was said.
+  const words = transcribe(clip, first).then((said) => ({ said }), (error) => ({ error }));
+  const earlier = clipTurn;
+  let passed;
+  clipTurn = new Promise((go) => { passed = go; });
   try {
-    const said = await transcribe(clip, first);
+    await earlier;
+    const { said, error } = await words;
+    if (error) throw error;
     // The visit changed while the clip was turned into text: its words are not for the sheet on screen.
     if (run === visitRun) understand(said, faint);
   } catch (error) {
@@ -1375,6 +1428,7 @@ async function clipRecorded(clip, first, faint) {
     else notice(error.message);
   } finally {
     clipsInFlight -= 1;
+    passed();
   }
 }
 
@@ -1456,29 +1510,46 @@ async function fillAll() {
   showPage('homes');
 }
 
-// Records the whole visit as a chain of short clips, cut at pauses, because
-// Sarvam's quick endpoint takes clips under 30 seconds. Silent clips are dropped.
+// Records the whole visit as a chain of short clips, cut at pauses, because Sarvam's quick
+// endpoint takes clips under 30 seconds. Where to cut is clipCutter's (voiceprints.js). Silent
+// clips are dropped.
 async function listenWithSarvam() {
   const run = visitRun; // the visit these clips belong to
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  // Safari can open the level meter suspended, and it then reads only silence. It is started
+  // at once, and again whenever the phone suspends it. If it is still not running a second
+  // later, the mic is stopped and the enumerator asked to tap it again (micLost).
   const audio = new AudioContext();
+  const wake = () => audio.state !== 'running' && audio.state !== 'closed' && audio.resume().catch(() => {});
+  wake();
+  audio.onstatechange = wake;
+  setTimeout(() => audio.state !== 'running' && audio.state !== 'closed' && micLost(run, t('micTapAgain')), 1000);
   const meter = audio.createAnalyser();
   audio.createMediaStreamSource(stream).connect(meter);
   const samples = new Float32Array(meter.fftSize);
+  const type = recorderType((kind) => MediaRecorder.isTypeSupported?.(kind));
 
   let clip;
-  let quietFor = 0;
-  let faintFor = 0;
-  let first = !state.guide && !state.enumerator && !state.lines.length; // nothing said yet, so the first clip should be the introduction
+  const cutter = clipCutter(!state.guide && !state.enumerator && !state.lines.length, Date.now()); // nothing said yet, so the first clip should be the introduction
   let deaf = false; // in Try it, while the phone itself is speaking: the microphone is open but takes nothing in
   const startClip = () => {
-    const recorder = new MediaRecorder(stream);
-    const mine = { recorder, parts: [], spoke: false, soft: 0, faint: false, startedAt: Date.now(), first };
-    recorder.ondataavailable = (event) => mine.parts.push(event.data);
-    // The last clip finishes only after the microphone has stopped. If the visit has changed by then, it is dropped.
-    recorder.onstop = () => mine.spoke && run === visitRun && clipRecorded(new Blob(mine.parts, { type: recorder.mimeType }), mine.first, mine.faint);
+    const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
+    const mine = { recorder, parts: [], how: null };
+    recorder.ondataavailable = (event) => event.data.size && mine.parts.push(event.data);
+    // The last clip finishes only after the microphone has stopped. If the visit has changed by
+    // then, it is dropped, and so is a clip that holds no sound. It goes with the type it was recorded in.
+    recorder.onstop = () => {
+      const { keep, first, faint } = mine.how || cutter.sofar(); // a microphone taken away stops the clip by itself
+      const sound = new Blob(mine.parts, { type: recorder.mimeType || type });
+      if (keep && sound.size && run === visitRun) clipRecorded(sound, first, faint);
+    };
     recorder.start();
     clip = mine;
+  };
+  // `how` is the clip's ending from clipCutter: whether it is kept, faint, and may be the introduction.
+  const endClip = (how) => {
+    clip.how = how;
+    if (clip.recorder.state !== 'inactive') clip.recorder.stop();
   };
   startClip();
 
@@ -1486,50 +1557,70 @@ async function listenWithSarvam() {
     const speaking = Boolean(state.guide?.speaking);
     if (deaf && !speaking) {
       // The phone has finished its line: what was recorded of its own voice is thrown away.
-      clip.spoke = false;
-      clip.recorder.stop();
+      endClip({ keep: false });
       startClip();
-      quietFor = 0;
+      cutter.restart(Date.now());
     }
     deaf = speaking;
     meter.getFloatTimeDomainData(samples);
-    const level = deaf ? 0 : Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
-    if (level > LOUD) {
-      lastSpoke = Date.now();
-      clip.spoke = true;
-      quietFor = 0;
-      faintFor = 0;
-      clip.soft = 0;
-    } else {
-      quietFor += TICK_MS;
-      if (level > FAINT) {
-        faintFor += TICK_MS;
-        clip.soft += TICK_MS;
-        if (clip.soft >= FAINT_MS) clip.faint = true; // what comes out of this clip gets marked for checking
-      }
-    }
-    waveHeard = Math.min(1, level / (LOUD * 4)); // the line shows what the phone hears
-    $('faint').hidden = faintFor < FAINT_MS;
-    const age = Date.now() - clip.startedAt;
-    const cutAtPause = clip.spoke && age >= (first ? INTRO_MIN_MS : MIN_CLIP_MS) && quietFor >= (first ? INTRO_PAUSE_MS : PAUSE_MS);
-    const stillSilent = !clip.spoke && age >= MIN_CLIP_MS; // start afresh so speech gets a full clip
-    if (cutAtPause || stillSilent || age >= MAX_CLIP_MS) {
-      if (clip.spoke) first = false;
-      clip.recorder.stop();
+    const level = Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
+    const { heard, end, faint } = cutter.hear(level, Date.now(), deaf);
+    if (heard !== 'quiet') lastSpoke = Date.now();
+    waveHeard = deaf ? 0 : Math.min(1, level / (LOUD * 4)); // the line shows what the phone hears
+    $('faint').hidden = !faint;
+    if (end) {
+      endClip(end);
       startClip();
     }
   }, TICK_MS);
 
-  return () => {
+  // A call, or the screen locking, can take the microphone away (micLost).
+  for (const track of stream.getAudioTracks()) track.onended = track.onmute = () => micLost(run, t('micLost'));
+
+  const stop = () => {
     clearInterval(timer);
     $('faint').hidden = true;
-    clip.recorder.stop();
+    endClip(cutter.sofar()); // what was said up to now is sent
     stream.getTracks().forEach((track) => track.stop());
+    audio.onstatechange = null;
     audio.close();
   };
+  stop.track = stream.getAudioTracks()[0]; // looked at when the app comes back on screen
+  return stop;
 }
 
+// The microphone was taken away while listening, by a call or the screen locking, or could not
+// be started. What was recorded is sent, and the microphone is opened again once the app is
+// back on screen, for the same visit. Until then `why` says what happened.
+function micLost(run, why) {
+  if (run !== visitRun || !state.listening) return;
+  stopListening?.();
+  state.listening = false;
+  regainFor = run;
+  notice(why);
+  render();
+}
+
+// Back on screen: the lock that keeps the screen on was let go while hidden, so it is asked for
+// again, and a microphone that was taken away, or has died meanwhile, is opened again.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  keepAwake(state.listening);
+  const track = state.listening && stopListening?.track;
+  const dead = Boolean(track) && (track.readyState === 'ended' || track.muted);
+  if (!dead && regainFor !== visitRun) return;
+  if (state.listening) {
+    stopListening?.();
+    state.listening = false;
+  }
+  notice('');
+  toggleListening();
+});
+
+const browserListens = () => Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
 async function toggleListening() {
+  regainFor = -1; // the enumerator has taken over the mic, so it is not opened again by itself
   if (state.listening) {
     stopListening?.();
     state.listening = false;
@@ -1537,9 +1628,15 @@ async function toggleListening() {
     return;
   }
   if (!state.configured) return; // the mic waits until the server has said how speech is turned into text
-  const browserCanListen = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-  if (!state.config.stt && !browserCanListen) {
-    notice(t('noSpeech'));
+  if (!state.config.stt && !browserListens()) {
+    // Nothing here can turn speech into text, so instead of a mic that listens to nothing, the box for typing opens.
+    if (state.guide) guideTypes(t('noSpeech'));
+    else {
+      state.showTalk = true;
+      drawTranscript();
+      notice(t('noSpeech'));
+    }
+    render();
     return;
   }
   // The phone listens to a household only once the family has said it may.
@@ -1642,6 +1739,8 @@ function clearVisit() {
   }
   visitRun += 1;
   micAsked += 1; // a microphone still being asked for is shut as soon as it opens
+  clearTimeout(retryTimer); // words of this visit are not sent again
+  retries = 0;
   $('consentAsk').hidden = true;
   $('houseAsk').hidden = true;
   afterHouse = null;
@@ -1667,6 +1766,7 @@ function clearVisit() {
 function nextHousehold() {
   if (state.listening) toggleListening();
   clearVisit();
+  notice(''); // what was said about the last household does not hold for this one
   drawTranscript();
   render();
   showPage('talk');
@@ -1693,7 +1793,7 @@ function exportAll() {
   link.href = URL.createObjectURL(new Blob(['\ufeff', toCsv(state.saved)], { type: 'text/csv' }));
   link.download = 'ginti-ghar-households.csv';
   link.click();
-  URL.revokeObjectURL(link.href);
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000); // let go of at once, the file can be lost on Safari
 }
 
 function deleteAll() {
@@ -1738,6 +1838,7 @@ function openApp(atOnce) {
     sessionStorage.setItem('signedIn', '1');
   } catch { /* the sign-in screen just shows again after a reload */ }
   $('screen').classList.remove('signedout');
+  placeDemoButton();
   $('login').classList.add('gone');
   // The app fades in over the sign-in screen. `instant` then pins the end state,
   // because a browser pauses a fade in a tab that is not on screen.
@@ -1766,6 +1867,7 @@ function signOut() {
   $('login').hidden = false;
   $('screen').classList.remove('instant');
   $('screen').classList.add('signedout');
+  placeDemoButton();
   requestAnimationFrame(() => $('login').classList.remove('gone'));
 }
 
@@ -1857,7 +1959,7 @@ async function start() {
   else render();
 
   try {
-    state.config = await (await fetch('/api/config')).json();
+    state.config = await (await fetch('/api/config', { signal: timeout(SPEECH_MS) })).json(); // a stalled answer counts as no connection
     localStorage.setItem('config', JSON.stringify(state.config));
   } catch {
     // No connection: carry on with what the server said last time, so the visit can still be recorded.
@@ -1921,8 +2023,10 @@ const placeDemoButton = () => {
   } else {
     document.querySelector('.appbar select.lang').before($('setupBtn'));
     $('notice').after($('setup'));
-    document.querySelector('.page.talk').append($('demoBtn'), $('guideBtn'));
-    $('demoBtn').before(showcaseLink);
+    // Until sign-in the sign-in screen covers the app, so the demo button waits on it.
+    const signedOut = $('screen').classList.contains('signedout');
+    document.querySelector('.page.talk').append(showcaseLink, ...(signedOut ? [] : [$('demoBtn')]), $('guideBtn'));
+    if (signedOut) document.querySelector('.logincard').append($('demoBtn'));
   }
 };
 // The note opens from its button. Inside the phone a tap on the note closes it again.
