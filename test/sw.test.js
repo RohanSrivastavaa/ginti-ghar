@@ -33,12 +33,14 @@ async function runWorker(before = {}) {
   return { left, name: self.CACHE, kept: Object.keys(left[self.CACHE]) };
 }
 
-// Every module app.js loads, and every module those load, as paths from the site root.
+// Every module app.js loads, and every module those load, as paths from the site root. One loaded
+// later with import() counts too, as it fails the same way with no connection.
 function modules(path = '/app.js', found = new Set()) {
   found.add(path);
   const file = `public${path}`;
   if (!existsSync(new URL(`../${file}`, import.meta.url))) return found; // served from elsewhere, such as /vendor/
-  for (const [, from] of read(file).matchAll(/^import\s[^;]*?['"]([^'"]+)['"]/gm)) {
+  const code = read(file);
+  for (const [, from] of [...code.matchAll(/^import\s[^;]*?['"]([^'"]+)['"]/gm), ...code.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g)]) {
     const next = new URL(from, `http://localhost${path}`).pathname;
     if (!found.has(next)) modules(next, found);
   }
@@ -49,6 +51,7 @@ test('every module the app loads is kept on the phone, so a reload with no conne
   const { kept } = await runWorker();
   const loaded = modules();
   assert.ok(loaded.has('/voiceprints.js'));
+  assert.ok(loaded.has('/schedule.js'));
   for (const path of loaded) assert.ok(kept.includes(path), `${path} is not kept`);
 });
 

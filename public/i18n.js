@@ -84,6 +84,7 @@ const UI = {
 
   shareTitle: 'Sheet for this household',
   print: 'Print or save as PDF',
+  printSchedule: 'Print the census schedule',
   nextHouse: 'Next household',
   qrAlt: 'QR code that opens this sheet on another phone',
   qrTooBig: 'This family is too large to fit in one code. Use print instead.',

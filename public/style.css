@@ -168,7 +168,7 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 }
 .primary { background: var(--navy); border-color: var(--navy); color: #fff; }
 .danger { color: #991b1b; }
-#readBtn, #printBtn, #nextBtn, #finishBtn, #nextHeldBtn, #toSheet, #startBtn, #newHouseBtn, #fillAllBtn, #exportBtn, #deleteAllBtn { width: 100%; margin-top: 10px; min-height: 52px; border-radius: 16px; }
+#readBtn, #printBtn, #scheduleBtn, #nextBtn, #finishBtn, #nextHeldBtn, #toSheet, #startBtn, #newHouseBtn, #fillAllBtn, #exportBtn, #deleteAllBtn { width: 100%; margin-top: 10px; min-height: 52px; border-radius: 16px; }
 #startBtn { margin-top: 0; font-size: 17px; }
 .says { background: #eef2ff; border-radius: 14px; padding: 12px; margin: 10px 0 0; }
 
@@ -420,7 +420,7 @@ form { flex: none; display: flex; gap: 8px; }
   .tabs { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
 }
 @media print {
-  .stage, .flow, .glow, .login, .appbar, .notice, .dock, .tabs, .answer, .page:not(.share), #printBtn, #nextBtn, .phone::before, .screen::after { display: none !important; }
+  .stage, .flow, .glow, .login, .appbar, .notice, .dock, .tabs, .answer, .page:not(.share), #printBtn, #scheduleBtn, #nextBtn, .phone::before, .screen::after { display: none !important; }
   body { display: block; padding: 0; background: #fff; }
   .phone { width: auto; height: auto; padding: 0; border-radius: 0; background: none; box-shadow: none; }
   .screen, .pages, .page { display: block; height: auto; overflow: visible; border-radius: 0; background: #fff; animation: none; }
