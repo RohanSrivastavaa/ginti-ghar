@@ -143,6 +143,14 @@ test('the Kannada family\'s answers agree with each other, so none turns red for
   assert.deepEqual(crossChecks(sheetAfter(DEMO.length), new Date('2026-12-13')), []);
 });
 
+test('a Kannada screen shows the demo\'s buttons and every fixed answer it gives in Kannada', () => {
+  const kn = JSON.parse(fs.readFileSync(new URL('../public/lang/kn.json', import.meta.url)));
+  for (const key of ['demo1', 'demoPause', 'demoResume']) assert.match(kn[key] || '', KANNADA_SCRIPT, key);
+  for (const u of DEMO.flatMap(updatesOf)) {
+    for (const [key, value] of Object.entries(u)) if (ENUMS[key]) assert.match(kn[`o.${value}`] || '', KANNADA_SCRIPT, `o.${value}`);
+  }
+});
+
 test('a Kannada screen shows the family\'s names and free answers in Kannada script', () => {
   for (const line of DEMO.filter((l) => l.who === 'Family')) assert.match(demoShown(line).name, KANNADA_SCRIPT, line.name);
   for (const u of DEMO.flatMap(updatesOf)) {
