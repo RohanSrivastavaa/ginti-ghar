@@ -308,11 +308,11 @@ test('a field Claude writes twice is streamed twice, as it is written, and the w
   assert.equal(result.updates[0].relation, 'head');
 });
 
-test('the plain request keeps the library\'s own limits of a minute and one more try, and goes with nothing else', async (t) => {
+test('the plain request keeps the library\'s own limits of a minute and one more try, and goes with only a signal', async (t) => {
   const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => emptyReply);
   await extractChanges(laterStretch);
   const [call] = parse.mock.calls;
-  assert.equal(call.arguments[1], undefined);
+  assert.deepEqual(Object.keys(call.arguments[1]), ['signal']);
   assert.equal(call.this._client.timeout, 60000);
   assert.equal(call.this._client.maxRetries, 1);
 });
@@ -414,7 +414,7 @@ test('a stop signal stops a plain request to Claude, and it is not sent again', 
   stop.abort();
   await assert.rejects(running, Anthropic.APIUserAbortError);
   assert.equal(parse.mock.callCount(), 1);
-  assert.equal(parse.mock.calls[0].arguments[1].signal, stop.signal);
+  assert.equal(parse.mock.calls[0].arguments[1].signal.aborted, true);
 });
 
 test('a stop signal stops a streamed request to Claude, and it is not sent again', async (t) => {
@@ -427,8 +427,8 @@ test('a stop signal stops a streamed request to Claude, and it is not sent again
   assert.equal(stream.mock.callCount(), 1);
 });
 
-// A plain try that never answers: the stretch's deadline gives it up.
-const neverAnswers = () => new Promise(() => {});
+// A plain try that never answers until it is stopped, as the library's call ends when its signal fires.
+const neverAnswers = (body, options) => new Promise((resolve, fail) => options.signal.addEventListener('abort', () => fail(new Anthropic.APIUserAbortError())));
 
 test('a stretch whose first try runs past the 110-second deadline is not tried again, and says Claude did not answer in time', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -445,9 +445,9 @@ test('a stretch whose first try runs past the 110-second deadline is not tried a
 
 test('when fast mode is turned away, the standard try still ends by the same deadline', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async (body) => {
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async (body, options) => {
     if (body.speed === 'fast') throw new Anthropic.APIError(429, undefined, 'fast mode is busy', new Headers());
-    return neverAnswers();
+    return neverAnswers(body, options);
   });
   const running = extractChanges(laterStretch);
   await new Promise((resolve) => setImmediate(resolve));
@@ -468,4 +468,19 @@ test('a streamed stretch is stopped at the same deadline', async (t) => {
   t.mock.timers.tick(110000);
   await assert.rejects(running, (error) => describeError(error).status === 504);
   assert.equal(options.signal.aborted, true);
+});
+
+test('a stretch past its deadline stops the plain call too, so no paid work goes on after the phone has its answer', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', neverAnswers);
+  const running = extractChanges(laterStretch);
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(110000);
+  await assert.rejects(running, (error) => describeError(error).status === 504);
+  assert.equal(parse.mock.calls[0].arguments[1].signal.aborted, true);
+});
+
+test('only a failure on Claude\'s side is answered as one worth sending again', () => {
+  for (const status of [500, 529]) assert.equal(describeError(new Anthropic.APIError(status, undefined, 'failed', new Headers())).status, 502, status);
+  for (const status of [400, 403, 404]) assert.deepEqual(describeError(new Anthropic.APIError(status, undefined, 'refused', new Headers())), { status: 422, message: `Claude would not take this stretch (${status}).` });
 });

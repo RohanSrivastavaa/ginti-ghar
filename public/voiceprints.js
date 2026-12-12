@@ -172,6 +172,178 @@ export function mainVoice(lines) {
 // type leaves the choice to the browser.
 export const recorderType = (supported) => ['audio/webm;codecs=opus', 'audio/mp4'].find((type) => supported(type)) || '';
 
+export const TICK_MS = 100; // how often the microphone's level is read
+const MAX_CLIP_MS = 25000;  // Sarvam's quick endpoint is meant for clips under 30 seconds.
+// Clips are cut at short pauses, so the answers in a long reply land while it is still being
+// said. On a replayed visit the first ones came about 9 seconds sooner than with a 5-second
+// minimum and a 0.7-second pause, for about half as many requests again.
+const MIN_CLIP_MS = 2500;  // do not cut a clip shorter than this
+const PAUSE_MS = 500;      // a pause this long is a good place to cut
+const INTRO_MIN_MS = 2500; // the first clip is cut sooner, so it holds just the enumerator's introduction
+const INTRO_PAUSE_MS = 1000;
+export const LOUD = 0.02;  // in a quiet room, the microphone level that counts as speech
+const FAINT = 0.005;       // above this but under LOUD, someone is talking too softly to be heard well
+const FAINT_MS = 1500;     // this much soft talk brings up "bring the phone closer"
+// A hall is not a quiet room. Its steady noise can be louder than LOUD, which keeps every clip
+// open to the end and never lets a pause be found. So the level of the room is learned, and
+// speech and pauses are judged against it. It is learned with care, as a voice must never be
+// taken for the room:
+const ROOM_TICKS = 30;        // the room is judged from the last 3 seconds of levels
+const STEADY = 1.5;           // levels whose middle half stays within this ratio for those 3 seconds are a steady sound, such as a fan, traffic or a hall's murmur; a voice rises and falls far more
+const CLEAR = 0.5;            // a moment under half the speech level is the room on its own, too
+const AFTER_SPEECH_MS = 1000; // nothing is learned while someone speaks, nor for this long after
+const ROOM_NEEDS = 10;        // moments of the room on its own before its level is known
+const ROOM_RISE = 1.5;        // once known, the room's level rises at most this much
+const ROOM_RISE_MS = 5000;    // in this long (it falls as fast as it likes)
+const ROOM_MOST = 0.025;      // and never past this, so the speech level is never above 3 x 0.025 = 0.075: normal speech at 30 cm, about 0.1 and up on a phone (our estimate), always counts
+const ROOM_LEAST = 0.0005;    // the quietest room there is, so the level can rise again from it
+const SPEECH_OVER = 3;        // speech is at least this many times as loud as the room, and at least LOUD
+const FAINT_OVER = 2;         // soft talk at least this many times, and at least FAINT
+const SOFT_MIN_MS = 300;      // a clip with this much soft talk and nothing louder is sent, marked as hard to hear
+
+// Decides, a tick at a time, where the microphone's clips end. `first` is true when nothing has
+// been said yet, so the first clip should be the introduction, and `now` is the time in ms.
+// hear(level, now, deaf) takes the level of the latest tick (`deaf` while the phone itself is
+// speaking, which counts as silence and teaches nothing) and gives { heard, end, faint, talking }:
+// heard is 'speech', 'faint' or 'quiet'; end is null, or how the clip that has just ended goes,
+// { keep, faint, first }, where keep is false for a clip nobody spoke in; faint is true while
+// someone has been talking too softly for a while; talking is true when someone speaks up.
+// sofar() gives the same as `end` for the clip being recorded, for when the microphone stops,
+// restart(now) starts a clip afresh, and room() is the room's level as learned (null until known).
+// With `fixed`, it works exactly as the app did before the room was learned: fixed levels, soft
+// talk counted as a pause, and a clip with no loud speech in it dropped. That is the safety switch.
+export function clipCutter(first, now, { fixed = false } = {}) {
+  const levels = []; // the last 3 seconds
+  const noise = [];  // the latest moments of the room on its own
+  let room = null;
+  let lastSpeech = -Infinity;
+  let faintFor = 0; // soft talk since the last speech, across clips
+  let clip;
+  const restart = (at) => { clip = { startedAt: at, at, spoke: false, soft: 0, softAll: 0, quietFor: 0, faint: false }; };
+  restart(now);
+  const pick = (list, share) => [...list].sort((a, b) => a - b)[Math.floor((list.length - 1) * share)];
+  const learn = (level, at, ms, speechAt) => {
+    levels.push(level);
+    if (levels.length > ROOM_TICKS) levels.shift();
+    const steady = levels.length === ROOM_TICKS && pick(levels, 0.75) <= pick(levels, 0.25) * STEADY;
+    if (level > speechAt && !steady) lastSpeech = at;
+    if (at - lastSpeech < AFTER_SPEECH_MS || !(steady || level < speechAt * CLEAR)) return;
+    noise.push(level);
+    if (noise.length > ROOM_TICKS) noise.shift();
+    if (noise.length < ROOM_NEEDS) return;
+    const heard = Math.max(pick(noise, 0.25), ROOM_LEAST);
+    if (room === null || heard <= room) room = Math.min(heard, ROOM_MOST);
+    else room = Math.min(heard, room * ROOM_RISE ** (ms / ROOM_RISE_MS), ROOM_MOST);
+  };
+  const sofar = () => {
+    const keep = clip.spoke || (!fixed && clip.softAll >= SOFT_MIN_MS);
+    return { keep, faint: keep && (clip.faint || !clip.spoke), first };
+  };
+  return {
+    restart,
+    sofar,
+    room: () => room,
+    hear(level, at, deaf = false) {
+      const ms = at - clip.at;
+      clip.at = at;
+      const floor = fixed ? 0 : room ?? 0;
+      const speechAt = Math.max(LOUD, floor * SPEECH_OVER);
+      const faintAt = Math.max(FAINT, floor * FAINT_OVER);
+      const heard = deaf ? 'quiet' : level > speechAt ? 'speech' : level > faintAt ? 'faint' : 'quiet';
+      if (!fixed && !deaf) learn(level, at, ms, speechAt);
+      if (heard === 'speech') {
+        Object.assign(clip, { spoke: true, quietFor: 0, soft: 0 });
+        faintFor = 0;
+      } else if (heard === 'faint') {
+        // Soft sound counts towards a pause, as faint babble left by the phone's own noise
+        // control would otherwise keep a clip open. Soft talk is still kept, even before the room
+        // is known: a soft speaker's clips are only cut shorter, never dropped.
+        clip.quietFor += ms;
+        clip.soft += ms;
+        faintFor += ms;
+        if (clip.soft >= FAINT_MS) clip.faint = true; // what comes out of this clip gets marked for checking
+        if (!fixed) clip.softAll += ms;
+      } else {
+        clip.quietFor += ms;
+      }
+      const { keep } = sofar();
+      const age = at - clip.startedAt;
+      const atPause = age >= (first ? INTRO_MIN_MS : MIN_CLIP_MS) && clip.quietFor >= (first ? INTRO_PAUSE_MS : PAUSE_MS);
+      const silent = !keep && age >= MIN_CLIP_MS && (fixed || !clip.softAll); // start afresh, so speech gets a full clip, but never over soft talk
+      let end = null;
+      if ((keep && atPause) || silent || age >= MAX_CLIP_MS) {
+        end = sofar();
+        if (end.keep) first = false;
+        restart(at);
+      }
+      return { heard, end, faint: faintFor >= FAINT_MS, talking: heard === 'speech' };
+    },
+  };
+}
+
+// ---------- a visit's clips, in the order they were recorded ----------
+//
+// Not about voices either, and kept here so it can be tested.
+
+// Gives `work` at most `ms` to finish. After that it fails as timed out, whatever `work` does later.
+export function within(work, ms) {
+  return new Promise((done, fail) => {
+    const timer = setTimeout(() => fail(Object.assign(new Error('No answer in time.'), { timedOut: true })), ms);
+    Promise.resolve(work).then((value) => { clearTimeout(timer); done(value); }, (error) => { clearTimeout(timer); fail(error); });
+  });
+}
+
+// One visit's clips, passed on strictly in the order they were recorded. Each clip is turned into
+// text as soon as it is recorded, alongside the ones before it (`work`, the promise of its words),
+// with `budget` ms for all of it, but its words reach the sheet only after theirs. For the clip at
+// the head of the queue:
+// - its words arrived: apply(item, words).
+// - the phone is keeping clips for later (holding(item)), it was never sent (no work), or it failed
+//   for a passing reason (error.later): hold(item, error). Every clip after it is then held too
+//   (holding), so a later clip never reaches the sheet before an earlier one.
+// - it ran past its budget, or failed for good: drop(item, error), and the rest go on, so one
+//   stuck clip never holds up the ones after it.
+// end() stops the queue when the visit changes: nothing more is applied, held or dropped.
+export function clipQueue({ apply, hold, drop, holding, budget }) {
+  const items = [];
+  let running = false;
+  let ended = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    while (items.length && !ended) {
+      const { item, words } = items[0];
+      try {
+        if (!words || holding(item)) await hold(item);
+        else {
+          const said = await words;
+          if (!ended) await apply(item, said);
+        }
+      } catch (error) {
+        if (ended) break;
+        if (error.later && !error.timedOut) await hold(item, error);
+        else await drop(item, error);
+      }
+      items.shift();
+    }
+    running = false;
+  };
+  return {
+    add(item, work) {
+      if (ended) return;
+      const words = work && within(work, budget);
+      words?.catch(() => {}); // it is waited for in turn, and a failure is dealt with then
+      items.push({ item, words });
+      run();
+    },
+    end() {
+      ended = true;
+      items.length = 0;
+    },
+    get size() { return items.length; },
+  };
+}
+
 // ---------- requests ----------
 //
 // Not about voices either: small rules for what the app sends, kept here so they can be tested.
@@ -180,9 +352,11 @@ export const MAX_UTTERANCE = 4000; // the most new talk the server takes in one 
 const MAX_LINE = 3000;             // a line of conversation is cut to this, leaving room for its voice label
 
 // Whether a request to Claude the server turned away is worth sending again later: it was over
-// its speed limit, or it or the service behind it failed or could not be reached (5xx). Anything
-// else, such as a request too large to take, would only be turned away again.
-export const sendAgain = (status) => [429, 500, 502, 503, 504].includes(status);
+// its speed limit (429), Claude failed on its side (502, see describeError in src/extract.js), or
+// the server was busy or could not reach Claude in time (503, 504). Anything else, such as a
+// request too large, one Claude refuses as it stands (422) or a fault in the server (500), would
+// only be turned away again.
+export const sendAgain = (status) => [429, 502, 503, 504].includes(status);
 
 // How long to wait before sending such a request again by itself, after `tries` tries, when
 // `waited` ms have passed since the first one failed: about 1.5 seconds, then twice as long each
