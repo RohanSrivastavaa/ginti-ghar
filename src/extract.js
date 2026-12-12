@@ -274,7 +274,7 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
 // instructions and answer format of the reply format in use, in fast mode, as those make the
 // cache entry a stretch reads. It is one request and is never sent again, by the library or at
 // standard speed, so each warm-up the server counts is exactly one request to Claude.
-export async function warmUp({ format = process.env.EXTRACT_FORMAT } = {}) {
+export async function warmUp({ format = process.env.EXTRACT_FORMAT ?? 'lean' } = {}) {
   const { system, output } = replyFormat(format);
   return claude().messages.create({ model: MODEL, max_tokens: 1, speed: 'fast', system, output_config: output, messages: [{ role: 'user', content: '{}' }] }, { maxRetries: 0 });
 }
