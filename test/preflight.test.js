@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import http from 'node:http';
+import { createServer } from 'node:net';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const MODEL_FILES = ['turns.onnx', 'voiceprint.onnx', 'speech/vocabularies/hi_vocab.json', 'speech/onnx/swanada_hi_ctc_int8.onnx'];
+
+// The environment for both the server and the preflight: no keys, and nothing that could load an env file or force colour.
+function keylessEnv(extra = {}) {
+  const env = { ...process.env, NO_COLOR: '1', ...extra };
+  delete env.ANTHROPIC_API_KEY;
+  delete env.ANTHROPIC_AUTH_TOKEN;
+  delete env.SARVAM_API_KEY;
+  delete env.NODE_OPTIONS;
+  delete env.FORCE_COLOR;
+  return env;
+}
+
+async function freePort() {
+  const reservation = createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const { port } = reservation.address();
+  reservation.close();
+  await once(reservation, 'close');
+  return port;
+}
+
+async function startServer(t) {
+  const port = await freePort();
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: root,
+    env: keylessEnv({ PORT: String(port), VISITOR_REQUESTS_PER_MINUTE: '0' }),
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  t.after(async () => {
+    child.kill('SIGKILL');
+    await closed;
+  });
+
+  const ready = new Promise((resolve, reject) => {
+    let output = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      output += chunk;
+      if (output.includes(`Ginti Ghar is running on http://localhost:${port}\n`)) resolve();
+    });
+    child.once('error', reject);
+    child.once('close', (code) => reject(new Error(`Server exited before listening (code ${code}).\n${output}`)));
+  });
+  await Promise.race([
+    ready,
+    delay(10000, undefined, { ref: false }).then(() => {
+      throw new Error('The server did not start within 10 seconds.');
+    }),
+  ]);
+  return `http://127.0.0.1:${port}`;
+}
+
+// A stand-in for a broken or wrong server. Every path gets the main page, as a server that
+// falls back to it would, except what `handle` answers itself (it returns true when it has).
+const PAGE = '<!doctype html><title>Ginti घर</title><script type="module" src="app.js"></script>';
+async function fakeServer(t, handle = () => false) {
+  const server = http.createServer((req, res) => {
+    if (handle(req, res)) return;
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(PAGE);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+// A fake /api/config: `answer(n)` gives the status and body for its nth request.
+const config = (answer) => {
+  let n = 0;
+  return (req, res) => {
+    if (req.url !== '/api/config') return false;
+    const [status, body] = answer((n += 1));
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(body));
+    return true;
+  };
+};
+const KEYS_SET = { llm: true, stt: true, localSpeech: false, voice: true, limited: [] };
+
+// Runs the preflight without --live, so it calls nothing but the address it is given.
+function preflight(...args) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, ['scripts/preflight.mjs', ...args], { cwd: root, env: keylessEnv(), timeout: 60000 }, (error, stdout, stderr) => {
+      resolve({ code: error ? error.code : 0, stdout, stderr });
+    });
+  });
+}
+
+// Every cross comes with a line under it that says what to do.
+function assertEachCrossHasAFix(stdout) {
+  const lines = stdout.split('\n');
+  lines.forEach((line, i) => {
+    if (line.startsWith('✗')) assert.match(lines[i + 1], /^ {2}→ \S/, `no fix under "${line}"`);
+  });
+}
+
+test('Against a server with no keys, the preflight crosses both keys, passes the rest, and exits with 1.', async (t) => {
+  const url = await startServer(t);
+  const { voice, localSpeech } = await (await fetch(`${url}/api/config`)).json();
+  const { code, stdout } = await preflight(url);
+
+  assert.equal(code, 1);
+  assert.match(stdout, /^✓ Server answers and the main page loads$/m);
+  assert.match(stdout, /^✗ Claude key not set/m);
+  assert.match(stdout, /^✗ Speech key \(Sarvam\) not set/m);
+  assert.match(stdout, localSpeech ? /^· Own Hindi speech model on/m : /^! Own Hindi speech model off too/m);
+  assert.match(stdout, voice ? /^✓ Voiceprints on$/m : /^✗ Voiceprints off/m);
+  const models = MODEL_FILES.every((file) => fs.existsSync(new URL(`../models/${file}`, import.meta.url)));
+  assert.match(stdout, models ? /^✓ Models folder/m : /^✗ Models folder: missing/m);
+  assert.match(stdout, /^✓ Demo visit: the household, its 22 recorded lines and 2 questions load$/m);
+  assert.match(stdout, /^✓ Sample household: showcase\.js loads and \/\?showcase=1 opens it$/m);
+  assert.match(stdout, /^[✓!] Network: \d+ ms to the server/m);
+  assert.match(stdout, /^· Limits: the server does not report its caps or what is left; nothing is used up for this laptop$/m);
+  assert.match(stdout, /^· Live checks skipped/m);
+  assert.doesNotMatch(stdout, /Claude's API|Sarvam's API|Claude answered|Speech answered/);
+
+  const crosses = stdout.split('\n').filter((line) => line.startsWith('✗')).length;
+  assert.equal(crosses, 2 + (voice ? 0 : 1) + (models ? 0 : 1));
+  assert.match(stdout, new RegExp(`^Not ready: ${crosses} checks failed\\.$`, 'm'));
+  assertEachCrossHasAFix(stdout);
+});
+
+test('With no server at the address, the preflight says to start one and exits with 1.', async () => {
+  const { code, stdout } = await preflight(`http://127.0.0.1:${await freePort()}`);
+
+  assert.equal(code, 1);
+  assert.match(stdout, /^✗ Server: no connection$/m);
+  assert.match(stdout, /→ Start the server: npm start, or docker compose up --build/);
+  assert.doesNotMatch(stdout, /Claude key|Demo visit|Network/);
+  assertEachCrossHasAFix(stdout);
+});
+
+test('An address that is not a plain http origin is turned away with 2, and not repeated.', async () => {
+  for (const args of [['http://someone:hunter2@127.0.0.1:1'], ['http://127.0.0.1:1/?key=hunter2'], ['http://127.0.0.1:1/hunter2'], ['ftp://127.0.0.1/'], ['--key=hunter2'], ['http://127.0.0.1:1', 'http://127.0.0.1:2']]) {
+    const { code, stdout } = await preflight(...args);
+    assert.equal(code, 2, args.join(' '));
+    assert.match(stdout, /^Usage: /);
+    assert.doesNotMatch(stdout, /hunter2/);
+  }
+});
+
+test('A server that answers every path with the main page fails the files, the keys, the sample and the timing.', async (t) => {
+  const { code, stdout } = await preflight(await fakeServer(t));
+
+  assert.equal(code, 1);
+  assert.match(stdout, /^✗ Main page loads, but not app\.js, schema\.js, i18n\.js, …$/m);
+  assert.match(stdout, /^✗ Keys: \/api\/config gave an answer in the wrong shape$/m);
+  assert.match(stdout, /^✗ Demo visit: 25 of 25 files do not load/m);
+  assert.match(stdout, /^✗ Sample household: showcase\.js does not load, the app does not open it$/m);
+  assert.match(stdout, /latest main/);
+  assert.match(stdout, /^✗ Network: a wrong answer when timing the server$/m);
+  assertEachCrossHasAFix(stdout);
+});
+
+test('A configuration that fails with 503 is a cross, and what the server said is not repeated.', async (t) => {
+  const url = await fakeServer(t, config(() => [503, { error: 'broken', message: 'sk-ant-made-up-secret' }]));
+  const { code, stdout } = await preflight(url);
+
+  assert.equal(code, 1);
+  assert.match(stdout, /^✗ Keys: \/api\/config gave an unexpected answer \(HTTP 503\)$/m);
+  assert.match(stdout, /^✗ Network: HTTP 503 when timing the server$/m);
+  assert.doesNotMatch(stdout, /sk-ant|made-up-secret|broken/);
+});
+
+test('A configuration that says "true" as a string instead of a boolean is a cross.', async (t) => {
+  const url = await fakeServer(t, config(() => [200, { ...KEYS_SET, llm: 'true', voice: 'true' }]));
+  const { code, stdout } = await preflight(url);
+
+  assert.equal(code, 1);
+  assert.match(stdout, /^✗ Keys: \/api\/config gave an answer in the wrong shape$/m);
+  assert.doesNotMatch(stdout, /Claude key set/);
+});
+
+test('Without --live, keys that are set are marked as not tested, and a 502 while timing is a cross.', async (t) => {
+  const url = await fakeServer(t, config((n) => (n === 1 ? [200, KEYS_SET] : [502, {}])));
+  const { code, stdout } = await preflight(url);
+
+  assert.equal(code, 1);
+  assert.match(stdout, /^✓ Claude key set \(not tested\)$/m);
+  assert.match(stdout, /^✓ Speech key \(Sarvam\) set \(not tested\)$/m);
+  assert.doesNotMatch(stdout, /Own Hindi speech model/);
+  assert.match(stdout, /^✗ Network: HTTP 502 when timing the server$/m);
+});
+
+test('A main page whose body stalls ends as a cross within its own time, with nothing thrown.', async (t) => {
+  const url = await fakeServer(t, (req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.write('<!doctype html><title>Ginti'); // and never the rest
+    return true;
+  });
+  const started = Date.now();
+  const { code, stdout, stderr } = await preflight(url);
+
+  assert.equal(code, 1);
+  assert.match(stdout, /^✗ Server: no answer within 5 s$/m);
+  assert.equal(stderr, '');
+  assert.ok(Date.now() - started < 15000);
+});
