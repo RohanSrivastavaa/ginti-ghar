@@ -235,6 +235,51 @@ test('an answer is handed on as soon as its closing brace has been written', asy
   written.forEach((text, i) => assert.ok(text.endsWith(JSON.stringify(answers[i])), `answer ${i + 1} came before more of the reply was written`));
 });
 
+test('the lean flag writes answers before turns and preserves the checked reply on both paths', async (t) => {
+  const { updates, ...rest } = streamReply;
+  const reply = {
+    updates: updates.map(({ id, set }) => ({
+      id,
+      set: set.map(({ field, quote, value, sure }) => ({ f: field, q: quote, v: value, s: sure })),
+    })),
+    ...rest,
+  };
+  reply.updates[0].set[0].d = 'रवि वर्मा';
+  const expected = structuredClone(streamReply);
+  expected.updates[0].set[0].shown = 'रवि वर्मा';
+  const stretch = { ...streamStretch, show: 'hi' };
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => ({ stop_reason: 'end_turn', parsed_output: expected }));
+  const old = await extractChanges(stretch, { format: 'old' });
+
+  const savedFormat = process.env.EXTRACT_FORMAT;
+  t.after(() => {
+    if (savedFormat === undefined) delete process.env.EXTRACT_FORMAT;
+    else process.env.EXTRACT_FORMAT = savedFormat;
+  });
+  process.env.EXTRACT_FORMAT = 'lean';
+  parse.mock.mockImplementation(async () => ({ stop_reason: 'end_turn', parsed_output: reply }));
+  assert.deepEqual(await extractChanges(stretch), old);
+  const leanRequest = parse.mock.calls[1].arguments[0];
+  const schema = leanRequest.output_config.format.schema;
+  assert.deepEqual(Object.keys(schema.properties), ['updates', 'enumerator_name', 'turns', 'speakers', 'remove_ids']);
+  const item = schema.properties.updates.items.properties.set.items;
+  assert.deepEqual(Object.keys(item.properties), ['f', 'q', 'v', 's', 'd']);
+  assert.deepEqual(item.required, ['f', 'q', 'v', 's']);
+
+  let fake;
+  const written = [];
+  const early = [];
+  const stream = t.mock.method(Anthropic.Messages.prototype, 'stream', () => (fake = fakeStream(reply, 1, { written })));
+  const result = await extractChanges(stretch, { onAnswer: (answer) => { early.push(answer); fake.written(); } });
+  assert.equal(JSON.stringify(stream.mock.calls[0].arguments[0]), JSON.stringify(leanRequest));
+  assert.deepEqual(result, old);
+  assert.equal(early.length, 6);
+  assert.ok(written[0].endsWith(JSON.stringify(reply.updates[0].set[0])));
+  assert.ok(written.every((prefix) => !prefix.includes('"turns"')));
+  assert.deepEqual(early[0].update.shown, { name: 'रवि वर्मा' });
+  assert.deepEqual(early.at(-1).update.unsure, ['mobile']);
+});
+
 test('a field Claude writes twice is streamed twice, as it is written, and the whole reply keeps the second', async (t) => {
   const reply = { ...streamReply, updates: [{ id: null, set: [answer('name', 'Ravi Verma', 'मेरा नाम रवि वर्मा है'), answer('relation', 'son', 'मैं खेती करता हूँ', false), answer('relation', 'head', 'मैं "घर {का} [मुखिया]" हूँ')] }] };
   t.mock.method(Anthropic.Messages.prototype, 'stream', () => fakeStream(reply, 5));
