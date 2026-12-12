@@ -1,4 +1,4 @@
-import { tidyHomes, FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, setShown, maskAadhaar, progress, applyUpdates, linkFamily, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+import { tidyHomes, FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { recognise, labelOf, voiceOf, nameVoices } from './voiceprints.js';
@@ -296,6 +296,9 @@ function openAnswer(personId, field) {
   const source = state.sources[personId]?.[field.key];
   const box = $('answerSource');
   box.textContent = '';
+  // An answer that does not agree with another one says which, in a sentence.
+  const clash = clashOf(person, field.key);
+  if (clash) box.append(el('p', 'clashnote', t(`c.${clash.rule}`, clash.args)));
   if (value && source?.byHand) box.append(el('small', '', t('answerByHand')));
   else if (value && source?.turns?.length) {
     if (source.quote) {
@@ -345,6 +348,7 @@ function setAnswer(value) {
   if (person) setShown(person, key); // what was typed is what shows
   (state.sources[personId] ||= {})[key] = { byHand: true };
   closeAnswer();
+  recheck();
   render();
 }
 
@@ -353,7 +357,14 @@ function confirmAnswer() {
   const person = state.persons.find((p) => p.id === state.answer.personId);
   if (person) setReview(person, state.answer.key, false);
   closeAnswer();
+  recheck();
   render();
+}
+
+// After a change made by hand, the answers are compared with each other again. A member
+// approved before a new red mark needs approving again.
+function recheck() {
+  state.persons = keepApprovals(state.persons, markClashes(state.persons));
 }
 
 function el(tag, className, text) {
@@ -439,6 +450,7 @@ function personCard(person, editable) {
     remove.addEventListener('click', () => {
       if (!confirm(t('removeConfirm', { name: person.name || t('newMember') }))) return;
       state.persons = state.persons.filter((p) => p.id !== person.id);
+      recheck();
       render();
     });
     fields.append(remove);
@@ -782,7 +794,7 @@ async function fill() {
     }
     const result = applyUpdates(state.persons, data.updates, data.remove_ids);
     // Spouse and parent names the family never says out loud. A member approved before these changes needs approving again.
-    state.persons = keepApprovals(state.persons, linkFamily(result.persons));
+    state.persons = keepApprovals(state.persons, markClashes(linkFamily(result.persons)));
     state.fresh = result.changed;
     state.read += ` ${utterance}`;
     // Claude has worked out whose voice one of the family voices is: it keeps that name for the visit.

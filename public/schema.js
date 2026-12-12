@@ -447,6 +447,148 @@ export function linkFamily(persons) {
   return next;
 }
 
+// ---------- do the answers agree with each other? ----------
+//
+// Census software calls these edit checks. Each rule compares answers that are already on
+// the sheet, within one person or between two members, and names the answer to look at
+// again. A rule speaks only when both answers are there and can be read, so an empty or
+// vague answer never sets one off. Nothing is changed: the answer turns red with the
+// reason, and the enumerator settles it with the family.
+
+const FEMALE_RELATIONS = ['wife', 'mother', 'daughter', 'sister', 'daughter-in-law', 'granddaughter', 'grandmother', 'mother-in-law', 'sister-in-law', 'niece', 'aunt'];
+const MALE_RELATIONS = ['husband', 'father', 'son', 'brother', 'son-in-law', 'grandson', 'grandfather', 'father-in-law', 'brother-in-law', 'nephew', 'uncle'];
+const OLDEST = 120;          // nobody on record has lived much longer
+const MARRIED_FROM = 10;     // a married child younger than this is far more likely a misheard age
+const PARENT_GAP = 12;       // a parent is at least this much older than their child
+const WORK_FROM = 5;         // the census counts work from this age
+const SCHOOL_HEADSTART = 3;  // class N passed at an age below N + 3 does not happen
+const DEGREE_FROM = 17;
+const LICENCE_FROM = 16;
+
+const whole = (v) => (/^\d{1,3}$/.test(String(v ?? '').trim()) ? Number(v) : null);
+const given = (v) => filled(v) && !/^(none|no|not stated|unknown)$/i.test(String(v).trim());
+const lower = (v) => String(v ?? '').trim().toLowerCase();
+// "2 sons, 1 daughter" is 3 children and "none" is 0. Anything that cannot be read for sure is left alone.
+function childCount(v) {
+  const text = lower(v);
+  if (!text) return null;
+  if (/^(none|no|nil|zero|0)$/.test(text)) return 0;
+  if (/^\d{1,2}$/.test(text)) return Number(text);
+  const parts = [...text.matchAll(/(\d{1,2})\s*(sons?|daughters?|boys?|girls?|child(ren)?)/g)];
+  const numbers = text.match(/\d+/g) || [];
+  return parts.length && parts.length === numbers.length ? parts.reduce((sum, part) => sum + Number(part[1]), 0) : null;
+}
+// The class passed, from "Class 9 (studying in Class 10)". What is in brackets is being studied, not passed.
+const passed = (v) => String(v ?? '').split('(')[0];
+const classPassed = (v) => { const found = passed(v).match(/\bclass\s*(\d{1,2})\b/i); return found ? Number(found[1]) : null; };
+const hasDegree = (v) => /\b(graduate|post-?graduate|degree|diploma|ph\.?d|mbbs|b\.?\s?(a|sc|com|tech|e|ed)|m\.?\s?(a|sc|com|tech|ba|ed))\b/i.test(passed(v));
+function yearsLived(v, year) {
+  const text = lower(v);
+  if (/^\d{1,3}$/.test(text)) return Number(text);
+  const years = text.match(/^(\d{1,3})\s*(years?|yrs?|saal|sal)\b/);
+  if (years) return Number(years[1]);
+  const since = text.match(/^(since\s*)?((19|20)\d\d)$/);
+  return since ? year - Number(since[2]) : null;
+}
+const yearBorn = (v) => { const found = String(v ?? '').match(/\b((18|19|20)\d\d)\b/); return found ? Number(found[1]) : null; };
+
+// Every answer that does not agree with another one: { id, key, rule, args, sig }.
+// `rule` names the reason (the screen has a sentence for each, "c.<rule>"), `args` fills
+// its blanks, and `sig` is the answers it was worked out from, so the same finding can be
+// told from a new one. `today` is only used to turn a year into an age.
+export function crossChecks(persons, today = new Date()) {
+  const found = [];
+  const year = today.getFullYear();
+  const flag = (person, key, rule, args, ...from) => found.push({ id: person.id, key, rule, args: Object.fromEntries(Object.entries(args).map(([k, v]) => [k, String(v)])), sig: JSON.stringify(from) });
+  const named = (p) => filled(p.name) && !/^[([]/.test(p.name.trim());
+  const called = (name) => { const hits = persons.filter((p) => named(p) && lower(p.name) === lower(name)); return hits.length === 1 ? hits[0] : null; };
+  const title = (p) => p.name || '?';
+
+  for (const p of persons) {
+    const age = whole(p.age);
+    const relation = lower(p.relation);
+
+    if (age !== null && age > OLDEST) flag(p, 'age', 'ageHigh', { age }, age);
+    const marriedAt = whole(p.age_at_marriage);
+    if (age !== null && marriedAt !== null && marriedAt > age) flag(p, 'age_at_marriage', 'marriedLater', { at: marriedAt, age }, marriedAt, age);
+    if (age !== null && age < MARRIED_FROM && filled(p.marital_status) && p.marital_status !== 'never married') flag(p, 'marital_status', 'marriedChild', { age }, p.marital_status, age);
+    if (p.marital_status === 'never married' && (['wife', 'husband'].includes(relation) || given(p.spouse_name))) flag(p, 'marital_status', 'spouseButSingle', {}, relation, p.spouse_name || '');
+
+    const wrongSex = (FEMALE_RELATIONS.includes(relation) && p.sex === 'male') || (MALE_RELATIONS.includes(relation) && p.sex === 'female');
+    if (wrongSex) flag(p, 'sex', 'sexRelation', {}, relation, p.sex);
+
+    // A parent who is on the sheet, found by the name given as father or mother.
+    for (const key of ['father_name', 'mother_name']) {
+      const parent = given(p[key]) && called(p[key]);
+      const parentAge = parent && parent !== p ? whole(parent.age) : null;
+      if (age !== null && parentAge !== null && parentAge - age < PARENT_GAP) flag(p, 'age', 'parentGap', { parent: title(parent), parentAge, age, gap: PARENT_GAP }, key, parent.id, parentAge, age);
+    }
+
+    const born = childCount(p.children_born);
+    const living = childCount(p.children_surviving);
+    const lastYear = childCount(p.children_last_year);
+    if (born !== null && living !== null && living > born) flag(p, 'children_surviving', 'moreLiving', { living, born }, living, born);
+    if (born !== null && lastYear !== null && lastYear > born) flag(p, 'children_last_year', 'moreLastYear', { lastYear, born }, lastYear, born);
+
+    const lived = yearsLived(p.years_here, year);
+    if (age !== null && lived !== null && lived > age) flag(p, 'years_here', 'livedLonger', { years: lived, age }, lived, age);
+    const bornIn = yearBorn(p.dob);
+    if (age !== null && bornIn !== null && Math.abs(year - bornIn - age) > 1) flag(p, 'dob', 'birthYear', { year: bornIn, age }, bornIn, age);
+
+    const level = classPassed(p.education_level);
+    if (age !== null && level !== null && age < level + SCHOOL_HEADSTART) flag(p, 'education_level', 'classTooHigh', { level, age }, level, age);
+    else if (age !== null && age < DEGREE_FROM && hasDegree(p.education_level)) flag(p, 'education_level', 'degreeYoung', { age }, lower(p.education_level), age);
+    if (p.literate === 'no' && ((level !== null && level >= 5) || hasDegree(p.education_level))) flag(p, 'literate', 'schooledNotLiterate', {}, lower(p.education_level));
+
+    if (age !== null && age < WORK_FROM && filled(p.work_status) && p.work_status !== 'non-worker') flag(p, 'work_status', 'workerChild', { age }, p.work_status, age);
+    if (age !== null && age < 18 && given(p.voter_id)) flag(p, 'voter_id', 'voterYoung', { age }, age);
+    if (age !== null && age < LICENCE_FROM && p.driving_licence === 'yes') flag(p, 'driving_licence', 'licenceYoung', { age }, age);
+  }
+
+  const heads = persons.filter((p) => lower(p.relation) === 'head');
+  if (heads.length > 1) for (const p of heads) flag(p, 'relation', 'twoHeads', { n: heads.length }, heads.map((h) => h.id));
+  // One document cannot belong to two people. A shared mobile number is normal, so it is not checked.
+  for (const key of ['aadhaar', 'voter_id', 'passport']) {
+    const plain = (v) => String(v).replace(/[\s-]/g, '').toLowerCase();
+    for (const p of persons) {
+      const other = given(p[key]) && plain(p[key]).length >= 6 && persons.find((o) => o !== p && given(o[key]) && plain(o[key]) === plain(p[key]));
+      if (other) flag(p, key, 'sameDocument', { other: title(other) }, key, plain(p[key]), [p.id, other.id].sort());
+    }
+  }
+  return found;
+}
+
+// Puts the findings on the sheet as red answers, and takes them off again when the answers
+// agree. `person.clash` remembers why each one is red. An answer the enumerator has checked
+// ("It is correct"), or the family has said again, stays checked for as long as the answers
+// it was worked out from stay the same. A red mark the app had already put there for its
+// own doubt is never cleared here.
+export function markClashes(persons, today = new Date()) {
+  const next = persons.map((p) => ({ ...p }));
+  const found = crossChecks(next, today);
+  for (const p of next) {
+    const mine = found.filter((f) => f.id === p.id);
+    const clash = {};
+    for (const [key, was] of Object.entries(p.clash || {})) {
+      const still = mine.find((f) => f.key === key && f.rule === was.rule && f.sig === was.sig);
+      if (still) clash[key] = { ...was, ok: was.ok || !needsReview(p, key) };
+      // The answers agree now. If the red answer itself was said again, its own doubt already stands.
+      else if (was.added && !was.ok && p[key] === was.value) setReview(p, key, false);
+    }
+    for (const f of mine) {
+      if (clash[f.key]) continue; // one reason an answer is enough
+      clash[f.key] = { rule: f.rule, args: f.args, sig: f.sig, value: p[f.key], added: !needsReview(p, f.key) };
+      setReview(p, f.key, true);
+    }
+    if (Object.keys(clash).length) p.clash = clash;
+    else delete p.clash;
+  }
+  return next;
+}
+
+// Why an answer is red for not agreeing with another, as { rule, args }, or null.
+export const clashOf = (person, key) => (needsReview(person, key) && person.clash?.[key] && !person.clash[key].ok ? person.clash[key] : null);
+
 // Spoken to the family in Hindi so they can confirm who was counted.
 export function readback(persons) {
   // A misheard mobile number has no check digit, so the family hearing it read out is the only check.
