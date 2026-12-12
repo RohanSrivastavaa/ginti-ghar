@@ -197,3 +197,44 @@ export function typedNumber(text) {
   if (!found || (found[2] && !YEARS.test(found[2]))) return null;
   return String(Number(found[1]));
 }
+
+// A streamed reply from /api/extract?stream=1 (server.js) as its objects, one to a line, each as
+// soon as its line is whole. A line split across two pieces of the stream, even in the middle of
+// a letter, is put back together first.
+export async function* jsonLines(body) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = '';
+  try {
+    for (let piece = await reader.read(); !piece.done; piece = await reader.read()) {
+      rest += piece.value;
+      for (let end = rest.indexOf('\n'); end >= 0; end = rest.indexOf('\n')) {
+        const line = rest.slice(0, end);
+        rest = rest.slice(end + 1);
+        if (line.trim()) yield JSON.parse(line);
+      }
+    }
+    if (rest.trim()) yield JSON.parse(rest);
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+// Puts one streamed answer, { person, update } (server.js), with the others for its person, so
+// each person in the reply is one update, as in the reply's `updates`, and a new person gets one
+// row however many answers come. Claude can write a field again later in the reply: the later
+// answer then takes the place of the earlier one, with its own red mark, words and checks.
+export function addAnswer(merged, { person, update }) {
+  const { id, unsure = [], quotes = {}, shown = {}, checks = {}, ...fields } = update;
+  const into = (merged[person] ||= { id, unsure: [], quotes: {}, shown: {}, checks: {} });
+  for (const key of Object.keys(fields)) {
+    into.unsure = into.unsure.filter((k) => k !== key);
+    for (const part of [into.quotes, into.shown, into.checks]) delete part[key];
+  }
+  Object.assign(into, fields);
+  into.unsure.push(...unsure);
+  Object.assign(into.quotes, quotes);
+  Object.assign(into.shown, shown);
+  Object.assign(into.checks, checks);
+  return merged;
+}
