@@ -5,26 +5,32 @@ import vm from 'node:vm';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
-// Runs public/sw.js with a stand-in for the browser's caches, and returns what it did:
-// the list it keeps on install, and the caches it removes on activate.
-async function runWorker(existing = []) {
-  const listeners = {};
-  const kept = [];
-  const removed = [];
-  const caches = {
-    open: async () => ({ addAll: async (list) => kept.push(...list), put: async () => {} }),
-    keys: async () => existing,
-    delete: async (name) => removed.push(name),
+// Runs public/sw.js through install and activate, with a stand-in for the browser's caches that
+// starts with `before` ({ cache name: { path: contents } }). Returns every cache it leaves, the
+// same way, and the name of the one this version uses.
+async function runWorker(before = {}) {
+  const stored = new Map(Object.entries(before).map(([name, files]) => [name, new Map(Object.entries(files))]));
+  const open = async (name) => {
+    if (!stored.has(name)) stored.set(name, new Map());
+    const files = stored.get(name);
+    return {
+      addAll: async (list) => list.forEach((path) => files.set(path, `fresh ${path}`)),
+      put: async (path, contents) => files.set(path, contents),
+      keys: async () => [...files.keys()],
+      match: async (path) => files.get(path),
+    };
   };
+  const caches = { open, keys: async () => [...stored.keys()], delete: async (name) => stored.delete(name) };
+  const listeners = {};
   const self = { addEventListener: (type, listener) => { listeners[type] = listener; }, skipWaiting() {}, clients: { claim: async () => {} } };
-  const context = { self, caches, location: { origin: 'http://localhost' }, URL };
-  vm.runInNewContext(`${read('public/sw.js')}\nself.CACHE = CACHE;`, context);
+  vm.runInNewContext(`${read('public/sw.js')}\nself.CACHE = CACHE;`, { self, caches, location: { origin: 'http://localhost' }, URL });
   for (const type of ['install', 'activate']) {
     const waits = [];
     listeners[type]({ waitUntil: (promise) => waits.push(promise) });
     await Promise.all(waits);
   }
-  return { kept, removed, name: self.CACHE };
+  const left = Object.fromEntries([...stored].map(([name, files]) => [name, Object.fromEntries(files)]));
+  return { left, name: self.CACHE, kept: Object.keys(left[self.CACHE]) };
 }
 
 // Every module app.js loads, and every module those load, as paths from the site root.
@@ -62,7 +68,20 @@ test('every file kept on the phone is one this server serves, since one missing 
 });
 
 test('a new version removes the copies older versions kept, so an old script is never found first', async () => {
-  const { removed, name } = await runWorker(['gintighar-v1', 'gintighar-v2']);
+  const { left, name } = await runWorker({ 'gintighar-v1': { '/app.js': 'old /app.js' } });
   assert.notEqual(name, 'gintighar-v1');
-  assert.deepEqual(removed, ['gintighar-v1', 'gintighar-v2'].filter((old) => old !== name));
+  assert.deepEqual(Object.keys(left), [name]);
+  assert.equal(left[name]['/app.js'], 'fresh /app.js');
+});
+
+test('a file an older version kept while the app was used, such as another screen language, is carried over', async () => {
+  const { left, name } = await runWorker({ 'gintighar-v1': { '/app.js': 'old /app.js', '/lang/ta.json': 'old /lang/ta.json', '/demo-audio/1.mp3': 'old /demo-audio/1.mp3' } });
+  assert.equal(left[name]['/lang/ta.json'], 'old /lang/ta.json');
+  assert.equal(left[name]['/demo-audio/1.mp3'], 'old /demo-audio/1.mp3');
+  assert.equal(left[name]['/app.js'], 'fresh /app.js');
+});
+
+test('a cache this app did not make is left alone', async () => {
+  const { left } = await runWorker({ 'another-app': { '/index.html': 'theirs' } });
+  assert.deepEqual(left['another-app'], { '/index.html': 'theirs' });
 });

@@ -3,20 +3,30 @@
 // /api is kept, so no answer or recording ever sits in this copy.
 // Every module app.js loads must be in SHELL, or a reload with no connection fails
 // (test/sw.test.js checks this).
-const CACHE = 'gintighar-v2';
+const PREFIX = 'gintighar-';
+const CACHE = `${PREFIX}v2`;
 const SHELL = ['/', '/style.css', '/app.js', '/schema.js', '/i18n.js', '/demo.js', '/showcase.js', '/voiceprints.js', '/logo.svg', '/vendor/qrcode.mjs', '/manifest.webmanifest', '/icon-192.png', '/lang/hi.json', '/lang/pa.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
   self.skipWaiting();
 });
-// The copies older versions kept are removed. Left in place, an old copy of a script would be
-// found before the new one when there is no connection.
-self.addEventListener('activate', (event) => event.waitUntil(
-  caches.keys()
-    .then((names) => Promise.all(names.filter((name) => name !== CACHE).map((name) => caches.delete(name))))
-    .then(() => self.clients.claim()),
-));
+// What an older version of this app kept moves into this version's copy, and the old copy is
+// removed: left in place, an old script would be found before the new one when there is no
+// connection. Files in SHELL keep the fresh copy from install; anything else, such as another
+// screen language picked earlier, is carried over. Caches with other names are not this app's.
+self.addEventListener('activate', (event) => event.waitUntil((async () => {
+  const cache = await caches.open(CACHE);
+  for (const name of await caches.keys()) {
+    if (!name.startsWith(PREFIX) || name === CACHE) continue;
+    const old = await caches.open(name);
+    for (const request of await old.keys()) {
+      if (!(await cache.match(request))) await cache.put(request, await old.match(request));
+    }
+    await caches.delete(name);
+  }
+  await self.clients.claim();
+})()));
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
