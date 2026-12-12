@@ -172,6 +172,7 @@ let visitRun = 0;    // goes up whenever the visit on screen is cleared: a clip 
 let micAsked = 0;    // goes up each time the microphone is asked for, and when the visit changes or Try it stops: only the latest request may open it
 const demoSound = new Audio(); // plays the demo's recordings, one line at a time
 let demoResume = null; // while a paused demo waits between two lines: what lets it carry on
+let languageLoading = null; // a language just picked, while its words load: the demo waits for it before choosing its visit
 let clipCount = 0;   // numbers each clip, so its voices can find its lines when they arrive
 let clipsInFlight = 0; // clips recorded and still on their way to becoming lines of the conversation
 let lastSpoke = 0;   // when the mic last heard someone speak
@@ -281,7 +282,9 @@ function bubble(line) {
   // A line Claude has not read yet has no speaker and shows as plain text.
   const p = el('p', `turn ${line.who ? line.who.toLowerCase() : 'raw'}`);
   if (line.who === 'Enumerator') p.append(el('small', '', state.enumerator ? `${state.enumerator} · ${t('enumerator')}` : t('enumerator')));
-  else if (line.who === 'Family') p.append(el('small', '', line.name || t('family'))); // the person's name, once their voice is known
+  // The person's name, once their voice is known. A demo line also carries it in its visit's
+  // own script, shown while the screen is in that language, so a change of language redraws it.
+  else if (line.who === 'Family') p.append(el('small', '', line.shown?.[language()] || line.name || t('family')));
   p.append(line.who === 'Note' ? t('noted', { name: line.name }) : line.text);
   return p;
 }
@@ -997,6 +1000,10 @@ function demoButton() {
 }
 
 async function playDemo() {
+  // The screen's language chooses the visit, so a language still loading is waited for. Once
+  // chosen, the visit plays to its end, its recordings with its own words, whatever the screen
+  // changes to meanwhile; only how its names and answers are written follows the screen.
+  if (languageLoading) await languageLoading;
   stopGuide();
   if (state.listening) toggleListening(); // the mic must not hear the demo
   // The demo is a household of its own: whatever is on the sheet is put away first, and
@@ -1012,10 +1019,10 @@ async function playDemo() {
   const demo = demoVisit();
   Object.assign(state.household, demo.house, { demo: true, consent: { given: true, at: new Date().toISOString() } }); // the demo family says yes as soon as the enumerator asks
   const run = (demoRun += 1);
-  const own = language() === demo.lang; // the screen is in the visit's own language
   for (const [i, line] of demo.lines.entries()) {
     const said = heard(line.heard, line.who);
-    said.name = own ? demo.shown(line).name : line.name; // which of the family is speaking
+    said.name = line.name; // which of the family is speaking
+    if (line.name) said.shown = { [demo.lang]: demo.shown(line).name }; // and the name in the visit's own script (bubble)
     drawTranscript();
     showSaid(said);
     render();
@@ -1033,7 +1040,8 @@ async function playDemo() {
         meet(step.enumerator);
         if (step.updates) {
           const quoted = step.updates.map((u) => ({ ...u, quotes: Object.fromEntries(Object.keys(u).map((key) => [key, step.after])) }));
-          const result = applyUpdates(state.persons, own ? quoted.map((u) => ({ ...u, lang: demo.lang, shown: demo.shown(u) })) : quoted);
+          // Each answer keeps the visit's own script beside the English, and the sheet shows it while the screen is in that language.
+          const result = applyUpdates(state.persons, quoted.map((u) => ({ ...u, lang: demo.lang, shown: demo.shown(u) })));
           state.persons = result.persons;
           for (const [id, keys] of Object.entries(result.changed)) fresh[id] = [...new Set([...(fresh[id] || []), ...keys])];
           state.fresh = fresh;
@@ -1880,15 +1888,19 @@ for (const pick of document.querySelectorAll('.lang')) {
   const roomy = Boolean(pick.closest('.logincard'));
   for (const [code, own, english] of LANGS) pick.add(new Option(roomy && code !== 'en' ? `${own} · ${english}` : own, code));
   pick.addEventListener('change', async () => {
-    await setLanguage(pick.value);
+    const loading = (languageLoading = setLanguage(pick.value));
+    await loading;
+    if (languageLoading === loading) languageLoading = null;
     applyLanguage();
   });
 }
 state.household = newHousehold();
 // Runs of the demo visit, including ones saved before the demo kept a single household,
 // and households saved twice are tidied away when the app opens.
-const DEMO_NAMES = new Set(['Ramesh Kumar', 'Sunita Devi', 'Shanti Devi', 'Priya', 'Amit', ...DEMOS.flatMap((demo) => demo.lines.flatMap((line) => (line.steps || []).flatMap((step) => (step.updates || []).map((u) => u.name)).filter(Boolean)))]);
-const isDemoHome = (home) => home.demo || (DEMOS.some(({ house }) => home.house === house.house && home.building === house.building && home.block === house.block) && (home.persons || []).every((p) => DEMO_NAMES.has(p.name)));
+// A run of the Kannada visit is known only by the demo flag playDemo puts on it: its names
+// are common ones, so a real household must never be taken for it by its names.
+const DEMO_NAMES = new Set(['Ramesh Kumar', 'Sunita Devi', 'Shanti Devi', 'Priya', 'Amit', ...DEMO.flatMap((line) => (line.steps || []).flatMap((step) => (step.updates || []).map((u) => u.name)).filter(Boolean))]);
+const isDemoHome = (home) => home.demo || (home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && (home.persons || []).every((p) => DEMO_NAMES.has(p.name)));
 // The sample household is never saved; one an earlier copy of the app did save goes too.
 state.saved = tidyHomes(loadHouseholds().filter((home) => !home.showcase), isDemoHome);
 storeHouseholds();
