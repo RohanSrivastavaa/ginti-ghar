@@ -86,8 +86,8 @@ body {
   transform: translateX(-50%); border-radius: 999px; background: var(--bezel);
 }
 .screen { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden; border-radius: 44px; background: var(--bg); }
-.screen::after { /* the home bar */
-  content: ""; position: absolute; bottom: 8px; left: 50%; z-index: 9; width: 124px; height: 4px;
+.screen::after { /* the home bar: under the bottom sheets (.answer), which cover it, and never in the way of a tap */
+  content: ""; position: absolute; bottom: 8px; left: 50%; z-index: 7; width: 124px; height: 4px; pointer-events: none;
   transform: translateX(-50%); border-radius: 2px; background: var(--bezel);
 }
 /* soft colour behind the start screen only: decoration is kept away from the working screens */
@@ -99,9 +99,9 @@ body {
 .screen:not(.signedout) .glow { display: none; }
 
 /* the app fades in after the start screen */
-.appbar, .notice, .pages, .dock, .tabs { position: relative; z-index: 1; transition: opacity 0.4s ease 0.1s, transform 0.4s ease 0.1s; }
+.appbar, .notices, .pages, .dock, .tabs { position: relative; z-index: 1; transition: opacity 0.4s ease 0.1s, transform 0.4s ease 0.1s; }
 .instant > * { transition: none; }
-.signedout > .appbar, .signedout > .notice, .signedout > .pages, .signedout > .dock, .signedout > .tabs { opacity: 0; transform: translateY(14px); pointer-events: none; }
+.signedout > .appbar, .signedout > .notices, .signedout > .pages, .signedout > .dock, .signedout > .tabs { opacity: 0; transform: translateY(14px); pointer-events: none; }
 
 /* the start screen */
 .login {
@@ -136,6 +136,10 @@ h1 { margin: 0; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; }
 .meter { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 14px; font-weight: 600; color: var(--soft); white-space: nowrap; }
 .track { flex: 1; height: 6px; border-radius: 3px; background: #e5e7eb; overflow: hidden; }
 .track span { display: block; height: 100%; width: 0; border-radius: 3px; background: #15803d; transition: width 0.5s; }
+/* The notices share one area under the top bar (app.js puts them in it). With two or more at once
+   it stops at a quarter of the screen and scrolls, so the visit below keeps its room above the mic. */
+.notices { flex: none; overflow-y: auto; }
+.notices:has(> :not([hidden]) ~ :not([hidden])) { max-height: 25%; }
 .notice { flex: none; margin: 8px 12px 0; padding: 8px 12px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; font-size: 15px; line-height: 1.4; cursor: pointer; }
 .notice::after { content: "  " attr(data-hide); font-weight: 700; white-space: pre-wrap; } /* the spaces stay, and a long translation still wraps */
 .notice.plain { cursor: default; font-weight: 700; }
@@ -417,14 +421,19 @@ form { flex: none; display: flex; gap: 8px; }
 
 @media (prefers-reduced-motion: reduce) {
   .page, .answercard, .chip.new, .said .turn, .mic::before, .mic::after, .dock.recording .mic { animation: none !important; }
-  .login, .appbar, .notice, .pages, .dock, .tabs, .mic { transition: none; }
+  .login, .appbar, .notices, .pages, .dock, .tabs, .mic { transition: none; }
   .dock.recording .mic { box-shadow: 0 0 0 3px #dc2626; } /* the recording ring, held still */
 }
-/* In a short window the panels beside the phone keep their buttons and every step in view */
+/* In a short window the panels beside the phone tighten, so the six steps of the flow fit. The
+   buttons come straight after the name, and the three steps below them, so in a language that
+   takes more lines, such as Kannada, only the steps can run past the bottom (the panel scrolls). */
 @media (min-width: 901px) and (max-height: 760px) {
+  .stage { display: flex; flex-direction: column; align-items: flex-start; }
+  .stage > * { flex: none; }
+  .demorow { align-self: stretch; margin-top: 16px; }
+  .steps { order: 1; margin: 18px 0 0; gap: 10px; }
   .stage .logo { width: 40px; height: 40px; }
   .stagename { margin-top: 10px; font-size: 30px; }
-  .steps { margin: 18px 0; gap: 10px; }
   .flowtitle { margin-bottom: 8px; }
   .pipeline li { padding-bottom: 8px; }
   .pipeline strong { line-height: 24px; }
@@ -432,13 +441,6 @@ form { flex: none; display: flex; gap: 8px; }
   .pipeline li::after { inset-inline-start: 11px; top: 24px; }
   .pipeline span { font-size: 13px; }
   .pipeline em { margin-top: 3px; padding: 0 10px; }
-}
-/* In a shorter one the buttons come straight after the name, and the three steps below them */
-@media (min-width: 901px) and (max-height: 620px) {
-  .stage { display: flex; flex-direction: column; align-items: flex-start; }
-  .stage > * { flex: none; }
-  .demorow { align-self: stretch; margin-top: 16px; }
-  .steps { order: 1; margin-bottom: 0; }
 }
 @media (max-width: 1260px) {
   .flow { display: none; }
@@ -464,7 +466,8 @@ form { flex: none; display: flex; gap: 8px; }
   /* a notch at the side, on a phone on its side, stays clear of the app */
   .screen { border-radius: 0; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
   .appbar { padding-top: max(12px, env(safe-area-inset-top)); }
-  .login { padding-top: max(24px, env(safe-area-inset-top)); }
+  /* absolute, so the screen's own padding for a notch does not reach it */
+  .login { padding: max(24px, env(safe-area-inset-top)) max(22px, env(safe-area-inset-right)) max(30px, env(safe-area-inset-bottom)) max(22px, env(safe-area-inset-left)); }
   .tabs { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
 }
 /* A short screen, such as a phone on its side or one with its keyboard open, keeps what room
@@ -477,6 +480,11 @@ form { flex: none; display: flex; gap: 8px; }
   .nextbody span { font-size: 17px; }
   .screen:has(#typeBox:focus) .tabs { display: none; } /* while typing, as with the keyboard up, the tabs give their room to it */
   .dock .said.now { display: none; } /* only the caption inside the phone: beside it, there is room */
+  /* the start screen: a smaller logo and name, and a card no wider than it needs to be */
+  .login > .logo { width: 48px; height: 48px; }
+  .loginname { margin-top: 4px; font-size: 24px; }
+  .logintag { margin-bottom: 10px; }
+  .logincard { max-width: 480px; padding: 16px; gap: 10px; }
 }
 /* an answer, or a question for the family, opened on a short screen may take almost all of it, so it need not scroll */
 @media (max-height: 620px) {
@@ -485,6 +493,10 @@ form { flex: none; display: flex; gap: 8px; }
 /* a short visit page, from a short screen or notices above it: the open conversation takes the next question's place */
 @container (max-height: 420px) {
   .page.talk:has(> .talkpanel:not([hidden])) > .next { display: none; }
+}
+/* and on one too short for the next question above the mic at all, it waits until there is room */
+@container (max-height: 200px) {
+  .page.talk > .next { display: none; }
 }
 /* a phone on its side with the keyboard up: while typing, the top bar gives its room too */
 @media (max-height: 300px) {
