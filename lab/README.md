@@ -44,3 +44,50 @@ node lab/realscore.js ginti-ghar-households.csv key.json
 To try it on a made-up visit: `node lab/realscore.js lab/example/real-visit.example.csv lab/example/real-key.example.json`.
 
 It calls no API. Fields are named by their keys in `FIELDS` in [`public/schema.js`](../public/schema.js). People are matched by name, and answers by their text, both ignoring case and extra spaces. Nothing else counts as the same answer, so give every spelling you accept as a list. An Aadhaar number is compared by its last four digits, the only ones in the export, so the key needs only those. Export before checking the red answers: checking clears the marks, and every wrong answer left would then count as a silent error.
+
+## How well Sarvam hears a household
+
+The results above used ElevenLabs voices and ElevenLabs Scribe, but the app hears through Sarvam. [`sarvam.js`](sarvam.js) checks Sarvam itself. It voices the same 26 made-up households again with Sarvam's computer voices: Bulbul v4 Flash, a voice of the right sex and age for each person, each line in the language of its letters. It lays the lines out as `synth.js` does, then hears them the way the app does. The audio is cut into clips at pauses, each clip into turns by voice, and each turn is sent to Sarvam with the app's settings (`saaras:v4`, `codemix`). What comes back is compared with the true script.
+
+These are Sarvam computer voices reading made-up households, not real people. The scores are for words and digits: how well Sarvam writes down what was said, not how well the app fills the sheet from it.
+
+Results for the 26 households. The brackets are 95% intervals from resampling whole households.
+
+| | Clean | Home noise |
+|---|---|---|
+| ID and phone digits heard right | 488 of 497 (98.2%, 93.8 to 100) | 495 of 497 (99.6%, 98.7 to 100) |
+| Words heard right (1 minus word error rate) | 85.8% (83.7 to 88.0) | 84.3% (82.3 to 86.3) |
+| Words said that were heard as said | 87.5% (85.6 to 89.6) | 87.0% (85.1 to 88.9) |
+| Word errors that are only script | 25.7% (19.2 to 33.5) | 24.5% (19.6 to 30.2) |
+
+- **By speech style:** plain Hindi scores about 92% words right, and Hindi mixed with English about 94%. Bhojpuri, Haryanvi, Marwari and Punjabi households score 76% to 84%, mostly because Sarvam writes a dialect word in standard Hindi ("और" for "अर").
+- **Script:** a quarter of the errors are the same word in the other script, such as "ankit" for "अंकित" or "school" for "स्कूल". Sarvam writes names and English words in Latin letters.
+- **Wrong letters:** about 1.4% of words in the Hindi households came back in Gurmukhi or Gujarati letters, when Sarvam took a dialect line for Punjabi or Gujarati.
+- **The 9 digits missed on clean audio:** they are all one phone number in h021. The app's own turn cutter ([`src/voiceprint.js`](../src/voiceprint.js)) kept only the first 0.35 seconds of a number said slowly in a silent room, so 9 digits were never sent to Sarvam. With room noise, the same line was cut whole and heard exactly.
+
+The home noise is 12 dB under the speech, as in the lab. It has no voices in it, and it is made on this machine with ffmpeg: a fan, traffic, a pressure cooker hissing and whistling, and a pan clattering. The lab's ElevenLabs noise was not kept.
+
+**A TV talking in the room** is a harder case, run on two households (h017 and h008) with a Hindi news bulletin on the TV in place of that noise:
+
+- At home level, Sarvam heard 86.6% of the words said and all 32 ID digits. It also wrote the TV down, so only 59.7% of words were right.
+- With the TV only 5 dB under the family and the phone across the room, it heard 62.0% of the words said and 5 of 32 ID digits.
+
+### How it scores
+
+Both sides are written the same way first:
+
+- lower case, with no punctuation or dandas;
+- nukta dropped, chandrabindu as anusvara, and a halant ending a word dropped;
+- every number as its digits one by one, whether written in digits or said as Hindi or English words from 0 to 99. So `98765 01234`, `नौ आठ सात...` and `बावन` for 52 compare equal.
+
+ID and phone digits are numbers given four or more digits in a row. A word error is "only script" when it is the same word in Latin and Devanagari, judged by its consonants after a rough romanisation. Punjabi number words are not converted, so the two Punjabi households score a little low.
+
+### Run it
+
+```bash
+node --env-file=.env lab/sarvam.js h001 h002              # clean and home
+node --env-file=.env lab/sarvam.js --versions tv h017     # also: far, tv-far
+node lab/sarvam.js summary                                # writes lab/runs/sarvam/summary.md, calls no API
+```
+
+It needs `SARVAM_API_KEY` and `ffmpeg`, and reads households from `lab/runs/households` (or `--from <folder>`). Results go to `lab/runs/sarvam/`. Every paid call is written to `lab/runs/sarvam/ledger.jsonl` with its price from [Sarvam's pricing page](https://docs.sarvam.ai/api/getting-started/pricing): ₹2 per 1,000 characters of speech, and ₹0.49 a minute of audio heard, before GST. No call is sent that would take the total past `SARVAM_BUDGET_INR` (₹50 unless set). Voices and replies are kept, so a second run costs nothing. Everything above cost ₹142.69: ₹137.21 for the 26 households on clean and home (about ₹5.30 each), and ₹5.48 for the TV case, the noise bed and a first try.
