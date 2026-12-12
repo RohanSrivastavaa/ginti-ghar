@@ -124,6 +124,16 @@ const UI = {
   'w.clear': 'It was heard clearly',
   'w.agrees': 'It agrees with the other answers',
   'w.linked': 'Filled from the family’s relations, not from words that were said.',
+  'w.risk': 'Our model did not find it risky',
+  // Why the learned check turned an answer red (markRisky in risk.js): the first line, then the reason.
+  'r.risky': 'Our model thinks this answer may be wrong.',
+  'r.edu_plain_studying': 'They are still studying, so this may be the class they are in now. The census asks for the class passed.',
+  'r.edu_course_year': 'This is a year of a course still being studied. The census asks for the class passed.',
+  'r.two_works': 'It names two kinds of work. The census asks for the main work only.',
+  'r.one_language': 'Only one other language is written. Ask if they speak any more.',
+  'r.name_one_word': 'Only one word of the name is written. Ask for the full name.',
+  'r.long_value': 'A long answer like this one is often wrong. Check it with the family.',
+  'r.other': 'Answers like this one were often wrong in testing. Check it with the family.',
   // Why an answer is red when it does not agree with another one (crossChecks in schema.js).
   'c.ageHigh': 'An age of {age} is not possible. Ask again.',
   'c.marriedLater': 'Age at marriage ({at}) is more than the age ({age}).',

@@ -161,7 +161,7 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   const numbers = numberHider();
   const earlier = numbers.hide(context);
   const fresh = numbers.hide(utterance);
-  const household = persons.map(({ shown, linked, approved, clash, ...p }) => ({ ...p, ...Object.fromEntries(ID_NUMBERS.filter((key) => p[key]).map((key) => [key, numbers.hide(p[key])])), missing: missingFor(p).map((f) => f.key) }));
+  const household = persons.map(({ shown, linked, approved, clash, risky, confirmed, ...p }) => ({ ...p, ...Object.fromEntries(ID_NUMBERS.filter((key) => p[key]).map((key) => [key, numbers.hide(p[key])])), missing: missingFor(p).map((f) => f.key) }));
 
   // The instructions are the same for every request, so Claude keeps them ready between requests.
   // They are kept for an hour, not the default five minutes, so the first stretch at the next
