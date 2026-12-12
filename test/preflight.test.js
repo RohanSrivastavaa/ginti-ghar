@@ -232,6 +232,7 @@ test('With --live, a Claude call that ran out of time and a busy Sarvam each get
   const { code, stdout } = await preflight([url, '--live'], { PREFLIGHT_CLAUDE_API: provider, PREFLIGHT_SARVAM_API: provider });
 
   assert.equal(code, 1);
+  assert.match(stdout, /^· Live: Claude gets 65 s, one try on the server; the whole run stops within 80 s$/m);
   assert.match(stdout, /^✗ Claude: Claude did not answer in time$/m);
   assert.match(stdout, /^✗ Speech: Sarvam is busy, and turned the clip away twice$/m);
   assert.match(stdout, /^✓ Network: \d+ ms to Claude's API$/m);

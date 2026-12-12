@@ -27,10 +27,13 @@ const SLOW_TRIP_MS = 500;
 // About twice the average Claude call (4.2 s). Past this a mentor sits and waits.
 const SLOW_CLAUDE_MS = 8000;
 // The whole run ends within these, so a hung server or a stalled reply is a cross, not a wait.
-const RUN_MS = { quick: 20000, live: 45000 };
+// The live run leaves room for the checks before it and one whole try at Claude.
+const RUN_MS = { quick: 20000, live: 80000 };
 // And each request, its reply read in full, within its own.
 const REQUEST_MS = 5000;
-const CLAUDE_MS = 30000; // most calls take under 5 s; the slowest in the lab took 39 s
+// Most calls take under 5 s, and the slowest in the lab took 39 s. The server gives one try
+// 60 s and may then try again; past one try this gives up, and the server stops its request too.
+const CLAUDE_MS = 65000;
 const SPEECH_MS = 20000; // the server gives Sarvam 25 s
 // Where --live times the trip from this laptop to each provider. Only the tests point these
 // elsewhere, at stand-ins on this machine, so that no test reaches the internet.
@@ -315,7 +318,10 @@ async function checkSpeech(config) {
 }
 
 console.log(`Ginti घर preflight: ${origin}${live ? ' (live)' : ''}\n`);
-if (live) show(line('note', 'Live: one Claude call (up to about $0.20 on a cold cache in fast mode, more if it is retried) and one speech clip (counted as 30 s of the speech budget)'));
+if (live) {
+  show(line('note', 'Live: one Claude call (up to about $0.20 on a cold cache in fast mode, more if it is retried) and one speech clip (counted as 30 s of the speech budget)'));
+  show(line('note', `Live: Claude gets ${CLAUDE_MS / 1000} s, one try on the server; the whole run stops within ${RUN_MS.live / 1000} s`));
+}
 
 const page = await checkPage();
 show(page.lines);
