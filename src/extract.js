@@ -146,10 +146,14 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   const household = persons.map(({ shown, linked, approved, clash, ...p }) => ({ ...p, ...Object.fromEntries(ID_NUMBERS.filter((key) => p[key]).map((key) => [key, numbers.hide(p[key])])), missing: missingFor(p).map((f) => f.key) }));
 
   // The instructions are the same for every request, so Claude keeps them ready between requests.
+  // They are kept for an hour, not the default five minutes, so the first stretch at the next
+  // household still finds them ready after the walk to its door. Just after this rolls out, an
+  // entry written for five minutes by the old code can still be read, and each read keeps it
+  // alive, so the hour only applies from the next write. See docs/cost.md.
   const request = {
     model: MODEL,
     max_tokens: 16000,
-    system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
+    system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral', ttl: '1h' } }],
     output_config: { effort: 'low', format: zodOutputFormat(Changes) },
     messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier, show_in: show, voice_labels: labels, new: fresh }) }],
   };

@@ -14,21 +14,30 @@ const MARGIN_USD = 3; // calls already in flight when the limit is reached still
 
 // US dollars per million tokens. An unknown model is priced like the dearest one.
 const PRICES = {
-  'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
-  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
-  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2 },
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2 },
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1 },
 };
 const DEAREST = PRICES['claude-fable-5-2'];
+// Writing to the cache costs 1.25 times the input price for a 5-minute entry, and twice
+// the input price for a 1-hour entry.
+const WRITE_5M = 1.25;
+const WRITE_1H = 2;
 
 export class BudgetReached extends Error {}
 
 export function costOf(model, usage = {}) {
   const p = PRICES[model] || DEAREST;
   const speed = usage.speed === 'fast' ? 2 : 1;
+  // usage.cache_creation splits the writes by how long they are kept. A reply without
+  // that split has its writes priced as 5-minute ones.
+  const written1h = usage.cache_creation?.ephemeral_1h_input_tokens || 0;
+  const written5m = usage.cache_creation ? usage.cache_creation.ephemeral_5m_input_tokens || 0 : usage.cache_creation_input_tokens || 0;
   return speed * ((usage.input_tokens || 0) * p.input
     + (usage.output_tokens || 0) * p.output
     + (usage.cache_read_input_tokens || 0) * p.cacheRead
-    + (usage.cache_creation_input_tokens || 0) * p.cacheWrite) / 1e6;
+    + written5m * p.input * WRITE_5M
+    + written1h * p.input * WRITE_1H) / 1e6;
 }
 
 export function spent() {
