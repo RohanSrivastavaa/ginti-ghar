@@ -139,10 +139,10 @@ export const recorderType = (supported) => ['audio/webm;codecs=opus', 'audio/mp4
 export const MAX_UTTERANCE = 4000; // the most new talk the server takes in one request (server.js)
 const MAX_LINE = 3000;             // a line of conversation is cut to this, leaving room for its voice label
 
-// Whether a request the server turned away is worth sending again later: the server was busy,
-// over its speed limit, or could not reach the service behind it. Anything else, such as a
-// request too large to take, would only be turned away again.
-export const sendAgain = (status) => [429, 503, 504].includes(status);
+// Whether a request to Claude the server turned away is worth sending again later: it was over
+// its speed limit, or it or the service behind it failed or could not be reached (5xx). Anything
+// else, such as a request too large to take, would only be turned away again.
+export const sendAgain = (status) => [429, 500, 502, 503, 504].includes(status);
 
 // How long to wait before sending such a request again by itself, after `tries` tries, when
 // `waited` ms have passed since the first one failed: about 1.5 seconds, then twice as long each
@@ -185,14 +185,15 @@ export function fitting(texts, max = MAX_UTTERANCE) {
   return count;
 }
 
-// An age typed by hand, as the number in it: "30 years" or "३० साल" is "30". Gives null when
-// there is no number in it, more than one, or a sign, so nothing is guessed.
+// An age typed by hand, as its number: "30", "30 years" or "३० साल" is "30". Anything else, such as
+// "-30", "30-35", "30⅛" or "about 30", gives null, so nothing is guessed.
+const YEARS = /^(years?|yrs?|saal|sal|साल|वर्ष|ਸਾਲ)$/i;
 export function typedNumber(text) {
-  const digits = String(text ?? '')
+  const plain = String(text ?? '')
     .replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966))
-    .replace(/[੦-੯]/g, (d) => String(d.charCodeAt(0) - 0xa66));
-  // A sign, a range or a fraction ("-30", "30-35", "30½") could mean more than one age.
-  if (/[-+±−–—~½¼¾⅓⅔]/.test(digits)) return null;
-  const numbers = digits.match(/\d+/g) || [];
-  return numbers.length === 1 && numbers[0].length <= 3 ? String(Number(numbers[0])) : null;
+    .replace(/[੦-੯]/g, (d) => String(d.charCodeAt(0) - 0xa66))
+    .trim();
+  const found = plain.match(/^(\d{1,3})(?:\s*(\S+?))?\.?$/u);
+  if (!found || (found[2] && !YEARS.test(found[2]))) return null;
+  return String(Number(found[1]));
 }

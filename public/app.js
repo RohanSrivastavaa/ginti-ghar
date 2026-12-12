@@ -188,6 +188,7 @@ let clipCount = 0;   // numbers each clip, so its voices can find its lines when
 let clipsInFlight = 0; // clips recorded and still on their way to becoming lines of the conversation
 let lastSpoke = 0;   // when the mic last heard someone speak
 let regain = null;   // a recording a call or a locked screen took away, to open again once the app is back on screen (micLost)
+let extracting = null; // the request to Claude in flight, stopped when the visit changes (clearVisit)
 let stageTimer = null;
 
 // ---------- telling the enumerator what happened, without making them look ----------
@@ -415,6 +416,9 @@ function setAnswer(value) {
   }
   if (person && clean) person[key] = clean;
   else if (person) delete person[key];
+  // An answer cleared by hand stays empty: a family link does not fill it again (keepClears).
+  if (person) person.cleared = clean ? person.cleared?.filter((k) => k !== key) : [...new Set([...(person.cleared || []), key])];
+  if (person && !person.cleared?.length) delete person.cleared;
   if (person) setReview(person, key, false);
   if (person) setShown(person, key); // what was typed is what shows
   (state.sources[personId] ||= {})[key] = { byHand: true };
@@ -436,7 +440,22 @@ function confirmAnswer() {
 // removed spouse carries through to the answers copied from it, and the answers are compared
 // with each other again. A member approved before a new red mark needs approving again.
 function recheck() {
-  state.persons = keepApprovals(state.persons, markClashes(linkFamily(state.persons)));
+  state.persons = keepApprovals(state.persons, markClashes(keepClears(linkFamily(state.persons))));
+}
+
+// Takes back what a family link filled into an answer the enumerator cleared by hand
+// (`person.cleared`, setAnswer). An answer heard in the conversation is never taken back.
+function keepClears(persons) {
+  for (const person of persons) {
+    for (const key of person.cleared || []) {
+      if (!person.linked?.[key]) continue;
+      delete person[key];
+      delete person.linked[key];
+      setReview(person, key, false);
+    }
+    if (person.linked && !Object.keys(person.linked).length) delete person.linked;
+  }
+  return persons;
 }
 
 function el(tag, className, text) {
@@ -864,14 +883,19 @@ async function fill() {
   const slow = setTimeout(() => notice(t('slowNet')), SLOW_MS);
   // The request never got through, or stalled and was given up: worth sending again.
   const lost = () => { throw Object.assign(new Error(t('noServer')), { later: true }); };
+  // Given up after EXTRACT_MS, or at once when the visit changes, so the next household's words
+  // never wait behind it.
+  const request = new AbortController();
+  extracting = request;
+  const giveUp = setTimeout(() => request.abort(new DOMException('No answer in time.', 'TimeoutError')), EXTRACT_MS);
   try {
     const reply = await fetch('/api/extract', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ persons: state.persons, context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch', show: lang === 'en' ? '' : LANGS.find(([code]) => code === lang)[2] }),
-      signal: timeout(EXTRACT_MS),
+      body: JSON.stringify({ persons: state.persons.map(({ cleared, ...person }) => person), context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch', show: lang === 'en' ? '' : LANGS.find(([code]) => code === lang)[2] }),
+      signal: request.signal,
     }).catch(lost);
-    const data = await reply.json().catch((error) => (error.name === 'TimeoutError' ? lost() : {}));
+    const data = await reply.json().catch((error) => (['TimeoutError', 'AbortError'].includes(error.name) ? lost() : {}));
     if (run !== visitRun) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
     if (data.error === 'limit_reached') limitReached('claude');
     if (!reply.ok) throw Object.assign(new Error(data.error === 'limit_reached' ? t('limitClaude') : data.message || 'The server could not process that.'), { later: sendAgain(reply.status) && data.error !== 'limit_reached' });
@@ -882,7 +906,7 @@ async function fill() {
     }
     const result = applyUpdates(state.persons, data.updates, data.remove_ids);
     // Spouse and parent names the family never says out loud. A member approved before these changes needs approving again.
-    state.persons = keepApprovals(state.persons, markClashes(linkFamily(result.persons)));
+    state.persons = keepApprovals(state.persons, markClashes(keepClears(linkFamily(result.persons))));
     state.fresh = result.changed;
     state.read += ` ${utterance}`;
     // Claude has worked out whose voice one of the family voices is: it keeps that name for the visit.
@@ -931,7 +955,12 @@ async function fill() {
     notice(error.message);
   } finally {
     clearTimeout(slow);
-    state.filling = false;
+    clearTimeout(giveUp);
+    // A request from a visit that has ended leaves the new visit's own requests alone.
+    if (run === visitRun) {
+      state.filling = false;
+      extracting = null;
+    }
   }
   render();
   if (ok || next) fill();
@@ -1378,7 +1407,7 @@ async function byVoiceprint(clip) {
     }
     if (reply.ok && voice && !short && data.language) voice.language = data.language;
     if (reply.ok) return data.transcript;
-    const later = sendAgain(reply.status) || data.error === 'stt_unreachable';
+    const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
     throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
   }));
   // Until the enumerator's voice is known, a label would only say "some voice", so none is sent.
@@ -1416,7 +1445,7 @@ async function transcribe(clip, first) {
   if (reply.ok) return [{ text: data.transcript, voices }];
   const turns = await voiced();
   if (turns) return turns;
-  const later = sendAgain(reply.status) || data.error === 'stt_unreachable';
+  const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
   throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
 }
 
@@ -1771,6 +1800,8 @@ function clearVisit() {
   visitRun += 1;
   micAsked += 1; // a microphone still being asked for is shut as soon as it opens
   clearTimeout(state.backoff?.timer); // words of this visit are not sent again
+  extracting?.abort(); // and a request still on its way for them is stopped
+  extracting = null;
   regain = null; // nor is its microphone opened again
   $('consentAsk').hidden = true;
   $('houseAsk').hidden = true;
@@ -1786,7 +1817,7 @@ function clearVisit() {
     // The demo visit's enumerator leaves with it, so a real visit starts with a real introduction.
     Object.assign(state, { enumerator: '', intro: null, voices: [], borrowedName: false });
   }
-  Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], backoff: null, read: '', firstClip: null, introVoice: -1, voices: state.voices.filter((voice) => voice.role === 'enumerator'), demoPart: 'talk', demoPaused: false, skip: 0, showTalk: false, household: newHousehold() });
+  Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], backoff: null, filling: false, read: '', firstClip: null, introVoice: -1, voices: state.voices.filter((voice) => voice.role === 'enumerator'), demoPart: 'talk', demoPaused: false, skip: 0, showTalk: false, household: newHousehold() });
   $('says').hidden = true;
   setStage('');
   closeAnswer();
@@ -2032,12 +2063,14 @@ state.household = newHousehold();
 // and households saved twice are tidied away when the app opens.
 // A run of the Kannada visit is known only by the demo flag playDemo puts on it: its names
 // are common ones, so a real household must never be taken for it by its names.
-const DEMO_NAMES = new Set(['Ramesh Kumar', 'Sunita Devi', 'Shanti Devi', 'Priya', 'Amit', ...DEMO.flatMap((line) => (line.steps || []).flatMap((step) => (step.updates || []).map((u) => u.name)).filter(Boolean))]);
 // A household now says whether it is the demo (newHousehold), so a real one at the demo's house
-// number is never taken for it. Only one saved before that, with no flag at all, is told by its
-// house and its people, and only when it has people and every one of them is from the demo:
-// when in doubt, a household is kept.
-const isDemoHome = (home) => home.demo === true || (home.demo === undefined && home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && home.persons?.length > 0 && home.persons.every((p) => DEMO_NAMES.has(p.name)));
+// number is never taken for it. One saved before that, with no flag at all, is taken for the
+// Hindi demo only when it is at the demo's house and holds exactly the people a whole run of the
+// demo leaves, each by name, relation and age. Anything less sure is kept.
+const demoPerson = (p) => [p.name, p.relation, p.age].join('|');
+const DEMO_PEOPLE = DEMO.flatMap((line) => line.steps || []).filter((step) => step.updates)
+  .reduce((persons, step) => applyUpdates(persons, step.updates).persons, []).map(demoPerson).sort().join('\n');
+const isDemoHome = (home) => home.demo === true || (home.demo === undefined && home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && (home.persons || []).map(demoPerson).sort().join('\n') === DEMO_PEOPLE);
 // The sample household is never saved; one an earlier copy of the app did save goes too.
 state.saved = tidyHomes(loadHouseholds().filter((home) => !home.showcase), isDemoHome);
 storeHouseholds();

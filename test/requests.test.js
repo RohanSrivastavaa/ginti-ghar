@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { sendAgain, retryDelay, RETRY_FOR_MS, splitText, fitting, typedNumber, MAX_UTTERANCE } from '../public/voiceprints.js';
 
 test('only a request turned away for a passing reason is sent again', () => {
-  for (const status of [429, 503, 504]) assert.equal(sendAgain(status), true, status);
-  for (const status of [400, 401, 413, 500, 502]) assert.equal(sendAgain(status), false, status); // 413: too large, and always will be
+  for (const status of [429, 500, 502, 503, 504]) assert.equal(sendAgain(status), true, status); // over the speed limit, or the server or Claude failed
+  for (const status of [400, 401, 413]) assert.equal(sendAgain(status), false, status); // 413: too large, and always will be
 });
 
 test('a request is sent again by itself, waiting twice as long each time, for about a minute', () => {
@@ -60,6 +60,7 @@ test('an age typed with words around it is kept as its number, and nothing is gu
   assert.equal(typedNumber(''), null);
 });
 
-test('a typed age with a sign, a range or a fraction is refused, not turned into another age', () => {
-  for (const text of ['-30', '−30', '30-35', '30–35', '+30', '~30', '30½']) assert.equal(typedNumber(text), null, text);
+test('a typed age with a sign, a range, a fraction or other words is refused, not turned into another age', () => {
+  for (const text of ['-30', '−30', '30-35', '30–35', '+30', '~30', '30½', '30⅛', '30.5', 'about 30', '30 years old']) assert.equal(typedNumber(text), null, text);
+  assert.equal(typedNumber('30 years.'), '30');
 });
