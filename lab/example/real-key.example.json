@@ -1,0 +1,41 @@
+{
+  "people": [
+    {
+      "name": "Sunil Yadav",
+      "answers": {
+        "relation": "head",
+        "sex": "male",
+        "age": "41",
+        "marital_status": "currently married",
+        "religion": "Hindu",
+        "education_level": ["Class 10", "10th pass"],
+        "occupation": ["mason", "raj mistri"],
+        "mobile": "9876501234",
+        "aadhaar": "4821"
+      }
+    },
+    {
+      "name": ["Geeta Yadav", "Geeta Devi"],
+      "answers": {
+        "relation": "wife",
+        "sex": "female",
+        "age": "37",
+        "marital_status": "currently married",
+        "religion": "Hindu",
+        "children_born": "2",
+        "children_surviving": "2"
+      }
+    },
+    {
+      "name": "Ankit Yadav",
+      "answers": {
+        "relation": "son",
+        "sex": "male",
+        "age": "14",
+        "marital_status": "never married",
+        "attending": "attending",
+        "education_level": ["Class 8", "8th"]
+      }
+    }
+  ]
+}

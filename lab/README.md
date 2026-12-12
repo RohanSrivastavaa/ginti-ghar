@@ -32,3 +32,15 @@ node --env-file=.env lab/run.js 40 3
 ```
 
 It needs `ANTHROPIC_API_KEY` and `ELEVENLABS_API_KEY`, and `ffmpeg` for the audio. Results are written to `lab/runs/`.
+
+## Score a real visit
+
+To score a visit you did by voice, export the spreadsheet from the app, write the true answers in a key file like [`example/real-key.example.json`](example/real-key.example.json), and run:
+
+```bash
+node lab/realscore.js ginti-ghar-households.csv key.json
+```
+
+To try it on a made-up visit: `node lab/realscore.js lab/example/real-visit.example.csv lab/example/real-key.example.json`.
+
+It calls no API. Fields are named by their keys in `FIELDS` in [`public/schema.js`](../public/schema.js). People are matched by name, and answers by their text, both ignoring case and extra spaces. Nothing else counts as the same answer, so give every spelling you accept as a list. An Aadhaar number is compared by its last four digits, the only ones in the export, so the key needs only those. Export before checking the red answers: checking clears the marks, and every wrong answer left would then count as a silent error.
