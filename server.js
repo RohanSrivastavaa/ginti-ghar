@@ -4,11 +4,12 @@ import express from 'express';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { extractChanges, describeError, hasKey } from './src/extract.js';
+import { extractChanges, describeError, hasKey, warmUp } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
-import { hasVoiceprints, turnsOf } from './src/voiceprint.js';
+import { hasVoiceprints, turnsOf, piecesOf } from './src/voiceprint.js';
 import { createLimits, capsFromEnv, clipSeconds, createRate, createTally } from './src/limits.js';
 import { hasLocalSpeech, transcribeLocally } from './src/speech.js';
+import { toSarvam, openSarvam, addWords } from './src/sarvam.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
@@ -23,7 +24,7 @@ const LIMIT_REACHED = { error: 'limit_reached', message: 'Today\'s limit for liv
 // work, set by VISITOR_REQUESTS_PER_MINUTE (unset: no limit). A real visit sends a clip every
 // few seconds at most, so a limit of 40 never touches one.
 const PER_MINUTE = Math.max(0, Number(process.env.VISITOR_REQUESTS_PER_MINUTE) || 0);
-const rate = { voiceprint: createRate(PER_MINUTE), transcribe: createRate(PER_MINUTE), extract: createRate(PER_MINUTE) };
+const rate = { voiceprint: createRate(PER_MINUTE), transcribe: createRate(PER_MINUTE), extract: createRate(PER_MINUTE), warm: createRate(PER_MINUTE) };
 const TOO_FAST = { error: 'too_fast', message: 'Too many requests at once. Wait a moment and try again.' };
 const slowDown = (kind) => (req, res, next) => {
   if (rate[kind].allows(req.ip)) return next();
@@ -52,24 +53,63 @@ app.get('/vendor/qrcode.mjs', (req, res) => {
 // this server can tell voices apart by itself. A key whose budget is used up counts as
 // not set, and `limited` names it so the app can say why. Without Sarvam, speech can
 // still become text on this server when its own model is there: `localSpeech` says so.
+// `voiceWords` says /api/voiceprint can also bring back the words of each turn (below).
 app.get('/api/config', (req, res) => {
   const limited = [hasKey() && !limits.allows('claude', req.ip) && 'claude', SARVAM_KEY && !limits.allows('speech', req.ip) && 'speech'].filter(Boolean);
   const sarvam = Boolean(SARVAM_KEY) && !limited.includes('speech');
   const localSpeech = !sarvam && hasLocalSpeech();
-  res.json({ llm: hasKey() && !limited.includes('claude'), stt: sarvam || localSpeech, localSpeech, voice: hasVoiceprints(), limited });
+  res.json({ llm: hasKey() && !limited.includes('claude'), stt: sarvam || localSpeech, localSpeech, voice: hasVoiceprints(), voiceWords: sarvam && hasVoiceprints(), limited });
 });
+
+// Each time audio goes to Sarvam, it is counted against the speech budget first.
+function chargeSpeech(visitor, seconds) {
+  limits.spend('speech', visitor, seconds);
+  tally.add('sarvam', visitor);
+  tally.add('sarvamSeconds', null, seconds);
+}
 
 // A clip in; its turns, each with a voiceprint, out. Open models on this
 // server do it, so it needs no key and the audio goes nowhere else.
-app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*', limit: '6mb' }), (req, res) => {
+// With ?words=1, each turn also goes to Sarvam from here, all at once, and comes back with its
+// words as `text` and the language Sarvam heard as `language`. The phone then uploads a clip
+// once instead of twice: before, it waited for the turns and sent the same audio again, turn
+// by turn, to /api/transcribe. A turn whose words could not be fetched (Sarvam failing, or no
+// speech budget left) comes back without them, and the phone sends it to /api/transcribe,
+// which sends again, keeps the clip or says the budget is used up, as before.
+app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
   if (!hasVoiceprints()) return res.status(503).json({ error: 'no_voiceprints', message: 'The voiceprint models are not installed.' });
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
+  let turns;
   try {
     tally.add('voiceprint', req.ip);
-    res.json({ turns: turnsOf(req.body) });
+    turns = turnsOf(req.body);
   } catch {
-    res.status(422).json({ error: 'voiceprint_failed', message: 'Could not read the voices in that clip.' });
+    return res.status(422).json({ error: 'voiceprint_failed', message: 'Could not read the voices in that clip.' });
   }
+  if (req.query.words === '1' && SARVAM_KEY) {
+    const room = (seconds) => {
+      if (!limits.allows('speech', req.ip)) return false;
+      chargeSpeech(req.ip, seconds);
+      return true;
+    };
+    await addWords(turns, piecesOf(req.body, turns), SARVAM_KEY, room);
+  }
+  res.json({ turns });
+});
+
+// A visit is starting. The connections to Claude and Sarvam are opened now, and Claude's
+// instructions made ready in its cache, so the first clip and the first stretch wait for
+// neither. The phone does not wait for any of it. The request to Claude asks for one token
+// and counts against the Claude budget like any other. The one to Sarvam carries no audio,
+// so it costs nothing.
+app.post('/api/warm', slowDown('warm'), (req, res) => {
+  if (SARVAM_KEY && limits.allows('speech', req.ip)) openSarvam(SARVAM_KEY).catch(() => {});
+  if (hasKey() && limits.allows('claude', req.ip)) {
+    limits.spend('claude', req.ip);
+    tally.add('claude', req.ip);
+    warmUp().catch(() => {});
+  }
+  res.status(204).end();
 });
 
 // Sarvam busy or failing for a moment. The clip is sent once more, and if that fails too, the
@@ -100,12 +140,7 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
     }
   }
   const seconds = clipSeconds(req.body, req.get('content-type'));
-  // Each time the clip goes to Sarvam, it is counted against the speech budget first.
-  const charge = () => {
-    limits.spend('speech', req.ip, seconds);
-    tally.add('sarvam', req.ip);
-    tally.add('sarvamSeconds', null, seconds);
-  };
+  const charge = () => chargeSpeech(req.ip, seconds);
   charge();
 
   // When the clip arrives with the enumerator's introduction in front, the
@@ -123,23 +158,9 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
 
   // Browsers label a clip like "audio/webm;codecs=opus". Sarvam accepts only the plain type.
   const type = req.get('content-type').split(';')[0].trim();
-  const extension = type.split('/')[1];
-  const form = new FormData();
-  form.append('file', new Blob([req.body], { type }), `speech.${extension}`);
-  form.append('model', 'saaras:v4');
-  form.append('mode', 'codemix');
   // The browser names the language for a turn too short to tell it from.
-  form.append('language_code', /^[a-z]{2,3}-IN$/.test(req.query.language) ? req.query.language : 'unknown');
-
-  const send = async () => {
-    const reply = await fetch('https://api.sarvam.ai/speech-to-text', {
-      method: 'POST',
-      headers: { 'api-subscription-key': SARVAM_KEY },
-      body: form,
-      signal: AbortSignal.timeout(25000), // a stalled upload ends here, and the app keeps the clip to send again
-    });
-    return { reply, data: await reply.json().catch(() => null) };
-  };
+  const language = /^[a-z]{2,3}-IN$/.test(req.query.language) ? req.query.language : 'unknown';
+  const send = () => toSarvam(req.body, type, language, SARVAM_KEY);
   try {
     let { reply, data } = await send();
     // Sent once more after a moment when Sarvam is only busy, unless it asks for a longer wait.

@@ -3,7 +3,7 @@ import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
-import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
 import { addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from './quick.js';
@@ -185,6 +185,7 @@ let demoTimers = []; // the demo visit's waits still running
 let demoRun = 0;     // goes up when the demo starts or the visit is cleared, which stops a demo still playing
 let visitRun = 0;    // goes up whenever the visit on screen is cleared: a clip that answers later for an earlier visit is dropped
 let micAsked = 0;    // goes up each time the microphone is asked for, and when the visit changes or Try it stops: only the latest request may open it
+let warmedRun = -1;  // the visit the server was last told is starting (/api/warm)
 const demoSound = new Audio(); // plays the demo's recordings, one line at a time
 let demoResume = null; // while a paused demo waits between two lines: what lets it carry on
 let languageLoading = null; // a language just picked, while its words load: the demo waits for it before choosing its visit
@@ -1501,7 +1502,8 @@ async function byVoiceprint(clip) {
   let cut;
   try {
     samples = await toSamples(clip);
-    const reply = await fetch('/api/voiceprint', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: timeout(SPEECH_MS) });
+    // Where the server offers it, the words of each turn come back with the turns, so the clip goes up once.
+    const reply = await fetch(state.config.voiceWords ? '/api/voiceprint?words=1' : '/api/voiceprint', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: timeout(SPEECH_MS) });
     if (!reply.ok) return null;
     cut = await reply.json();
   } catch {
@@ -1514,10 +1516,15 @@ async function byVoiceprint(clip) {
   // Turns by the same person that follow one another are sent for their words as one.
   const turns = joinTurns(cut.turns, who);
   const words = await Promise.all(turns.map(async (turn) => {
+    const voice = state.voices[turn.voice];
+    const ready = wordsHeard(turn.heard, voice?.language, SHORT_SECONDS);
+    if (ready) {
+      if (voice && ready.language) voice.language = ready.language;
+      return ready.text;
+    }
     // A short turn gives the speech service too little to tell the language from (a
     // two-second Bhojpuri line came back in Gujarati letters), so it is told the
     // language this voice spoke in its longer turns.
-    const voice = state.voices[turn.voice];
     const short = turn.end - turn.start < SHORT_SECONDS;
     const hint = short && voice?.language ? `?language=${voice.language}` : '';
     const from = Math.max(0, Math.round((turn.start - PAD_SECONDS) * RATE));
@@ -1844,6 +1851,12 @@ async function toggleListening() {
   if (!state.household.consent?.given) {
     $('consentAsk').hidden = false;
     return;
+  }
+  // Once a visit, the server opens its connections and gets Claude ready while the mic opens
+  // and the enumerator introduces themselves, so the first answers wait for neither. Nothing waits for it.
+  if (warmedRun !== visitRun && (state.config.llm || state.config.stt)) {
+    warmedRun = visitRun;
+    fetch('/api/warm', { method: 'POST' }).catch(() => {});
   }
   // Opening the microphone can take a while, as the browser may ask first. If meanwhile it was
   // asked for again, the visit changed or Try it stopped, this one is not wanted: it is shut at once.

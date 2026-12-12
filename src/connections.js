@@ -1,0 +1,8 @@
+// The connections this server opens to Claude and Sarvam, kept open between requests.
+// Opening one costs 0.10 to 0.26 seconds (docs/speed.md), and Node's own fetch closes a
+// connection left idle for 4 seconds, so in a visit nearly every request opened a new one.
+// Here an idle connection is kept for two minutes, which covers the quiet between two
+// stretches of a visit, unless the other side says it will close it sooner.
+import { Agent } from 'undici';
+
+export const keptOpen = new Agent({ keepAliveTimeout: 120000, keepAliveMaxTimeout: 120000 });

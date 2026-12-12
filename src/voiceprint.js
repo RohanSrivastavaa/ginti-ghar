@@ -54,9 +54,9 @@ function printOf(printer, samples) {
   return Array.from(raw, (x) => Number((x / length).toFixed(4)));
 }
 
-// The sound inside a WAV file as numbers from -1 to 1. The app sends plain 16-bit, one
-// channel, 16 kHz, and anything else is refused.
-function samplesOf(wav) {
+// Where the sound starts inside a WAV file, in bytes, and how many samples it holds. The app
+// sends plain 16-bit, one channel, 16 kHz, and anything else is refused.
+function soundOf(wav) {
   const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
   const tag = (at) => String.fromCharCode(view.getUint8(at), view.getUint8(at + 1), view.getUint8(at + 2), view.getUint8(at + 3));
   if (wav.byteLength < 44 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw new Error('Not a WAV file.');
@@ -67,14 +67,20 @@ function samplesOf(wav) {
     if (tag(at) === 'fmt ') format = { kind: view.getUint16(at + 8, true), channels: view.getUint16(at + 10, true), rate: view.getUint32(at + 12, true), bits: view.getUint16(at + 22, true) };
     if (tag(at) === 'data') {
       if (!format || format.kind !== 1 || format.channels !== 1 || format.rate !== RATE || format.bits !== 16) throw new Error('Expected 16-bit, one channel, 16 kHz audio.');
-      const count = Math.min(size, wav.byteLength - at - 8) >> 1;
-      const samples = new Float32Array(count);
-      for (let i = 0; i < count; i += 1) samples[i] = view.getInt16(at + 8 + i * 2, true) / 32768;
-      return samples;
+      return { start: at + 8, count: Math.min(size, wav.byteLength - at - 8) >> 1 };
     }
     at += 8 + size + (size % 2);
   }
   throw new Error('No sound in that WAV file.');
+}
+
+// The sound inside a WAV file as numbers from -1 to 1.
+function samplesOf(wav) {
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  const { start, count } = soundOf(wav);
+  const samples = new Float32Array(count);
+  for (let i = 0; i < count; i += 1) samples[i] = view.getInt16(start + i * 2, true) / 32768;
+  return samples;
 }
 
 // A 16 kHz mono WAV clip as its turns in order: [{ start, end, seconds, print }], with
@@ -91,4 +97,39 @@ export function turnsOf(wav) {
       const round = (x) => Number(x.toFixed(2));
       return { start: round(piece.start), end: round(piece.end), seconds: round(sound.length / RATE), print: printOf(printer, sound) };
     });
+}
+
+const PAD_SECONDS = 0.15; // a little sound either side of a turn, so no word is clipped
+
+// The turns of a clip (from turnsOf) that are sent for their words, each as a WAV file of its
+// own: the same samples, padded the same way, with the same header, that the phone sends for
+// a turn heard alone (byVoiceprint in public/app.js), so the words come back the same. A turn
+// wholly inside the ones before it is left out, as its sound is already in them; the phone
+// does not send it either (joinTurns). Gives [{ index, wav }], `index` being its place in `turns`.
+export function piecesOf(wav, turns) {
+  const { start, count } = soundOf(wav);
+  const pieces = [];
+  let reach = -Infinity;
+  turns.forEach((turn, index) => {
+    if (turn.end <= reach) return;
+    reach = turn.end;
+    const from = Math.max(0, Math.round((turn.start - PAD_SECONDS) * RATE));
+    const to = Math.min(count, Math.round((turn.end + PAD_SECONDS) * RATE));
+    const sound = wav.subarray(start + from * 2, start + to * 2);
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0, 'latin1');
+    header.writeUInt32LE(36 + sound.length, 4);
+    header.write('WAVEfmt ', 8, 'latin1');
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);        // plain samples
+    header.writeUInt16LE(1, 22);        // one channel
+    header.writeUInt32LE(RATE, 24);
+    header.writeUInt32LE(RATE * 2, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);       // 16 bits per sample
+    header.write('data', 36, 'latin1');
+    header.writeUInt32LE(sound.length, 40);
+    pieces.push({ index, wav: Buffer.concat([header, sound]) });
+  });
+  return pieces;
 }

@@ -4,6 +4,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { ENUMS, FIELDS, KEYS, ALWAYS_HERE, missingFor, numberWasHeard, looksWrong, aadhaarLooksWrong, quoteFound, numberHider, hasMarker } from '../public/schema.js';
+import { keptOpen } from './connections.js';
 
 const MODEL = process.env.CLAUDE_MODEL || 'claude-fable-5-2';
 const ID_NUMBERS = ['mobile', 'aadhaar', 'voter_id', 'passport'];
@@ -161,7 +162,26 @@ Reply format: write updates first, then the rest of the reply, including turns. 
 
 export const hasKey = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 
+// The instructions are the same for every request, so Claude keeps them ready between requests.
+// They are kept for an hour, not the default five minutes, so the first stretch at the next
+// household still finds them ready after the walk to its door. Just after this rolls out, an
+// entry written for five minutes by the old code can still be read, and each read keeps it
+// alive, so the hour only applies from the next write. See docs/cost.md.
+// Each reply format has its own instructions and answer format, and so its own cache entry.
+const cached = (text) => [{ type: 'text', text, cache_control: { type: 'ephemeral', ttl: '1h' } }];
+const FORMATS = {
+  lean: { system: cached(LEAN_SYSTEM), output: { effort: 'low', format: zodOutputFormat(LeanChanges) } },
+  current: { system: cached(SYSTEM), output: { effort: 'low', format: zodOutputFormat(Changes) } },
+};
+// The lean format unless EXTRACT_FORMAT (or `format`) is "current".
+const replyFormat = (format) => (format === 'current' ? FORMATS.current : FORMATS.lean);
+
 let client;
+// On a crowded network a request can stall without failing. The library would wait ten
+// minutes and try three times. Here a request is given up after a minute and sent once
+// more: the slowest stretch in 6,358 measured ones took 39 seconds. The connection is kept
+// open between requests (src/connections.js).
+const claude = () => (client ||= new Anthropic({ timeout: 60000, maxRetries: 1, fetchOptions: { dispatcher: keptOpen } }));
 
 // Returns { enumerator_name, turns, speakers, updates, remove_ids }. The browser applies them to the sheet, so
 // anything the enumerator corrected by hand in the meantime is not lost.
@@ -176,10 +196,6 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
     console.warn('Invalid EXTRACT_FORMAT. Expected "lean" or "current". Using "lean".');
   }
   const lean = format !== 'current';
-  // On a crowded network a request can stall without failing. The library would wait ten
-  // minutes and try three times. Here a request is given up after a minute and sent once
-  // more: the slowest stretch in 6,358 measured ones took 39 seconds.
-  client ||= new Anthropic({ timeout: 60000, maxRetries: 1 });
   // What is kept only for showing on the screen is not sent.
   // Long numbers never reach Claude: each is swapped for a marker here, and the markers in
   // the reply are swapped back below.
@@ -188,16 +204,12 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   const fresh = numbers.hide(utterance);
   const household = persons.map(({ shown, linked, approved, clash, risky, confirmed, ...p }) => ({ ...p, ...Object.fromEntries(ID_NUMBERS.filter((key) => p[key]).map((key) => [key, numbers.hide(p[key])])), missing: missingFor(p).map((f) => f.key) }));
 
-  // The instructions are the same for every request, so Claude keeps them ready between requests.
-  // They are kept for an hour, not the default five minutes, so the first stretch at the next
-  // household still finds them ready after the walk to its door. Just after this rolls out, an
-  // entry written for five minutes by the old code can still be read, and each read keeps it
-  // alive, so the hour only applies from the next write. See docs/cost.md.
+  const { system, output } = replyFormat(format);
   const request = {
     model: MODEL,
     max_tokens: 16000,
-    system: [{ type: 'text', text: lean ? LEAN_SYSTEM : SYSTEM, cache_control: { type: 'ephemeral', ttl: '1h' } }],
-    output_config: { effort: 'low', format: zodOutputFormat(lean ? LeanChanges : Changes) },
+    system,
+    output_config: output,
     messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier, show_in: show, voice_labels: labels, new: fresh }) }],
   };
   // Fast mode runs the same model at about twice the speed for twice the price: on a
@@ -215,11 +227,11 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   const overdue = new Promise((resolve, fail) => deadline.signal.addEventListener('abort', () => fail(new NoAnswerInTime()), { once: true }));
   overdue.catch(() => {}); // only a try that is still waiting hears it
   const send = async (body) => {
-    if (!onAnswer) return Promise.race([client.messages.parse(body, signal && { signal }), overdue]);
+    if (!onAnswer) return Promise.race([claude().messages.parse(body, signal && { signal }), overdue]);
     const late = new AbortController();
     const timer = setTimeout(() => late.abort(), STREAM_TRY_MS);
     try {
-      const stream = client.messages.stream(body, { signal: AbortSignal.any([late.signal, stop]) });
+      const stream = claude().messages.stream(body, { signal: AbortSignal.any([late.signal, stop]) });
       stream.on('text', answersIn(lean, (person, id, answer) => {
         const [update] = checkReply({ enumerator_name: null, turns: [], speakers: [], updates: [{ id, set: [answer] }], remove_ids: [] }, { numbers, context, utterance, show }).updates;
         if (!update.checks[answer.field]) return; // a value the checks dropped is never shown
@@ -255,6 +267,16 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
     ...checkReply(lean ? expandChanges(response.parsed_output) : response.parsed_output, { numbers, context, utterance, show }),
     sent: fresh, // the new stretch as Claude was given it, with long numbers hidden
   };
+}
+
+// A visit is starting: opens the connection to Claude and makes sure the instructions are in its
+// cache, so the first stretch waits for neither. It asks for a single token with the
+// instructions and answer format of the reply format in use, in fast mode, as those make the
+// cache entry a stretch reads. It is one request and is never sent again, by the library or at
+// standard speed, so each warm-up the server counts is exactly one request to Claude.
+export async function warmUp({ format = process.env.EXTRACT_FORMAT } = {}) {
+  const { system, output } = replyFormat(format);
+  return claude().messages.create({ model: MODEL, max_tokens: 1, speed: 'fast', system, output_config: output, messages: [{ role: 'user', content: '{}' }] }, { maxRetries: 0 });
 }
 
 // Reads Claude's reply a piece at a time as it is written, and hands `found` each answer

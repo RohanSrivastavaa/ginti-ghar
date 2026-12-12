@@ -394,3 +394,81 @@ test('When Sarvam is busy and a full second of speech budget is there, the clip 
   const { limited } = await (await request('/api/config')).json();
   assert.deepEqual(limited, ['speech']);
 });
+
+test('The configuration offers the words of each turn with its voiceprints only when Sarvam is there to fetch them.', async (t) => {
+  const sarvam = await startSarvam(t, [heardWords]);
+  const withSarvam = await (await (await startServer(t, '0', null, sarvam.url))('/api/config')).json();
+  assert.equal(withSarvam.voiceWords, withSarvam.voice); // voices are told apart where their models are installed
+  const without = await (await (await startServer(t))('/api/config')).json();
+  assert.equal(without.voiceWords, false);
+});
+
+const warm = { method: 'POST' };
+
+test('When a visit starts, the phone hears back at once, Sarvam is opened with no audio, and Claude is asked for one token with the instructions and answer format of a stretch.', async (t) => {
+  const claude = await startClaude(t, claudeReply, { holdPlain: true });
+  const sarvam = await startSarvam(t, [{ status: 405, body: { detail: 'Method Not Allowed' } }]);
+  const request = await startServer(t, '0', claude.url, sarvam.url);
+  assert.equal((await request('/api/warm', warm)).status, 204);
+  await until(() => claude.requests.length === 1 && sarvam.requests.length === 1, 'the warm-up did not reach Claude and Sarvam');
+  claude.release(); // Claude was still holding its reply when the phone heard back
+  const [warmUp] = claude.requests;
+  assert.equal(warmUp.max_tokens, 1);
+  assert.equal(warmUp.speed, 'fast');
+  assert.equal((await request('/api/extract', asJson(stretch))).status, 200);
+  const stretchRequest = claude.requests[1];
+  assert.equal(stretchRequest.speed, 'fast');
+  assert.equal(warmUp.model, stretchRequest.model);
+  // The same instructions and answer format make the same cache entry, so the stretch reads what the warm-up wrote.
+  assert.deepEqual(warmUp.system, stretchRequest.system);
+  assert.deepEqual(warmUp.output_config, stretchRequest.output_config);
+});
+
+test('A warm-up counts against the Claude budget, and none is sent once the budget is used up.', async (t) => {
+  const claude = await startClaude(t, claudeReply);
+  const request = await startServer(t, '0', claude.url, null, { VISITOR_CLAUDE_REQUESTS: '1' });
+  assert.equal((await request('/api/warm', warm)).status, 204);
+  await until(() => claude.requests.length === 1, 'the warm-up never reached Claude');
+  await assertError(await request('/api/extract', asJson(stretch)), 429, 'limit_reached');
+  assert.equal((await request('/api/warm', warm)).status, 204);
+  await delay(200);
+  assert.equal(claude.requests.length, 1);
+});
+
+test('Without keys, a warm-up does nothing and the phone hears back at once.', async (t) => {
+  const request = await startServer(t);
+  assert.equal((await request('/api/warm', warm)).status, 204);
+});
+
+// A stand-in that answers every request with `body` and counts the connections opened to it.
+// Like Claude and Sarvam, it does not say how long it keeps an idle connection open.
+async function startCounting(t, body, status = 200) {
+  const counting = { connections: 0, requests: 0 };
+  const server = createHttpServer(async (req, res) => {
+    for await (const chunk of req);
+    counting.requests += 1;
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  });
+  server.keepAliveTimeout = 0; // keeps connections open and sends no Keep-Alive header
+  server.on('connection', () => { counting.connections += 1; });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  counting.url = `http://127.0.0.1:${server.address().port}`;
+  return counting;
+}
+
+test('Requests to Claude and to Sarvam more than four seconds apart go over the connection already open.', async (t) => {
+  // Node's own fetch closes a connection that has been idle for 4 seconds.
+  const claude = await startCounting(t, { id: 'msg_made_up', type: 'message', role: 'assistant', model: 'claude-fable-5-2', content: [{ type: 'text', text: '{' }], stop_reason: 'max_tokens', stop_sequence: null, usage: { input_tokens: 8, output_tokens: 1 } });
+  const sarvam = await startCounting(t, { detail: 'Method Not Allowed' }, 405);
+  const request = await startServer(t, '0', claude.url, sarvam.url);
+  await request('/api/warm', warm);
+  await until(() => claude.requests === 1 && sarvam.requests === 1, 'the first warm-up did not reach Claude and Sarvam');
+  await delay(4500);
+  await request('/api/warm', warm);
+  await until(() => claude.requests === 2 && sarvam.requests === 2, 'the second warm-up did not reach Claude and Sarvam');
+  assert.equal(claude.connections, 1);
+  assert.equal(sarvam.connections, 1);
+});

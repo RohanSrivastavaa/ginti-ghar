@@ -99,14 +99,34 @@ export function nameVoices(known, speakers, persons) {
 // turn inside a longer one: in a phone number said slowly in a quiet room it found the whole
 // number and, inside it, its first digit. So a join never makes a turn shorter, and a turn
 // wholly inside the one before it is not sent again, as its sound is already in that one.
+// When the server sent the words of each turn (/api/voiceprint?words=1), a joined turn whose
+// turns all came with their words has them in `heard`, one { text, language, seconds } for
+// each turn in it, leaving out a turn wholly inside the one before, as the server does. A
+// joined turn without `heard`, or with `heard` null, still has to be sent for its words.
 export function joinTurns(turns, voices) {
   const joined = [];
+  const words = (turn) => ({ text: turn.text, language: turn.language, seconds: turn.end - turn.start });
   turns.forEach((turn, i) => {
     const last = joined.at(-1);
-    if (last && (last.voice === voices[i] || turn.end <= last.end)) last.end = Math.max(last.end, turn.end);
-    else joined.push({ start: turn.start, end: turn.end, voice: voices[i] });
+    if (last && (last.voice === voices[i] || turn.end <= last.end)) {
+      if (turn.end > last.end && 'heard' in last) last.heard = last.heard && 'text' in turn ? [...last.heard, words(turn)] : null;
+      last.end = Math.max(last.end, turn.end);
+    } else joined.push({ start: turn.start, end: turn.end, voice: voices[i], ...('text' in turn && { heard: [words(turn)] }) });
   });
   return joined;
+}
+
+// The words of a joined turn from those the server sent with the clip's turns, as { text,
+// language }, or null when the turn has to be sent for its words by itself. A turn shorter
+// than `short` seconds gives the speech service too little to tell the language from (a
+// two-second Bhojpuri line came back in Gujarati letters), and the server sent it without
+// a language. So once a voice's language is known, its short turns stand only if they came
+// back in that language. `language` is what this voice is heard speaking, from its longest
+// turn here if that is long enough to tell, else null.
+export function wordsHeard(heard, known, short) {
+  if (!heard?.length || (known && heard.some((piece) => piece.seconds < short && piece.language !== known))) return null;
+  const longest = heard.reduce((a, b) => (b.seconds > a.seconds ? b : a));
+  return { text: heard.map((piece) => piece.text).filter(Boolean).join(' '), language: longest.seconds >= short ? longest.language || null : null };
 }
 
 // The voice heard longest in some lines of the conversation, as its place in the known
