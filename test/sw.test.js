@@ -6,31 +6,43 @@ import vm from 'node:vm';
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
 // Runs public/sw.js through install and activate, with a stand-in for the browser's caches that
-// starts with `before` ({ cache name: { path: contents } }). Returns every cache it leaves, the
-// same way, and the name of the one this version uses.
-async function runWorker(before = {}) {
+// starts with `before` ({ cache name: { path: contents } }), and for the network (`network` answers
+// a path). Returns every cache it leaves, the same way, and the name of the one this version uses.
+// `ask(path)` then asks the worker for a page or file, and `timers` holds the timers it set.
+async function runWorker(before = {}, network = () => new Promise(() => {})) {
+  const pathOf = (request) => (typeof request === 'string' ? request : new URL(request.url).pathname);
   const stored = new Map(Object.entries(before).map(([name, files]) => [name, new Map(Object.entries(files))]));
   const open = async (name) => {
     if (!stored.has(name)) stored.set(name, new Map());
     const files = stored.get(name);
     return {
       addAll: async (list) => list.forEach((path) => files.set(path, `fresh ${path}`)),
-      put: async (path, contents) => files.set(path, contents),
+      put: async (request, contents) => files.set(pathOf(request), contents),
       keys: async () => [...files.keys()],
-      match: async (path) => files.get(path),
+      match: async (request) => files.get(pathOf(request)),
     };
   };
-  const caches = { open, keys: async () => [...stored.keys()], delete: async (name) => stored.delete(name) };
+  const match = async (request) => [...stored.values()].find((files) => files.has(pathOf(request)))?.get(pathOf(request));
+  const caches = { open, match, keys: async () => [...stored.keys()], delete: async (name) => stored.delete(name) };
+  const timers = [];
+  const setTimeout = (run, ms) => timers.push({ run, ms });
+  const fetch = (request) => network(pathOf(request));
   const listeners = {};
   const self = { addEventListener: (type, listener) => { listeners[type] = listener; }, skipWaiting() {}, clients: { claim: async () => {} } };
-  vm.runInNewContext(`${read('public/sw.js')}\nself.CACHE = CACHE;`, { self, caches, location: { origin: 'http://localhost' }, URL });
+  vm.runInNewContext(`${read('public/sw.js')}\nself.CACHE = CACHE;`, { self, caches, fetch, setTimeout, location: { origin: 'http://localhost' }, URL });
   for (const type of ['install', 'activate']) {
     const waits = [];
     listeners[type]({ waitUntil: (promise) => waits.push(promise) });
     await Promise.all(waits);
   }
+  const ask = (path) => {
+    let reply;
+    listeners.fetch({ request: { url: `http://localhost${path}`, method: 'GET' }, respondWith: (promise) => { reply = promise; } });
+    return reply;
+  };
   const left = Object.fromEntries([...stored].map(([name, files]) => [name, Object.fromEntries(files)]));
-  return { left, name: self.CACHE, kept: Object.keys(left[self.CACHE]) };
+  const copyOf = (path) => stored.get(self.CACHE).get(path); // the copy kept now, after any request
+  return { left, name: self.CACHE, kept: Object.keys(left[self.CACHE]), ask, timers, copyOf };
 }
 
 // Every module app.js loads, and every module those load, as paths from the site root.
@@ -84,4 +96,27 @@ test('a file an older version kept while the app was used, such as another scree
 test('a cache this app did not make is left alone', async () => {
   const { left } = await runWorker({ 'another-app': { '/index.html': 'theirs' } });
   assert.deepEqual(left['another-app'], { '/index.html': 'theirs' });
+});
+
+test('an app file the network has not sent within about three seconds comes from the copy on the phone', async () => {
+  const { ask, timers } = await runWorker(); // the network never answers
+  const reply = ask('/app.js');
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms > 0 && timers[0].ms <= 3000, `waits ${timers[0].ms} ms`);
+  timers[0].run();
+  assert.equal(await reply, 'fresh /app.js');
+});
+
+test('an app file the network sends in time comes from the network, and the copy is updated', async () => {
+  const answer = { ok: true, body: 'network /app.js', clone() { return this; } };
+  const { ask, copyOf } = await runWorker({}, async () => answer);
+  assert.equal(await ask('/app.js'), answer);
+  await new Promise((resolve) => setImmediate(resolve)); // the copy is updated just after the reply
+  assert.equal(copyOf('/app.js'), answer);
+});
+
+test('a file outside the app shell still waits for the network, with no timer', async () => {
+  const { ask, timers } = await runWorker({ 'gintighar-v1': { '/lang/ta.json': 'old /lang/ta.json' } });
+  ask('/lang/ta.json');
+  assert.equal(timers.length, 0);
 });
