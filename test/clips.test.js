@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clipQueue, within, heldStore, finishedClips } from '../public/voiceprints.js';
+import { clipQueue, within, heldStore, finishedClips, withClaude } from '../public/voiceprints.js';
 
 const after = (ms, value, error) => new Promise((done, fail) => setTimeout(() => (error ? fail(error) : done(value)), ms));
 const passing = Object.assign(new Error('busy'), { later: true });
@@ -195,4 +195,39 @@ test('a clip that is done is never sent again, even when deleting it from the ph
   await after(1);
   assert.deepEqual(stored.map((clip) => clip.key), [2]);
   assert.deepEqual(removed, [[1], [1], [1]]);
+});
+
+test('a clip whose keeping on the phone ran past its time is never written after the clips that follow it', async () => {
+  const written = [];
+  // Keeping A on the phone is slow to start (its sound is slow to read back); B's is quick. Each
+  // write first checks it is still wanted, as the app's does (holdClip).
+  const store = (item, error, signal) => new Promise((done, fail) => setTimeout(() => {
+    if (signal.aborted) return fail(signal.reason);
+    written.push(item.name);
+    done();
+  }, item.name === 'A' ? 60 : 1));
+  const clips = clipQueue({ budget: 200, holdMs: 20, holding: () => true, hold: store, apply: () => {}, drop: () => {} });
+  clips.add({ name: 'A' }, null);
+  clips.add({ name: 'B' }, null);
+  await after(100);
+  assert.deepEqual(written, ['B']); // A was left out, and never lands behind B
+});
+
+test('a waiting clip read back stays on the phone until Claude has read it, even once its lines have left the queue', () => {
+  // fill() takes the lines out of `waiting` the moment it sends them, long before Claude answers.
+  assert.equal(withClaude({ key: 7, done: false, waiting: [], filling: true }), true);
+  assert.equal(withClaude({ key: 7, done: false, waiting: [], filling: false }), true);
+  // Its lines wait behind another stretch still with Claude: they go next.
+  assert.equal(withClaude({ key: 7, done: false, waiting: [{ held: 7 }], filling: true }), true);
+  // Claude read it (fill finished it): it may be deleted, and was.
+  assert.equal(withClaude({ key: 7, done: true, waiting: [], filling: false }), false);
+  // Claude failed for a passing reason, and its lines are back, waiting: it is taken back out and kept.
+  assert.equal(withClaude({ key: 7, done: false, waiting: [{ held: 7 }], filling: false }), false);
+});
+
+test('the clips on the phone say which are done', async () => {
+  const store = heldStore({ read: async () => [{ key: 3 }], remove: async () => {} });
+  assert.equal(store.done(3), false);
+  await store.finish([3]);
+  assert.equal(store.done(3), true);
 });

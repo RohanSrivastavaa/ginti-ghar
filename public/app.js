@@ -3,7 +3,7 @@ import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
-import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcriptOf, turnsIn, mainVoice, recorderType, TICK_MS, LOUD, clipCutter, clipQueue, within, heldStore, finishedClips, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcriptOf, turnsIn, mainVoice, recorderType, TICK_MS, LOUD, clipCutter, vadMode, clipQueue, within, heldStore, finishedClips, withClaude, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
 import { addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from './quick.js';
@@ -161,17 +161,35 @@ const stored = heldStore({
 const heldClips = () => stored.waiting();
 
 // `run` is the visit the clip was recorded in: a problem keeping it is said only while that visit is on screen.
-async function holdClip(home, clip, first, faint, run = visitRun) {
+// `signal` says the clip queue has given up on keeping it (clipQueue): it is then not written, and
+// a write already started is undone, so it can never land behind a clip recorded after it.
+async function holdClip(home, clip, first, faint, run = visitRun, signal) {
+  const stop = new AbortController();
+  const quit = () => stop.abort();
+  signal?.addEventListener('abort', quit);
+  if (signal?.aborted) quit();
+  const wanted = () => {
+    if (stop.signal.aborted) throw new Error('No longer kept.');
+  };
   try {
-    const bytes = await clip.arrayBuffer();
     await within((async () => {
+      const bytes = await clip.arrayBuffer();
+      wanted();
       const store = await clips('readwrite');
+      wanted();
+      stop.signal.addEventListener('abort', () => {
+        try {
+          store.transaction.abort();
+        } catch { /* already written, so in its place, before any clip recorded after it */ }
+      });
       store.add({ home, bytes, type: clip.type, first, faint });
       await written(store);
-    })(), STORE_MS);
+    })(), STORE_MS, stop);
     state.held[home] = (state.held[home] || 0) + 1;
   } catch {
-    if (run === visitRun) notice(t('heldFull'));
+    if (run === visitRun && !signal?.aborted) notice(t('heldFull')); // given up on, it is left out with its own notice (clipRecorded)
+  } finally {
+    signal?.removeEventListener('abort', quit);
   }
   drawTranscript(); // the start card gives way to the note about what is waiting
   render();
@@ -1677,9 +1695,9 @@ const newClips = () => clipQueue({
   holdMs: 2 * STORE_MS, // reading the clip, then writing it
   holding: (item) => !navigator.onLine || Boolean(state.held[item.home]),
   apply: (item, said) => understand(said, item.faint),
-  hold: async (item, error) => {
-    await holdClip(item.home, item.clip, item.first, item.faint, item.run);
-    if (!error && item.run === visitRun) fillHeld(); // with a connection again, the clips kept on the phone go first
+  hold: async (item, error, signal) => {
+    await holdClip(item.home, item.clip, item.first, item.faint, item.run, signal);
+    if (!error && item.run === visitRun && !signal.aborted) fillHeld(); // with a connection again, the clips kept on the phone go first
   },
   drop: (item, error) => (error.limit ? speechLimitReached() : notice(t('clipLeftOut'))),
 });
@@ -1741,11 +1759,16 @@ async function fillHeld() {
       }
       if (run !== visitRun) return;
       if (!stuck) {
+        // understand() gives back the lines it made, which went to Claude when Claude reads them.
+        const llm = state.config.llm;
         replayed = understand(said, item.faint, item.key) || [];
-        if (!state.waiting.some((line) => line.held === item.key)) finishClips([item.key], home); // nothing in it for Claude
-        else await idle(() => state.filling);
+        if (!replayed.length || !llm) finishClips([item.key], home); // nothing in it for Claude
+        // Deleted only once Claude has read it (finishedClips in fill); until then it stays on the phone.
+        else await idle(() => run === visitRun && withClaude({ key: item.key, done: stored.done(item.key), waiting: state.waiting, filling: state.filling }));
       }
       if (run !== visitRun) return; // the enumerator opened another household: the rest waits
+      // Its lines are known by the clip's key too, as Claude's voices can swap them for others (confirmVoices).
+      replayed = [...replayed, ...state.lines.filter((line) => line.held === item.key), ...state.waiting.filter((line) => line.held === item.key)];
       const replayedIds = new Set(replayed.map((line) => line.id).filter(Boolean));
       const replayedClips = new Set(replayed.map((line) => line.clip).filter(Boolean));
       const pendingReplay = state.waiting.some((line) => replayed.includes(line) || replayedIds.has(line.id) || (line.clip && replayedClips.has(line.clip)));
@@ -1812,8 +1835,8 @@ async function listenWithSarvam() {
   const type = recorderType((kind) => MediaRecorder.isTypeSupported?.(kind));
 
   let clip;
-  // Where each clip ends is clipCutter's (voiceprints.js): by the level of the room, or by the
-  // fixed levels when the safety switch is on (roomLevels).
+  // Where each clip ends is clipCutter's (voiceprints.js): by the fixed levels, or by the level
+  // of the room when ?vad=room turned it on (roomLevels).
   const cutter = clipCutter(!state.guide && !state.enumerator && !state.lines.length, Date.now(), { fixed: !roomLevels() }); // nothing said yet, so the first clip should be the introduction
   let deaf = false; // in Try it, while the phone itself is speaking: the microphone is open but takes nothing in
   const startClip = () => {
@@ -1908,21 +1931,18 @@ document.addEventListener('visibilitychange', () => {
 
 const browserListens = () => Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
-// The safety switch for finding pauses. Opening the app with ?vad=fixed goes back at once to the
-// fixed levels it used before it learned the room, and this phone remembers it; ?vad=room goes
-// back to learning the room. Read each time the mic opens.
-const switched = new URLSearchParams(location.search).get('vad');
+// How pauses are found. The fixed levels are the default. Opening the app with ?vad=room turns
+// on learning the room's level (soft talk kept), and this phone remembers it; ?vad=fixed turns
+// it off again (vadMode in voiceprints.js).
+let vad;
 try {
-  if (switched === 'fixed') localStorage.setItem('vad', 'fixed');
-  else if (switched === 'room') localStorage.removeItem('vad');
-} catch { /* no storage: the address alone decides, for this page */ }
-const roomLevels = () => {
-  try {
-    return localStorage.getItem('vad') !== 'fixed' && switched !== 'fixed';
-  } catch {
-    return switched !== 'fixed';
-  }
-};
+  vad = vadMode(new URLSearchParams(location.search).get('vad'), localStorage.getItem('vad'));
+  if (vad.remember) localStorage.setItem('vad', vad.remember);
+  else localStorage.removeItem('vad');
+} catch {
+  vad = vadMode(new URLSearchParams(location.search).get('vad'), null); // no storage: the address alone decides, for this page
+}
+const roomLevels = () => vad.room;
 
 async function toggleListening() {
   regain = null; // the enumerator has taken over the mic, so it is not opened again by itself

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clipCutter, recorderType, TICK_MS } from '../public/voiceprints.js';
+import { clipCutter, recorderType, vadMode, TICK_MS } from '../public/voiceprints.js';
 
 // Made-up microphone levels, a tick (100 ms) apart, with whether each tick is someone speaking.
 const quiet = (seconds, level = 0.001) => Array.from({ length: seconds * 10 }, () => ({ level, voice: false }));
@@ -213,6 +213,33 @@ test('with the safety switch on, every reading counts as one tick, as before, ho
   const slow = clipCutter(false, 0, { fixed: true });
   const ends = Array.from({ length: 30 }, (_, i) => slow.hear(0.1, (i + 1) * 1000).end);
   assert.equal(ends.findIndex(Boolean), 24); // at 25 s
+});
+
+test('fixed levels are the default; ?vad=room turns room mode on and is remembered, and ?vad=fixed turns it off', () => {
+  assert.deepEqual(vadMode(null, null), { room: false, remember: null });
+  assert.deepEqual(vadMode('room', null), { room: true, remember: 'room' });
+  assert.deepEqual(vadMode(null, 'room'), { room: true, remember: 'room' }); // a reload keeps it
+  assert.deepEqual(vadMode('fixed', 'room'), { room: false, remember: null });
+  assert.deepEqual(vadMode(null, 'fixed'), { room: false, remember: null }); // what an earlier copy kept for "fixed" is simply the default now
+  assert.deepEqual(vadMode('loud', null), { room: false, remember: null });
+});
+
+// The review's two further sequences.
+test('soft talk carrying straight on from loud speech counts as speech, so the clip is not cut in the middle of it', () => {
+  // A 0.055 phrase from 1 to 4 s, then a 0.012 tail straight after it until 7 s.
+  const ticks = [...quiet(1), ...Array.from({ length: 30 }, () => ({ level: 0.055, voice: true })), ...Array.from({ length: 30 }, () => ({ level: 0.012, voice: true })), ...quiet(3)];
+  const { kept, dropped } = cut(ticks);
+  assert.deepEqual(kept.map((end) => end.at), [7.5]);
+  assert.equal(dropped, 0);
+});
+
+test('in a room just under the soft level, someone talking only a little above it is still kept', () => {
+  // The room at 0.0045 for 5 s, then a sustained 0.007 for 4 s, then the room again.
+  const ticks = [...quiet(5, 0.0045), ...Array.from({ length: 40 }, () => ({ level: 0.007, voice: true })), ...quiet(3, 0.0045)];
+  const { kept, dropped } = cut(ticks);
+  assert.equal(dropped, 0);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].faint, true);
 });
 
 test('a recording is made as Opus in WebM where the browser can, else as MP4', () => {

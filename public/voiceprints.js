@@ -196,8 +196,17 @@ const ROOM_NEEDS = 10;        // quiet moments before the room's level is known
 const ROOM_RISE = 1.5;        // once known, the room's level rises at most this much
 const ROOM_RISE_MS = 5000;    // in this long (it falls as fast as it likes)
 const ROOM_LEAST = 0.0005;    // the quietest room there is, so the level can rise again from it
-const FAINT_OVER = 2;         // soft talk is at least this many times as loud as the room, and at least FAINT
-const SOFT_MIN_MS = 300;      // a clip with this much soft talk and nothing louder is sent, marked as hard to hear
+const FAINT_OVER = 1.5;       // soft talk is at least this many times as loud as the room, and at least FAINT: low, so that talk only a little above a room just under FAINT is still heard
+const SOFT_MIN_MS = 300;      // a clip with this much soft talk and nothing louder is sent, marked as hard to hear; and this much in a row is someone talking
+
+// Whether clips are cut by the room's level (room mode) or by the fixed levels, the default.
+// `asked` is ?vad= in the address, `remembered` what this phone kept from an earlier one, and
+// `remember` what it keeps now: ?vad=room turns room mode on and is remembered, ?vad=fixed
+// turns it off again.
+export function vadMode(asked, remembered) {
+  const room = asked === 'room' || (asked !== 'fixed' && remembered === 'room');
+  return { room, remember: room ? 'room' : null };
+}
 
 // Decides, a tick at a time, where the microphone's clips end. `first` is true when nothing has
 // been said yet, so the first clip should be the introduction, and `now` is the time in ms.
@@ -210,12 +219,13 @@ const SOFT_MIN_MS = 300;      // a clip with this much soft talk and nothing lou
 // restart(now) starts a clip afresh, and room() is the room's level as learned (null until known).
 // With `fixed`, it works exactly as the app did before the room was learned: fixed levels, every
 // reading counted as one tick, soft talk counted as a pause, and a clip with no loud speech in it
-// dropped. That is the safety switch.
+// dropped. That is the default; the room is learned only when ?vad=room asks for it (vadMode).
 export function clipCutter(first, now, { fixed = false } = {}) {
   const noise = []; // the latest quiet moments of the room on its own
   let room = null;
   let lastSpeech = -Infinity;
   let faintFor = 0; // soft talk since the last speech, across clips
+  let softRun = 0;  // soft talk in a row, up to now
   let clip;
   const restart = (at) => { clip = { startedAt: at, at, spoke: false, soft: 0, softAll: 0, quietFor: 0, faint: false }; };
   restart(now);
@@ -245,6 +255,7 @@ export function clipCutter(first, now, { fixed = false } = {}) {
       const faintAt = Math.max(FAINT, (fixed ? 0 : room ?? 0) * FAINT_OVER);
       const heard = deaf ? 'quiet' : level > LOUD ? 'speech' : level > faintAt ? 'faint' : 'quiet';
       if (heard === 'speech') lastSpeech = at;
+      softRun = heard === 'faint' ? softRun + ms : 0;
       if (!fixed && !deaf && heard === 'quiet') learn(level, at, ms);
       if (heard === 'speech') {
         Object.assign(clip, { spoke: true, quietFor: 0, soft: 0 });
@@ -256,11 +267,12 @@ export function clipCutter(first, now, { fixed = false } = {}) {
         if (fixed) clip.quietFor += ms; // soft sound counts towards a pause, as it always did
         else {
           clip.softAll += ms;
-          // After someone spoke up in this clip, soft sound is what the room leaves behind, such as
-          // babble the phone's own noise control lets through, and counts towards the pause, as it
-          // always did. In a clip of soft talk alone it is the talk, so the clip waits for a real
-          // pause, and is kept: a soft speaker is never dropped, nor cut while they talk.
-          clip.quietFor = clip.spoke ? clip.quietFor + ms : 0;
+          // After someone spoke up in this clip, a moment of soft sound is what the room leaves
+          // behind, such as babble the phone's own noise control lets through, and counts towards
+          // the pause, as it always did. Soft talk that goes on (SOFT_MIN_MS in a row), or soft talk
+          // in a clip of soft talk alone, is the talk, so the clip waits for a real pause, and is
+          // kept: a soft speaker is never dropped, nor cut while they talk.
+          clip.quietFor = clip.spoke && softRun < SOFT_MIN_MS ? clip.quietFor + ms : 0;
         }
       } else {
         clip.quietFor += ms;
@@ -307,7 +319,8 @@ export function within(work, ms, stop) {
 //   (holding), so a later clip never reaches the sheet before an earlier one.
 // - it ran past its budget, or failed for good: drop(item, error), and the rest go on, so one
 //   stuck clip never holds up the ones after it. So is a clip whose keeping on the phone has not
-//   finished in `holdMs`, and a clip one of these steps failed on by itself.
+//   finished in `holdMs` (hold's signal then tells it not to write it), and a clip one of these
+//   steps failed on by itself.
 // Work for a clip past its budget, or kept on the phone instead, is stopped (its signal). end()
 // stops the queue when the visit changes: the work still on its way is stopped too, and nothing
 // more is applied, held or dropped.
@@ -316,8 +329,9 @@ export function clipQueue({ apply, hold, drop, holding, budget, holdMs = budget 
   let running = false;
   let ended = false;
   const keep = async (item, error) => {
+    const stop = new AbortController(); // past holdMs, the clip must not be written at all: it would land behind the clips after it
     try {
-      await within(hold(item, error), holdMs);
+      await within(hold(item, error, stop.signal), holdMs, stop);
     } catch (failed) {
       if (!ended) await drop(item, failed);
     }
@@ -389,8 +403,16 @@ export function heldStore({ read, remove }) {
       for (const key of keys) done.add(key);
       return sweep(keys);
     },
+    done: (key) => done.has(key),
   };
 }
+
+// Whether a waiting clip read back into the conversation (fillHeld), whose lines went to Claude,
+// is still with Claude: not `done` (read, or left out for good), and none of its lines (`held`,
+// its key) back in `waiting` after a passing failure. Lines leave `waiting` the moment they are
+// sent, long before Claude answers, so that alone says nothing. While another stretch is with
+// Claude (`filling`), lines still waiting go next. Until it is done, the clip stays on the phone.
+export const withClaude = ({ key, done, waiting, filling }) => filling || (!done && !waiting.some((line) => line.held === key));
 
 // The clips kept on the phone that a stretch just sent to Claude has finished: those with a line
 // in `batch` (its `held`, the clip's key) and none still `waiting`. A long clip can go in two.
