@@ -125,18 +125,22 @@ export function looksWrong(field, value) {
 // A language model can produce a digit nobody said. So a number is only trusted when
 // its digits can be found, in order and together, in what was heard. Speech to text
 // usually writes spoken digits as digits ("mobile 9876543210"). When it writes them as
-// words, in Hindi, Punjabi or English, one digit at a time, these are read as digits too.
+// words, in Hindi, Punjabi, Kannada or English, one digit at a time, these are read as digits too.
+// The Roman spellings of Kannada 6 and 7 are left out because they are everyday words in
+// other languages: "aaru" is "who" in Malayalam, "aru" is "and" in Assamese, and "elu" or
+// "yelu" is also "get up". Their Kannada spellings (ಆರು, ಏಳು) are always read, even though ಏಳು
+// also means "get up": a stray digit next to a number can only hide it or turn it red.
 const DIGIT_WORDS = [
-  ['zero', 'oh', 'shunya', 'शून्य', 'ज़ीरो', 'जीरो', 'सिफ़र', 'सिफर', 'ਸਿਫ਼ਰ', 'ਸਿਫਰ', 'ਜ਼ੀਰੋ', 'ਜੀਰੋ'],
-  ['one', 'ek', 'एक', 'वन', 'ਇੱਕ', 'ਇਕ'],
-  ['two', 'do', 'दो', 'टू', 'ਦੋ'],
-  ['three', 'teen', 'तीन', 'थ्री', 'ਤਿੰਨ'],
-  ['four', 'char', 'chaar', 'चार', 'फ़ोर', 'फोर', 'ਚਾਰ'],
-  ['five', 'paanch', 'panch', 'पाँच', 'पांच', 'फ़ाइव', 'फाइव', 'ਪੰਜ'],
-  ['six', 'chhah', 'chhe', 'छह', 'छः', 'छे', 'सिक्स', 'ਛੇ'],
-  ['seven', 'saat', 'सात', 'सेवन', 'ਸੱਤ'],
-  ['eight', 'aath', 'आठ', 'एट', 'ਅੱਠ', 'ਅਠ'],
-  ['nine', 'nau', 'नौ', 'नाइन', 'ਨੌਂ', 'ਨੌ'],
+  ['zero', 'oh', 'shunya', 'शून्य', 'ज़ीरो', 'जीरो', 'सिफ़र', 'सिफर', 'ਸਿਫ਼ਰ', 'ਸਿਫਰ', 'ਜ਼ੀਰੋ', 'ਜੀਰੋ', 'ಸೊನ್ನೆ', 'ಶೂನ್ಯ', 'ಜೀರೋ', 'ಝೀರೋ', 'sonne'],
+  ['one', 'ek', 'एक', 'वन', 'ਇੱਕ', 'ਇਕ', 'ಒಂದು', 'ondu'],
+  ['two', 'do', 'दो', 'टू', 'ਦੋ', 'ಎರಡು', 'eradu'],
+  ['three', 'teen', 'तीन', 'थ्री', 'ਤਿੰਨ', 'ಮೂರು', 'mooru'],
+  ['four', 'char', 'chaar', 'चार', 'फ़ोर', 'फोर', 'ਚਾਰ', 'ನಾಲ್ಕು', 'ನಾಕು', 'naalku', 'nalku'],
+  ['five', 'paanch', 'panch', 'पाँच', 'पांच', 'फ़ाइव', 'फाइव', 'ਪੰਜ', 'ಐದು', 'ಅಯ್ದು', 'aidu'],
+  ['six', 'chhah', 'chhe', 'छह', 'छः', 'छे', 'सिक्स', 'ਛੇ', 'ಆರು'],
+  ['seven', 'saat', 'सात', 'सेवन', 'ਸੱਤ', 'ಏಳು'],
+  ['eight', 'aath', 'आठ', 'एट', 'ਅੱਠ', 'ਅਠ', 'ಎಂಟು', 'entu', 'yentu'],
+  ['nine', 'nau', 'नौ', 'नाइन', 'ਨੌਂ', 'ਨੌ', 'ಒಂಬತ್ತು', 'ಒಂಭತ್ತು', 'ombattu', 'ombathu'],
 ];
 // Hindi has one word for every number from 10 to 99, and a mobile number is often said
 // in pairs that way: "अठानवे छिहत्तर ..." is 98 76 ... Each of these words is two digits.
@@ -240,7 +244,16 @@ const DIGIT_OF = new Map(DIGIT_WORDS.flatMap((words, digit) => words.map((word) 
 const PAIR_OF = new Map(Object.entries(PAIR_WORDS).flatMap(([pair, words]) => words.map((word) => [word.normalize('NFC'), pair])));
 const TEENS = ['ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+// Roman Kannada digit words never pair with an English tens word: "ninety ondu" is 90, then 1.
+const KANNADA_ROMAN = ['sonne', 'ondu', 'eradu', 'mooru', 'naalku', 'nalku', 'aidu', 'entu', 'yentu', 'ombattu', 'ombathu'];
 const REPEATS = { double: 2, डबल: 2, triple: 3, ट्रिपल: 3 };
+// Every script keeps its digits 0 to 9 as ten letters in a row, so a digit is worth how many
+// digits come before it in that row: ९, ੯, ৯ and ೯ are all 9.
+const plainDigit = (digit) => {
+  let before = 0;
+  for (let code = digit.codePointAt(0) - 1; /\p{Nd}/u.test(String.fromCodePoint(code)); code -= 1) before += 1;
+  return String(before % 10);
+};
 
 // Every number said in a stretch of talk, in order: its digits, and where its words start
 // and end in the text. Voice labels such as "[family 2]" are left out, so their numbers do
@@ -250,7 +263,7 @@ function numbersSaid(text) {
   const labels = [...source.matchAll(/\[[^\]]*\]/g)].map((m) => [m.index, m.index + m[0].length]);
   const words = [...source.matchAll(/[\p{L}\p{M}\p{N}]+/gu)]
     .filter((m) => !labels.some(([from, to]) => m.index >= from && m.index < to))
-    .map((m) => ({ word: m[0].normalize('NFC').toLowerCase().replace(/[०-९]/g, (d) => '०१२३४५६७८९'.indexOf(d)), start: m.index, end: m.index + m[0].length }));
+    .map((m) => ({ word: m[0].normalize('NFC').toLowerCase().replace(/\p{Nd}/gu, plainDigit), start: m.index, end: m.index + m[0].length }));
   const out = [];
   let times = 1; // "double seven" is 77
   let from = null; // where "double" started
@@ -264,7 +277,7 @@ function numbersSaid(text) {
     else if (TENS.includes(word)) {
       // "ninety eight" is 98, and "ninety" by itself is 90
       const unit = DIGIT_OF.get(words[i + 1]?.word);
-      const pair = unit && unit !== '0' && /^[a-z]+$/.test(words[i + 1].word);
+      const pair = unit && unit !== '0' && /^[a-z]+$/.test(words[i + 1].word) && !KANNADA_ROMAN.includes(words[i + 1].word);
       said = `${TENS.indexOf(word) + 2}${pair ? unit : '0'}`;
       if (pair) i += 1;
     } else if (REPEATS[word]) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { numberHider, hasMarker, digitsHeard, numberWasHeard } from '../public/schema.js';
+import { numberHider, hasMarker, digitsHeard, numberWasHeard, looksWrong, FIELDS } from '../public/schema.js';
 
 test('a long number is hidden and comes back exactly', () => {
   const numbers = numberHider();
@@ -178,4 +178,122 @@ test('a number said in pairs or in Punjabi can be checked against the sheet', ()
   assert.ok(numberWasHeard('9876543210', heard));
   assert.ok(!numberWasHeard('9876543211', heard)); // one digit nobody said
   assert.ok(numberWasHeard('9876543210', 'ਨੌਂ ਅੱਠ ਸੱਤ ਛੇ ਪੰਜ ਚਾਰ ਤਿੰਨ ਦੋ ਇੱਕ ਸਿਫ਼ਰ'));
+});
+
+// Kept on purpose: "oh" is always a zero, so a number is never shown because an "oh" was left out.
+// The price is that an "Oh," just before a number joins it, and the number turns red for its length.
+test('"oh" is always read as a zero, so "Oh, 9876543210" is hidden whole and turns red for its eleven digits', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('Oh, 9876543210'), '<number 1: 11 digits>');
+  assert.ok(looksWrong(FIELDS.find((f) => f.key === 'mobile'), numbers.restore('<number 1: 11 digits>')));
+  assert.equal(digitsHeard('nine eight seven six five four three two one oh'), '9876543210');
+  assert.equal(digitsHeard('nine eight double oh one'), '98001');
+});
+
+test('digits written in any Indian script are read as the same digits', () => {
+  const scripts = {
+    Gurmukhi: '੯੮੭੬੫੪੩੨੧੦',
+    Bengali: '৯৮৭৬৫৪৩২১০',
+    Gujarati: '૯૮૭૬૫૪૩૨૧૦',
+    Odia: '୯୮୭୬୫୪୩୨୧୦',
+    Tamil: '௯௮௭௬௫௪௩௨௧௦',
+    Telugu: '౯౮౭౬౫౪౩౨౧౦',
+    Kannada: '೯೮೭೬೫೪೩೨೧೦',
+    Malayalam: '൯൮൭൬൫൪൩൨൧൦',
+    'Ol Chiki': '᱙᱘᱗᱖᱕᱔᱓᱒᱑᱐',
+    'Meetei Mayek': '꯹꯸꯷꯶꯵꯴꯳꯲꯱꯰',
+    Urdu: '۹۸۷۶۵۴۳۲۱۰',
+  };
+  for (const [script, number] of Object.entries(scripts)) {
+    assert.equal(digitsHeard(number), '9876543210', script);
+    assert.ok(numberWasHeard('9876543210', `[family] ${number}`), script);
+    assert.equal(numberHider().hide(number), '<number 1: 10 digits>', script);
+  }
+});
+
+// Kept as it is on purpose: a comma can be a pause inside one number, and code cannot tell it from
+// a comma between two numbers. This test only records today's rule.
+test('numbers with only commas between them are joined, so three ages listed together are hidden as six digits', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('बच्चों की उम्र 10, 12, 14'), 'बच्चों की उम्र <number 1: 6 digits>');
+  assert.equal(numbers.restore('<number 1: 6 digits>'), '101214');
+});
+
+test('a mobile said digit by digit in Kannada is hidden as one number, and its digits count as heard', () => {
+  const heard = '[family] ನನ್ನ ಮೊಬೈಲ್ ಒಂಬತ್ತು ಎಂಟು ನಾಲ್ಕು ಐದು ಸೊನ್ನೆ, ಒಂದು ಎರಡು ಮೂರು ಆರು ಏಳು';
+  const numbers = numberHider();
+  assert.equal(numbers.hide(heard), '[family] ನನ್ನ ಮೊಬೈಲ್ <number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9845012367');
+  assert.ok(numberWasHeard('9845012367', heard));
+  assert.equal(digitsHeard('ಸೊನ್ನೆ ಶೂನ್ಯ ನಾಕು ಅಯ್ದು ಒಂಭತ್ತು'), '00459'); // other common spellings
+});
+
+test('a mobile said digit by digit in Roman Kannada is hidden as one number, and its digits count as heard', () => {
+  const heard = 'nanna mobile Ombattu entu naalku aidu sonne, ondu eradu mooru nalku ombattu';
+  const numbers = numberHider();
+  assert.equal(numbers.hide(heard), 'nanna mobile <number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9845012349');
+  assert.ok(numberWasHeard('9845012349', heard));
+});
+
+test('a mobile written in Kannada numerals is hidden as one number, and its digits count as heard', () => {
+  const heard = '[family] ನನ್ನ ಮೊಬೈಲ್ ೯೮೪೫೦ ೧೨೩೪೫';
+  const numbers = numberHider();
+  assert.equal(numbers.hide(heard), '[family] ನನ್ನ ಮೊಬೈಲ್ <number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9845012345');
+  assert.ok(numberWasHeard('9845012345', heard));
+});
+
+test('a Kannada sentence with one small number in it is left for Claude', () => {
+  const numbers = numberHider();
+  for (const text of ['ನನಗೆ ಮೂರು ಮಕ್ಕಳು', 'ಅವರ ವಯಸ್ಸು 54 ವರ್ಷ', 'ಅವರ ವಯಸ್ಸು ೫೪ ವರ್ಷ', 'nanage eradu makkalu']) assert.equal(numbers.hide(text), text);
+  assert.equal(numbers.count(), 0);
+});
+
+test('Roman words that mean six or seven in Kannada but are everyday words elsewhere are not read as numbers', () => {
+  assert.equal(digitsHeard('aaru vannu? deuta aru maa. elu, yelu'), '');
+});
+
+test('a number that starts with a spoken "oh" keeps it as a zero, so a six digit number said that way is still hidden', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('oh one two three four five'), '<number 1: 6 digits>');
+  assert.equal(numbers.restore('<number 1: 6 digits>'), '012345');
+  assert.equal(numbers.hide('ration card oh 12345'), 'ration card <number 1: 6 digits>');
+  assert.equal(numbers.hide('Oh, one, two, three, four, five'), '<number 1: 6 digits>'); // without the "oh" it would be too short to hide
+  assert.equal(numbers.hide('Oh, one two three four five six'), '<number 2: 7 digits>');
+  assert.equal(numbers.restore('<number 2: 7 digits>'), '0123456');
+});
+
+// ಏಳು also means "get up". It is read as seven wherever it is: a stray seven next to a number can
+// only hide that number or turn it red, while a seven left out could show a number to Claude.
+test('ಏಳು is always read as seven, so a number said with it is hidden whole', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('98765 ಏಳು'), '<number 1: 6 digits>');
+  assert.equal(numbers.hide('ಮೊಬೈಲ್ ಏಳು 987654321'), 'ಮೊಬೈಲ್ <number 2: 10 digits>');
+  assert.equal(numbers.restore('<number 2: 10 digits>'), '7987654321');
+  assert.equal(numbers.hide('ಮನೆ 12345, ಏಳು ಬೇಗ'), 'ಮನೆ <number 3: 6 digits> ಬೇಗ'); // "get up" beside a house number hides it too
+  assert.equal(digitsHeard('ಆರು ಏಳು'), '67');
+});
+
+test('an English tens word never pairs with a Roman Kannada unit', () => {
+  assert.equal(digitsHeard('ninety ondu'), '901');
+  assert.equal(digitsHeard('ninety. ondu'), '901');
+  assert.equal(digitsHeard('ninety-eight'), '98');
+});
+
+test('an English tens word pairs with the English or Hindi unit after it, whatever is between them, as on main', () => {
+  assert.equal(digitsHeard('ninety ek'), '91');
+  assert.equal(digitsHeard('ninety. ek'), '91');
+  assert.equal(digitsHeard('ninety. one'), '91');
+  const numbers = numberHider();
+  assert.equal(numbers.hide('ID ninety – one two three four five'), 'ID <number 1: 6 digits>');
+  assert.equal(numbers.restore('<number 1: 6 digits>'), '912345');
+});
+
+// Kept as it is on purpose, the same in every script: numbers with only spaces, commas or hyphens
+// between them are one number, so a house number said just before a year is hidden with it.
+test('a house number followed by a year is joined and hidden the same way in every script', () => {
+  for (const text of ['house 12 1990', 'घर १२ १९९०', 'ਘਰ ੧੨ ੧੯੯੦', 'ಮನೆ ೧೨ ೧೯೯೦']) {
+    assert.equal(numberHider().hide(text).split(' ').slice(1).join(' '), '<number 1: 6 digits>', text);
+  }
 });
