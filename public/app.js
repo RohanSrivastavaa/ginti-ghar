@@ -5,6 +5,7 @@ import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn 
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
 import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
+import { scheduleHtml } from './schedule.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -2140,15 +2141,14 @@ async function start() {
 $('printBtn').addEventListener('click', () => window.print());
 // The census schedule (schedule.js): the 40 items of the gazette, one A4 page per person, in a
 // window of its own that prints at once. The window opens on the tap itself, as a browser blocks
-// one opened later. schedule.js loads on the tap, so the app opens without it.
+// one opened later.
 const scheduleBtn = el('button');
 Object.assign(scheduleBtn, { id: 'scheduleBtn', type: 'button' });
 scheduleBtn.dataset.t = 'printSchedule';
 $('printBtn').after(scheduleBtn);
-scheduleBtn.addEventListener('click', async () => {
+scheduleBtn.addEventListener('click', () => {
   const page = window.open();
   if (!page) return;
-  const { scheduleHtml } = await import('./schedule.js');
   page.document.write(scheduleHtml({ ...state.household, persons: state.persons, enumerator: state.enumerator }));
   page.document.close();
   page.print();

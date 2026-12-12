@@ -36,25 +36,43 @@ test('every one of the 40 items appears once for each person, in order, under it
   }
 });
 
-test('an item is not applicable exactly when schema.js asks none of its questions of that person', () => {
+// An optional part, such as the stream, goes with the rest of its item.
+test('an item is not applicable exactly when schema.js asks none of its required questions of that person', () => {
   for (const person of FAMILY) {
     const asked = new Set(requiredFor(person).map((f) => f.key));
     for (const r of rows(blocks(page([person]))[0])) {
-      const fields = FIELDS.filter((f) => f.q === r.q);
-      const expected = fields.every((f) => !f.optional && !asked.has(f.key));
+      const fields = FIELDS.filter((f) => f.q === r.q && !f.optional);
+      const expected = fields.every((f) => !asked.has(f.key));
       assert.equal(r.na, expected, `${person.name}, item ${r.q}`);
       assert.equal(r.answer === '<span class="na">not applicable</span>', expected, `${person.name}, item ${r.q}`);
     }
   }
 });
 
-test('the questions for women, workers, movers, adults and those seven or older are greyed out for everyone else', () => {
+test('the questions for women, workers, movers, adults, those seven or older and those who went to school are greyed out for everyone else', () => {
   const na = (person) => rows(blocks(page([person]))[0]).filter((r) => r.na).map((r) => r.q);
-  assert.deepEqual(na(HEAD), [23, 24, 31, 32, 33]);
+  assert.deepEqual(na(HEAD), [17, 23, 24, 31, 32, 33]);
   assert.deepEqual(na(WIFE), [19, 20, 21, 22, 25, 28, 29]);
-  assert.deepEqual(na(SON), [6, 7, 28, 29, 31, 32, 33]);
-  assert.deepEqual(na(GRANDMOTHER), [19, 20, 21, 22, 25, 28, 29, 33]);
-  assert.deepEqual(na(CHILD), [6, 7, 15, 19, 20, 21, 22, 23, 24, 25, 28, 29, 31, 32, 33, 38, 40]);
+  assert.deepEqual(na(SON), [6, 7, 17, 28, 29, 31, 32, 33]);
+  assert.deepEqual(na(GRANDMOTHER), [17, 19, 20, 21, 22, 25, 28, 29, 33]);
+  assert.deepEqual(na(CHILD), [6, 7, 15, 17, 19, 20, 21, 22, 23, 24, 25, 28, 29, 31, 32, 33, 38, 40]);
+});
+
+test('the highest education and its stream are greyed out together for someone who never went to school', () => {
+  const { na, answer } = row(GRANDMOTHER, 17);
+  assert.equal(na, true);
+  assert.equal(answer, '<span class="na">not applicable</span>');
+});
+
+test('the stream is not applicable below class 11, and is asked from class 11 up', () => {
+  const stream = (education_level) => row({ ...WIFE, education_level }, 17).answer.match(/Stream:<\/i> (.*?)<\/span>$/)[1];
+  for (const level of ['Pre-primary', 'Class 8', 'Class 10', 'Class 10 (studying in Class 11)']) {
+    assert.equal(stream(level), '<span class="na">not applicable</span>', level);
+  }
+  for (const level of ['Class 11', 'Class 12', 'Graduate', 'Diploma']) {
+    assert.equal(stream(level), '<span class="blank">–</span>', level);
+  }
+  assert.match(row({ ...WIFE, education_level: 'Graduate', education_stream: 'commerce' }, 17).answer, /Stream:<\/i> commerce/);
 });
 
 test('a part of an item that does not apply is greyed out on its own, next to the parts that do', () => {
@@ -74,6 +92,15 @@ test('an answer the app was not sure of is marked to check, in red and in words'
   assert.match(row(person, 4).answer, /<span class="check">74 <b>to check<\/b><\/span>/);
   assert.equal(row(person, 9).answer.includes('to check'), false);
   assert.equal(row(WIFE, 4).answer.includes('to check'), false);
+});
+
+test('a number with the wrong count of digits is marked to check, as it is red on the sheet', () => {
+  const person = { ...HEAD, mobile: '987654321', aadhaar: '23456789012' };
+  assert.match(row(person, 36).answer, /<span class="check">987654321 <b>to check<\/b><\/span>/);
+  assert.match(row(person, 37).answer, /<span class="check">XXXX XXXX 9012 <b>to check<\/b><\/span>/);
+  const right = { ...HEAD, mobile: '9876543210', aadhaar: '234567890124' };
+  assert.equal(row(right, 36).answer, '9876543210');
+  assert.equal(row(right, 37).answer, 'XXXX XXXX 0124');
 });
 
 test('an approved member is marked approved, and one not yet approved says so', () => {
@@ -111,6 +138,16 @@ test('the header gives the house numbers as entered, the date and the enumerator
 test('every person ends with the line that says this is a practice copy, not an official record', () => {
   for (const block of blocks(page(FAMILY))) assert.ok(block.includes(FOOTER));
   assert.ok(page([]).includes(`<p class="footer">${FOOTER}</p>`));
+});
+
+// A browser prints a table's head and foot again on every page the table runs onto.
+test('a person whose answers run onto a second page has their name and the practice line on that page too', () => {
+  blocks(page(FAMILY)).forEach((block, i) => {
+    const [head] = block.match(/<thead>.*?<\/thead>/s);
+    const [foot] = block.match(/<tfoot>.*?<\/tfoot>/s);
+    assert.ok(head.includes(`Person ${i + 1} of 5 · ${FAMILY[i].name}`));
+    assert.ok(foot.includes(FOOTER));
+  });
 });
 
 test('the schedule loads nothing from outside the page and carries no emblem or logo, so it prints with no connection', () => {

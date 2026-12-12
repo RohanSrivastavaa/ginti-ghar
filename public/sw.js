@@ -4,8 +4,8 @@
 // Every module app.js loads must be in SHELL, or a reload with no connection fails
 // (test/sw.test.js checks this).
 const PREFIX = 'gintighar-';
-const CACHE = `${PREFIX}v4`;
-const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/schema.js', '/i18n.js', '/demo.js', '/demo-kn.js', '/showcase.js', '/voiceprints.js', '/risk.js', '/risk-weights.json', '/logo.svg', '/vendor/qrcode.mjs', '/manifest.webmanifest', '/icon-192.png', '/lang/hi.json', '/lang/pa.json'];
+const CACHE = `${PREFIX}v5`;
+const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/schema.js', '/i18n.js', '/demo.js', '/demo-kn.js', '/showcase.js', '/voiceprints.js', '/risk.js', '/risk-weights.json', '/schedule.js', '/logo.svg', '/vendor/qrcode.mjs', '/manifest.webmanifest', '/icon-192.png', '/lang/hi.json', '/lang/pa.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));

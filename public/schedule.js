@@ -3,7 +3,7 @@
 // whole HTML page comes out, with its styles inside it, so it opens and prints with no
 // connection. It carries no emblem or logo, and every person's page says it is a practice
 // copy, so it is never taken for the official form.
-import { FIELDS, needsReview, maskAadhaar } from './schema.js';
+import { FIELDS, needsReview, looksWrong, maskAadhaar } from './schema.js';
 
 // The title of each item as printed in the gazette (S.O. 4505(E), 14 Aug 2026; see QUESTIONS.md).
 export const TITLES = [
@@ -55,23 +55,36 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const escape = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const filled = (v) => v !== null && v !== undefined && String(v).trim() !== '';
 
+// A passed class below 11, or pre-primary. What is in brackets is being studied, not passed.
+const belowClass11 = (level) => {
+  const passed = String(level ?? '').split('(')[0];
+  const found = passed.match(/\bclass\s*(\d{1,2})\b/i);
+  return /\bpre-?\s?primary\b/i.test(passed) || (Boolean(found) && Number(found[1]) < 11);
+};
+// The stream (17b) is optional on the sheet, so schema.js gives it no `when`. The gazette asks
+// it with 17a, and only of someone who has passed class 11 or above, so the schedule does too.
+const educationLevel = FIELDS.find((f) => f.key === 'education_level');
+const ITEMS = FIELDS.map((f) => (f.key === 'education_stream' ? { ...f, when: (p) => educationLevel.when(p) && !belowClass11(p.education_level) } : f));
+
 // A question that is not asked of this person shows as not applicable, in grey. An answer
 // that is there anyway still shows, as it does on the sheet: the schedule hides nothing.
 export const notApplicable = (person, field) => Boolean(field.when) && !field.when(person) && !filled(person[field.key]);
 
-// One answer as written on the schedule. An answer the app was not sure of is red and says
-// "to check" in words too, so it still shows on a black and white printer.
+// One answer as written on the schedule. An answer is red exactly when it is red on the sheet:
+// the app was not sure of it, or a number has the wrong count of digits. It says "to check" in
+// words too, so it still shows on a black and white printer.
 function answer(person, field) {
   if (notApplicable(person, field)) return '<span class="na">not applicable</span>';
   const value = field.key === 'aadhaar' ? maskAadhaar(person[field.key]) : person[field.key];
   const text = filled(value) ? escape(value) : '<span class="blank">–</span>';
-  return needsReview(person, field.key) ? `<span class="check">${text} <b>to check</b></span>` : text;
+  const red = needsReview(person, field.key) || looksWrong(field, person[field.key]);
+  return red ? `<span class="check">${text} <b>to check</b></span>` : text;
 }
 
 // An item with one field shows the answer alone. An item with more (date of birth and age,
 // mother tongue and other languages) names each part, side by side, so a person fits on one page.
 function item(person, q) {
-  const fields = FIELDS.filter((f) => f.q === q);
+  const fields = ITEMS.filter((f) => f.q === q);
   const na = fields.every((f) => notApplicable(person, f));
   const cell = na || fields.length === 1
     ? answer(person, fields[0])
@@ -79,14 +92,17 @@ function item(person, q) {
   return `<tr${na ? ' class="na"' : ''} data-q="${q}"><th scope="row">${q}</th><td>${escape(TITLES[q - 1])}</td><td>${cell}</td></tr>`;
 }
 
+// Who the person is sits in the table's head and the practice line in its foot. A person whose
+// answers run onto a second page has both printed again there, so every page says whose answers
+// they are and that it is not an official record.
 function personBlock(person, index, count) {
   const mark = person.approved ? '<span class="approved">✓ Approved</span>' : '<span class="pending">Not approved yet</span>';
   return `<section class="person">
-<h2><span>Person ${index + 1} of ${count}${filled(person.name) ? ` · ${escape(person.name)}` : ''}</span>${mark}</h2>
 <table><colgroup><col class="no"><col class="title"><col></colgroup>
-<thead><tr><th>No.</th><th>Item</th><th>Answer</th></tr></thead>
-<tbody>${TITLES.map((_, i) => item(person, i + 1)).join('')}</tbody></table>
-<p class="footer">${FOOTER}</p>
+<thead><tr class="who"><th colspan="3"><div><span role="heading" aria-level="2">Person ${index + 1} of ${count}${filled(person.name) ? ` · ${escape(person.name)}` : ''}</span>${mark}</div></th></tr>
+<tr><th>No.</th><th>Item</th><th>Answer</th></tr></thead>
+<tbody>${TITLES.map((_, i) => item(person, i + 1)).join('')}</tbody>
+<tfoot><tr><td colspan="3" class="footer">${FOOTER}</td></tr></tfoot></table>
 </section>`;
 }
 
@@ -104,8 +120,7 @@ header p { margin: 0; }
 dl { display: grid; grid-template-columns: repeat(6, auto); gap: 0; margin: 8px 0 0; border-top: 0.5pt solid #777; }
 dl div { padding: 4px 6px 0 0; }
 dt { color: #444; font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.04em; }
-dd { margin: 0; font-weight: 600; min-height: 1.3em; }
-h2 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 0 0 4px; font-size: 10.5pt; }
+dd { margin: 0; font-weight: 600; min-height: 1.3em; overflow-wrap: anywhere; }
 .approved { color: #0a6b2d; font-size: 9pt; }
 .pending { color: #555; font-size: 9pt; font-weight: 400; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
@@ -114,6 +129,8 @@ col.title { width: 57%; }
 th, td { border: 0.5pt solid #888; padding: 1.5px 5px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 thead th { white-space: nowrap; background: #eee; font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.04em; }
 tbody th { text-align: center; }
+tr.who th { border: 0; background: none; padding: 0 0 4px; font-size: 10.5pt; white-space: normal; text-transform: none; letter-spacing: 0; }
+.who div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 tr { break-inside: avoid; page-break-inside: avoid; }
 td:last-child { font-weight: 600; }
 .part { display: inline-block; margin-right: 12px; }
@@ -123,7 +140,9 @@ td:last-child { font-weight: 600; }
 .check { color: #c00; }
 .check b { border: 1pt solid #c00; border-radius: 3px; padding: 0 3px; font-size: 7.5pt; text-transform: uppercase; white-space: nowrap; }
 .footer { margin: 4px 0 18px; color: #444; font-size: 8pt; text-align: center; }
-@media print { body { padding: 0; max-width: none; } .person { padding: 0 1px; } .person + .person { break-before: page; page-break-before: always; } }
+td.footer { border: 0; padding: 4px 0 0; font-weight: 400; }
+.person { margin-bottom: 18px; }
+@media print { body { padding: 0; max-width: none; } header { padding: 6px 8px; margin-bottom: 6px; } th, td { padding-top: 1px; padding-bottom: 1px; } .person { padding: 0 1px; } .person + .person { break-before: page; page-break-before: always; } }
 @media (max-width: 520px) { body { padding: 12px; font-size: 10pt; } dl { grid-template-columns: repeat(2, 1fr); } col.title { width: 45%; } }
 `;
 
