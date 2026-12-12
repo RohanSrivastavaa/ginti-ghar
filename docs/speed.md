@@ -9,9 +9,10 @@ When someone in the family answers, how long until the answer is on the sheet, w
 
 - Claude used to send the whole reply at once, so nothing reached the sheet until the last answer was written: **2.2 to 4.5 seconds** after the stretch was sent (measured).
 - `/api/extract?stream=1` now sends each answer, already checked, as soon as Claude has written it. The first answers arrive at **1.9 to 2.7 seconds** (measured). On a long answer with 20 entries, the first answers came at 2.25 and 2.66 seconds instead of 4.40 and 4.46. On a short reply the gain is 0.2 to 0.6 seconds.
-- The phone does not use it yet. That is the next change, in `public/app.js` (below).
+- The phone uses it: `fill()` in `public/app.js` shows each answer as it comes ("In the app", below).
 - From the end of a sentence to its first answer on the sheet: about **4.5 seconds** for a short answer and **7 seconds** for a long one before, about **4 and 5.3 seconds** with streaming (estimates, good network).
-- What is left is mostly Claude's start-up (1.6 to 2.1 seconds, about 1 second of it for the answer format), speech to text (0.4 to 2 seconds), the clip going up twice, and the half-second pause that ends a clip. None of these could be cut without changing what Claude is asked or how the phone records, so each is listed under "Not done" for a decision.
+- What was left then was mostly Claude's start-up (1.6 to 2.1 seconds, about 1 second of it for the answer format), speech to text (0.4 to 2 seconds), the clip going up twice, and the half-second pause that ends a clip. Since then, most clips go up once (round 2, below), and the lean reply format, now the default, asks Claude for the answers first (below). The rest is under "Not done".
+- Two more changes are measured in their own notes: instant answers on the phone (`docs/quick.md`) and live words behind `?stt=live` (`docs/live.md`).
 - **Round 2, the same evening:**
   - A clip that is one turn of 3 seconds or more (most clips) now goes up once, not twice.
   - The server opens its connections and gets Claude ready as the mic starts.
@@ -44,7 +45,7 @@ When someone in the family answers, how long until the answer is on the sheet, w
 Notes on the table:
 
 - **The pause.** A clip is cut once the phone has heard 500 ms of quiet (`PAUSE_MS`), checked every 100 ms, and never before it is 2.5 seconds long. The first clip of a visit waits for a full second of quiet, so it holds just the introduction.
-- **The clip goes up twice.** With voiceprints on, the phone sends the clip to `/api/voiceprint`, waits for the turns, then sends the same audio again, turn by turn, to `/api/transcribe`. The two cannot run side by side on the phone, because it needs the turns to know what to send. WAV is 32 KB a second of speech. The upload speeds are examples, not measurements.
+- **The clip goes up twice.** With voiceprints on, the phone sends the clip to `/api/voiceprint`, waits for the turns, then sends the same audio again, turn by turn, to `/api/transcribe`. The two cannot run side by side on the phone, because it needs the turns to know what to send. WAV is 32 KB a second of speech. The upload speeds are examples, not measurements. Round 2 (below) sends most clips once.
 - **Sarvam** varied the most: the same 3.9-second clip took 1.68 seconds on a new connection and 0.38 seconds on the next try.
 - **The own model**: the first clip after the server starts also loads the model, 1.15 seconds.
 - **Claude** was timed with the prompt cache warm: every call read 7,762 cached tokens and wrote none. The second run left 6 seconds between calls, as in a visit, so each call opened a new connection; its first words came 0.2 seconds later on average.
@@ -64,9 +65,9 @@ From the end of a sentence to its first answer on the sheet, one voice, Sarvam, 
 Timed from the moment the stretch is sent, streamed:
 
 - **Before the first word: 1.56 to 2.08 seconds.** A one-word request to the same model in fast mode starts in 0.51 to 0.75 seconds. The same one-word request carrying the app's answer format starts in 1.52 to 1.93 seconds. So about **1 second of every call is the answer format being set up**, whatever the stretch. The size of the message matters much less: the short stretch (458 new tokens) and the number stretch (1,968) start 0.2 seconds apart.
-- **Copying out the turns: 0 to 1.0 seconds.** The answer format puts `turns` first, so Claude copies the stretch out word for word, split into questions and answers, before it writes any answer. On the long stretch that took 1.0 and 0.4 seconds.
+- **Copying out the turns: 0 to 1.0 seconds.** The answer format puts `turns` first, so Claude copies the stretch out word for word, split into questions and answers, before it writes any answer. On the long stretch that took 1.0 and 0.4 seconds. The lean format, now the default, puts the answers first ("Lean reply format experiment", below).
 - **The answers: about 0.1 to 0.2 seconds apart.** They often come in small bunches.
-- **The connection.** Node's built-in `fetch` closes a connection left idle for 4 seconds (measured: free requests to the API opened a new connection after every gap of 4.5 seconds or more). Opening one costs 0.10 to 0.16 seconds to Claude and 0.15 to 0.26 seconds to Sarvam from here (measured with `curl`).
+- **The connection.** Node's built-in `fetch` closes a connection left idle for 4 seconds (measured: free requests to the API opened a new connection after every gap of 4.5 seconds or more). Opening one costs 0.10 to 0.16 seconds to Claude and 0.15 to 0.26 seconds to Sarvam from here (measured with `curl`). Round 2 keeps connections open for 2 minutes (below).
 
 ## What changed
 
@@ -105,17 +106,19 @@ Tests (`test/extract.test.js`, `test/server.test.js`), with Claude stubbed or st
 
 Tests for these, with Claude and Sarvam stubbed or stood in for: the plain request's own limits; which statuses fall back and which do not; the 60-second limit, with and without an answer gone out; a phone that hangs up during a plain or a streamed reply, which stops the request to the stand-in Claude and leaves the server running; and a Sarvam retry that is counted against the budget, or not made when the whole clip does not fit under the day's or the visitor's cap. Each of the last three was checked by taking its fix out: the tests then fail.
 
-## What the app needs to use it
+## In the app
 
-In `fill()` in `public/app.js`:
+`fill()` in `public/app.js` uses it (PR #22):
 
-1. Send to `/api/extract?stream=1`. If the reply is not `application/x-ndjson` (an error, or an older server), read it as JSON, as now.
-2. Read the body line by line. For each `answer`, keep it with the others of its `person`, and draw the sheet from a preview: `applyUpdates(state.persons, merged)`, where `merged` has one update per `person`, so a new person gets one row however many answers arrive. A later answer for the same field replaces the earlier one in `merged`. Do not write the preview into `state.persons`: the answers are provisional. Apply the same rules as now: `lang` on each update, and every field unsure when the clip was faint.
-3. On `done`, drop the preview and run today's code unchanged with `done` as `data`. `done` is the only thing applied to the sheet. Hand edits made meanwhile are kept, as now.
-4. On an `error` line, or a body that ends without `done`, drop the preview and fail as now, so the stretch waits for the next request.
-5. If the household on screen changes meanwhile, drop the preview.
+1. It sends to `/api/extract?stream=1`. A reply that is not `application/x-ndjson` (an error, or an older server) is read as JSON, as before.
+2. It reads the body line by line (`readExtraction`). Each `answer` is kept with the others of its `person` (`addAnswer`), so a new person gets one row however many answers arrive, and a later answer for the same field replaces the earlier one. The sheet is drawn from a preview (`state.preview`), which is never written into `state.persons`: the answers are provisional, and have a dashed border. The same rules apply as to the whole reply: `lang` on each update, and every field unsure when the clip was faint.
+3. On `done`, the streamed answers leave the preview, and `done` is applied as the plain reply always was. `done` is the only thing applied to the sheet. Hand edits made meanwhile are kept.
+4. On an `error` line, or a body that ends without `done`, the streamed answers leave the preview and the stretch fails as before, so it waits for the next request.
+5. If the household on screen changes meanwhile, the reply is dropped and the preview cleared.
 
-The pause that ends a clip should stay at 500 ms (see "Not done").
+The same preview holds the instant answers of `public/quick.js` (`docs/quick.md`) until Claude's reply comes.
+
+The pause that ends a clip stays at 500 ms (see "Not done").
 
 ## Lean reply format experiment
 
@@ -246,15 +249,15 @@ Notes:
 
 ## Not done
 
-Each of these needs a decision, a lab run, or both. On 12 December the coordinator decided: one upload instead of two is the next step after the app streams answers; the answer format stays as it is until the lab can be run; and no new dependency or Node internals for connections. That evening the owner asked for one upload, a warm-up and connections kept open, with `undici` allowed. Those are done (see "Round 2").
+Each of these needs a decision, a lab run, or both. On 12 December the coordinator decided: one upload instead of two is the next step after the app streams answers; the answer format stays as it is until the lab can be run; and no new dependency or Node internals for connections. That evening the owner asked for one upload, a warm-up and connections kept open, with `undici` allowed. Those are done (see "Round 2"). The lab was then run for the answer format, and the lean format is now the default ("Lean reply format experiment", above).
 
-- **One upload instead of two.** Done in round 2, for every turn, not only clips of one turn. Running the two side by side instead would still mean sending Sarvam the whole clip before knowing it is one voice: paid for twice on clips with two voices, and not quite the same audio.
+- **One upload instead of two.** Done in round 2 for a clip that is one turn of 3 seconds or more (most clips). Other clips still go up twice. Running the two side by side instead would still mean sending Sarvam the whole clip before knowing it is one voice: paid for twice on clips with two voices, and not quite the same audio.
 - **Keeping connections open.** Done in round 2.
 - **Words from the server's own speech model in the same upload.** When there is no Sarvam key, the server's own model still gets the clip in two steps, as before.
 - **A shorter pause.** Below 500 ms saves at most 0.1 to 0.2 seconds a clip, and cuts more sentences in half. Claude is told to leave a fact that was cut off for the next piece, so such answers would come later, not sooner. Not without replaying visits in the lab.
 - **A smaller message.** Start-up barely depends on its size (above). Little to gain, and it could change answers.
 - **`max_tokens`** is a ceiling and saves no time. **The prompt cache** was already read on every call, and lasts an hour. Round 2's warm-up writes it at the start of a visit anyway, but a cold cache was measured to cost at most about 0.3 seconds.
-- **A faster model** was not tried.
+- **A faster model.** Sonnet 5.5 and Haiku 5.5 were tried in the lean format experiment (above). Neither brought the first answer sooner than Fable in fast mode, and both filled about 30 percentage points fewer keyed answers than Fable.
 
 ## Live calls
 

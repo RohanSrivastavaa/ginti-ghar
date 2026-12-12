@@ -4,7 +4,7 @@ Every answer on the sheet normally waits for Claude (2 to 5 seconds online, and 
 
 **Important:** Every answer produced by `public/quick.js` is **provisional**. When online, Claude still reads every stretch and **replaces** provisional answers as soon as its reply arrives (and never overrides an enumerator's own edit). When offline, provisional answers stay visible and tagged as `"heard offline"` until connectivity returns.
 
-**Phase 1 status:** `public/quick.js`, `lab/quickscore.js`, `test/quick.test.js`, and `docs/quick.md` are built and measured. Phase 2 will wire `quick.js` into `public/app.js` using the shared streaming preview layer merged in PR #22.
+**Status: in the app.** `public/quick.js`, `lab/quickscore.js`, `test/quick.test.js`, and `docs/quick.md` were built and measured first (phase 1). `public/app.js` now shows quick answers in the streaming preview layer merged in PR #22, as "In the app" below says (phase 2, PR #24).
 
 ## Target and evaluation split
 
@@ -107,9 +107,9 @@ All rules require an exact quote from the heard line (`quoteFound` passes) and a
 
 All 142 household transcripts and the 26 audio-voiced sets in `lab/` are **simulated** (written by Claude from scenario briefs and voiced with computer speech, with deliberate `45 -> 54` age corrections and no Kannada/South Indian households in the 142-household set). Kannada behaviour is measured only on the recorded Kannada demo (`demo-kn.js`) and unit tests (`test/quick.test.js`). Real doorstep visits have noisier audio and different error modes; precision should be re-checked with `lab/realscore.js` on real visits.
 
-## Proposed `app.js` wiring (Phase 2 — pending go-ahead)
+## In the app (phase 2)
 
-1. Use the same provisional preview layer introduced by PR #22 rather than building a second preview state.
-2. In `understand(said, faint)`, run `quickAnswers({ line, before, persons })` on each heard line and merge any provisional quick answers into PR #22's preview layer, tagged as `"heard offline"` when offline or when `!state.config.llm`.
-3. Never overwrite any answer already filled by Claude or edited/cleared by the enumerator (`person.cleared`, `source.byHand`).
-4. When `/api/extract` returns `done`, replace the provisional answers with Claude's reply as usual.
+1. Quick answers use the same provisional preview as streamed answers (`state.preview`, PR #22), not a second preview state.
+2. `understand()` in `public/app.js` passes each heard line to `addQuickPreview`, which runs `quickAnswers` and folds any quick answers into the preview. They are tagged `"Heard offline"` while no request to Claude is under way: no connection, no Claude key or budget, or a request waiting to be sent again.
+3. They never overwrite an answer already on the sheet, or one edited or cleared by the enumerator (`person.cleared`, `byHand`), and a streamed answer from Claude for the same field takes their place.
+4. When Claude's reply for their line has come, they leave the preview, and Claude's answers are applied as usual. With no Claude key or budget, they stay.
