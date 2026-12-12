@@ -42,28 +42,31 @@ test('in a quiet room a clip ends at the first pause after speech, and a silent 
   assert.equal(dropped, 0);
 });
 
-test('in a loud steady hall a clip still ends at a pause after speech, not after 25 seconds', () => {
-  // The hall's noise is twice what counts as speech in a quiet room. Speech runs from 6 to 9 s.
-  const { kept, dropped, rooms } = cut([...hum(6, 0.04), ...talk(3, [0.2, 0.25, 0.18], 0.04), ...hum(4, 0.04)]);
-  const spoken = kept.filter((end) => end.at > 6);
-  assert.deepEqual(spoken.map((end) => end.at), [9.5]);
-  assert.equal(kept.filter((end) => end.at > 5.5 && end.at <= 6).length, 0); // once learned, the hall alone is not sent
-  assert.ok(rooms.at(-1) > 0 && rooms.at(-1) <= 0.025, `room ${rooms.at(-1)}`);
-  assert.equal(dropped, 0);
+test('a hall louder than speech in a quiet room is heard as speech, as with the fixed levels, and nothing in it is dropped', () => {
+  // The hall's noise is twice LOUD; speech runs from 6 to 9 s. A steady sound that loud can be a
+  // steady voice, so it is never learned as the room. Chrome's own noise control brings a steady
+  // hum down to about 0.005 before the app hears it (measured), where the room is learned.
+  const ticks = [...hum(6, 0.04), ...talk(3, [0.2, 0.25, 0.18], 0.04), ...hum(30, 0.04)];
+  const room = cut(ticks);
+  assert.deepEqual(room.ends, cut(ticks, { fixed: true }).ends);
+  assert.equal(room.ends[0].at, 25);
+  assert.ok(room.rooms.every((level) => level === null));
+  assert.equal(room.dropped, 0);
 });
 
-test('in babble with bursts, someone speaking is kept whole and their clip ends soon after they stop', () => {
+test('in babble with bursts louder than speech in a quiet room, clips end as with the fixed levels, and nobody speaking is dropped', () => {
   // Speech runs from 8 to 11 s, over the babble.
   const over = babble(3).map(({ level }, i) => (i % 4 === 3 ? { level, voice: true } : { level: [0.2, 0.25, 0.18][i % 3], voice: true }));
-  const { kept, dropped } = cut([...babble(8), ...over, ...babble(6)]);
-  const spoken = kept.filter((end) => end.at > 8);
-  assert.ok(spoken[0].at > 11 && spoken[0].at <= 13, `ended at ${spoken[0].at} s`);
-  assert.equal(dropped, 0);
+  const ticks = [...babble(8), ...over, ...babble(20)];
+  const room = cut(ticks);
+  assert.deepEqual(room.ends, cut(ticks, { fixed: true }).ends);
+  assert.equal(room.dropped, 0);
 });
 
-test('a soft speaker is sent, in shorter clips marked as hard to hear, instead of being thrown away', () => {
+test('a soft speaker is sent, marked as hard to hear, instead of being thrown away, and not cut while they talk', () => {
+  // Soft talk from 3 to 7 s, with a short gap between words: one clip, ending at the first real pause.
   const { kept, dropped } = cut([...quiet(3), ...talk(4, [0.01, 0.012, 0.009], 0.001), ...quiet(2)]);
-  assert.deepEqual(kept, [{ at: 5, keep: true, faint: true, first: false }, { at: 7.5, keep: true, faint: true, first: false }]);
+  assert.deepEqual(kept, [{ at: 7.5, keep: true, faint: true, first: false }]);
   assert.equal(dropped, 0);
 });
 
@@ -121,7 +124,9 @@ test('the room is learned slowly, and never so high that normal speech stops cou
 });
 
 test('what the microphone hears while the phone itself speaks is silence, and does not teach it the room', () => {
-  const { rooms } = cut([...hum(6, 0.04), ...hum(4, 0.04), ...hum(2, 0.04)], { deaf: (i) => i >= 60 && i < 100 });
+  // While the phone speaks, the mic hears a level the room would otherwise be learned from.
+  const { rooms } = cut([...quiet(6, 0.002), ...quiet(4, 0.004), ...quiet(2, 0.002)], { deaf: (i) => i >= 60 && i < 100 });
+  assert.ok(rooms[59] > 0);
   assert.equal(rooms[100], rooms[59]);
 });
 
@@ -141,6 +146,73 @@ test('the clip being recorded can be read at any time, for when the mic is stopp
   assert.deepEqual(cutter.sofar(), { keep: true, faint: false, first: false });
   cutter.restart(400);
   assert.equal(cutter.sofar().keep, false);
+});
+
+// The review's two sequences, levels a tick apart.
+test('a room that sounded like speech is never learned as the room, so speech at that level is never dropped', () => {
+  // Seven seconds at 0.04, then 38 seconds of speech alternating 0.033 and 0.045.
+  const ticks = [...quiet(7, 0.04), ...Array.from({ length: 380 }, (_, i) => ({ level: i % 2 ? 0.045 : 0.033, voice: true }))];
+  const cutter = clipCutter(false, 0);
+  const heard = ticks.map(({ level }, i) => cutter.hear(level, (i + 1) * TICK_MS));
+  assert.ok(heard.slice(70).every((step) => step.heard === 'speech' && step.talking), 'every tick of the speech counts as speech');
+  assert.equal(cutter.room(), null); // nothing louder than LOUD ever teaches it the room
+  const { ends, dropped } = cut(ticks);
+  assert.equal(dropped, 0);
+  assert.ok(ends.every((end, i) => end.at - (i ? ends[i - 1].at : 0) <= 25), 'no clip is longer than the speech service takes');
+});
+
+test('a soft speaker talking on without a break is kept in one clip, not cut every few seconds', () => {
+  // A continuous 0.012 in a quiet room: soft talk, under LOUD, from 3 to 11 s.
+  const ticks = [...quiet(3), ...Array.from({ length: 80 }, () => ({ level: 0.012, voice: true })), ...quiet(3)];
+  const { kept, dropped, rooms } = cut(ticks);
+  assert.deepEqual(kept, [{ at: 11.5, keep: true, faint: true, first: false }]);
+  assert.equal(dropped, 0);
+  assert.ok(rooms.at(-1) <= 0.001, `room ${rooms.at(-1)}`); // soft talk never teaches it the room either
+  // Soft talk counts as someone speaking, so Try it waits for it before its next question.
+  const cutter = clipCutter(false, 0);
+  const steps = ticks.map(({ level }, i) => cutter.hear(level, (i + 1) * TICK_MS));
+  assert.ok(steps.slice(30, 110).every((step) => step.talking));
+  assert.ok(steps.slice(115).every((step) => !step.talking));
+});
+
+test('however long someone talks, no clip is longer than the speech service takes', () => {
+  for (const level of [0.1, 0.012]) {
+    const { ends, dropped } = cut([...Array.from({ length: 600 }, () => ({ level, voice: true })), ...quiet(1)]);
+    assert.deepEqual(ends.filter((end) => end.keep).map((end) => end.at), [25, 50, 60.5], `at ${level}`);
+    assert.equal(dropped, 0);
+  }
+});
+
+test('in a room whose noise rises and falls, no sound louder than speech in a quiet room is ever dropped', () => {
+  // Made-up levels from a fixed seed: quiet stretches, soft murmur, loud bursts and talk, in any order.
+  let seed = 7;
+  const random = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let run = 0; run < 20; run += 1) {
+    const ticks = [];
+    while (ticks.length < 600) {
+      const span = 1 + Math.floor(random() * 80);
+      const base = [0.001, 0.004, 0.008, 0.015, 0.03, 0.04, 0.08][Math.floor(random() * 7)];
+      const spread = random() < 0.5 ? 0.3 : 1; // some stretches are steady, some rise and fall
+      for (let i = 0; i < span; i += 1) {
+        const level = base * (1 + spread * (random() - 0.5));
+        ticks.push({ level, voice: level > 0.02 });
+      }
+    }
+    assert.equal(cut(ticks).dropped, 0, `run ${run}`);
+  }
+});
+
+test('with the safety switch on, every reading counts as one tick, as before, however late the timer runs', () => {
+  // Three seconds of speech, then quiet readings; the first quiet one arrives 600 ms late.
+  const cutter = clipCutter(false, 0, { fixed: true });
+  let at = 0;
+  for (let i = 0; i < 30; i += 1) cutter.hear(0.1, (at += TICK_MS));
+  const quietAt = [600, 100, 100, 100, 100].map((late) => cutter.hear(0.001, (at += late)).end);
+  assert.deepEqual(quietAt.map(Boolean), [false, false, false, false, true]); // the fifth quiet reading is half a second, as on main
+  // Its clips still last no more than 25 seconds by the clock, however few readings came.
+  const slow = clipCutter(false, 0, { fixed: true });
+  const ends = Array.from({ length: 30 }, (_, i) => slow.hear(0.1, (i + 1) * 1000).end);
+  assert.equal(ends.findIndex(Boolean), 24); // at 25 s
 });
 
 test('a recording is made as Opus in WebM where the browser can, else as MP4', () => {
