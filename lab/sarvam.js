@@ -5,8 +5,10 @@
 // Sarvam with the app's settings. What comes back is compared with the true script.
 //   node --env-file=.env lab/sarvam.js [--from <households folder>] [--versions clean,home] h017 h008
 //   node lab/sarvam.js summary     (writes runs/sarvam/summary.md; calls no API)
-// Every paid call is written to runs/sarvam/ledger.jsonl with its price, and no call is
-// sent that would take the total past SARVAM_BUDGET_INR (₹50 unless set).
+//   node lab/sarvam.js rescore     (scores the saved transcripts again, then the summary; calls no API)
+// Every paid call is written to runs/sarvam/ledger.jsonl with its price before it is sent,
+// and no call is sent that would take the total past SARVAM_BUDGET_INR (₹50 unless set).
+// The guard holds within one run: run one at a time.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,29 +50,41 @@ export function spent(file = LEDGER, household) {
   return total;
 }
 
-let inFlight = 0; // rupees of calls sent and not yet written down, so calls side by side cannot overshoot
+// A price rounded up to the next paisa, so the ledger never shows less than a call cost.
+export const roundUp = (rupees) => Math.ceil(rupees * 100 - 1e-6) / 100;
 
-// One paid call. The budget is checked before every attempt, and only an answered call is
-// written down: a refused one is not charged.
-async function sarvam(route, init, rupees, entry) {
+// Writes a call to `file` before it is sent, so a call that never answers, or a run that
+// stops while the call is out, is still counted. It refuses, writing nothing, if the call
+// would take the total past `limit`. The ledger is read and written with nothing between,
+// so calls side by side in one run cannot overshoot; two runs at once could, as each reads
+// the ledger before the other writes. Gives the call's id.
+export function charge(file, limit, rupees, entry) {
+  const before = spent(file);
+  if (!withinBudget(before, rupees, limit)) {
+    throw new OverBudget(`stopped before a ₹${rupees.toFixed(2)} call: ₹${before.toFixed(2)} of the ₹${limit} limit is spent`);
+  }
+  const call = crypto.randomUUID();
+  fs.appendFileSync(file, `${JSON.stringify({ t: new Date().toISOString(), call, ...entry, inr: rupees })}\n`);
+  return call;
+}
+
+// Takes a call back out of the ledger, for one that Sarvam turned away.
+export function refund(file, call, rupees, entry) {
+  fs.appendFileSync(file, `${JSON.stringify({ t: new Date().toISOString(), call, ...entry, inr: -rupees, refused: true })}\n`);
+}
+
+// One paid call. Its price, rounded up, is charged before it goes out. Only a call that
+// Sarvam turns away with a 4xx answer (a bad request, no credit, too many at once) is
+// taken back out, since it was never done. Any other outcome stays charged: an answer,
+// a 5xx error (the work may have been done), or no answer at all.
+async function sarvam(route, init, cost, entry) {
+  const rupees = roundUp(cost);
   for (let attempt = 0; ; attempt += 1) {
-    const before = spent() + inFlight;
-    if (!withinBudget(before, rupees, LIMIT_INR)) {
-      throw new OverBudget(`stopped before a ₹${rupees.toFixed(3)} call: ₹${before.toFixed(2)} of the ₹${LIMIT_INR} limit is spent`);
-    }
-    inFlight += rupees;
-    let reply;
-    let data;
-    try {
-      reply = await fetch(`${API}${route}`, { ...init, headers: { 'api-subscription-key': process.env.SARVAM_API_KEY, ...init.headers }, signal: AbortSignal.timeout(60000) });
-      data = await reply.json().catch(() => ({}));
-      if (reply.ok) {
-        fs.appendFileSync(LEDGER, `${JSON.stringify({ t: new Date().toISOString(), ...entry, inr: Number(rupees.toFixed(5)) })}\n`);
-        return data;
-      }
-    } finally {
-      inFlight -= rupees;
-    }
+    const call = charge(LEDGER, LIMIT_INR, rupees, entry);
+    const reply = await fetch(`${API}${route}`, { ...init, headers: { 'api-subscription-key': process.env.SARVAM_API_KEY, ...init.headers }, signal: AbortSignal.timeout(60000) });
+    const data = await reply.json().catch(() => ({}));
+    if (reply.ok) return data;
+    if (reply.status >= 400 && reply.status < 500) refund(LEDGER, call, rupees, entry);
     if ((reply.status === 429 || reply.status >= 500) && attempt < 4) {
       await new Promise((resolve) => setTimeout(resolve, 2000 * 2 ** attempt));
       continue;
@@ -93,6 +107,7 @@ async function fewAtOnce(items, many, work) {
   return out;
 }
 
+const sum = (rows, of) => rows.reduce((n, r) => n + of(r), 0);
 const sha1 = (...parts) => parts.reduce((hash, part) => hash.update(part), crypto.createHash('sha1')).digest('hex');
 
 // ---- Voicing ----
@@ -331,9 +346,10 @@ async function hear(samples, clips, household, version) {
 // ---- Scoring ----
 
 // Numbers said as words, after the spelling steps in spell(): Hindi 0 to 99 (each its own
-// word, with its common spellings) and English 0 to 19 and the tens.
+// word, with its common spellings, and दू, Bhojpuri and Magahi for two), Punjabi 0 to 9,
+// and English 0 to 19 and the tens.
 const HINDI_NUMBERS = [
-  'शून्य जीरो', 'एक', 'दो', 'तीन', 'चार', 'पांच', 'छह छः छे', 'सात', 'आठ', 'नौ',
+  'शून्य जीरो', 'एक', 'दो दू', 'तीन', 'चार', 'पांच', 'छह छः छे', 'सात', 'आठ', 'नौ',
   'दस', 'ग्यारह', 'बारह', 'तेरह', 'चौदह', 'पंद्रह पन्द्रह', 'सोलह', 'सत्रह', 'अठारह अट्ठारह', 'उन्नीस',
   'बीस', 'इक्कीस', 'बाईस', 'तेईस', 'चौबीस', 'पच्चीस', 'छब्बीस', 'सत्ताईस सताईस', 'अट्ठाईस अठाईस', 'उनतीस उन्तीस',
   'तीस', 'इकतीस', 'बत्तीस', 'तैंतीस तेंतीस', 'चौंतीस चौतीस', 'पैंतीस', 'छत्तीस', 'सैंतीस', 'अड़तीस', 'उनतालीस उन्तालीस',
@@ -344,6 +360,7 @@ const HINDI_NUMBERS = [
   'अस्सी', 'इक्यासी', 'बयासी बियासी', 'तिरासी', 'चौरासी', 'पचासी', 'छियासी', 'सत्तासी', 'अट्ठासी', 'नवासी',
   'नब्बे', 'इक्यानवे', 'बानवे', 'तिरानवे', 'चौरानवे', 'पचानवे पंचानवे', 'छियानवे', 'सत्तानवे', 'अट्ठानवे', 'निन्यानवे',
 ];
+const PUNJABI_DIGITS = ['ਸਿਫ਼ਰ ਜ਼ੀਰੋ', 'ਇੱਕ ਇਕ', 'ਦੋ', 'ਤਿੰਨ', 'ਚਾਰ', 'ਪੰਜ', 'ਛੇ', 'ਸੱਤ', 'ਅੱਠ', 'ਨੌਂ ਨੌ'];
 const ENGLISH_NUMBERS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven',
   'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
@@ -364,25 +381,21 @@ const spell = (text) => String(text).normalize('NFC').toLowerCase()
 
 const NUMBERS = new Map([
   ...HINDI_NUMBERS.flatMap((spellings, n) => spellings.split(' ').map((word) => [spell(word), n])),
+  ...PUNJABI_DIGITS.flatMap((spellings, n) => spellings.split(' ').map((word) => [spell(word), n])),
   ...ENGLISH_NUMBERS.map((word, n) => [word, n]),
   ...Object.entries(TENS),
 ]);
 
-// The words compared, each { word, digit }. Every number becomes its digits one by one,
-// whether written in digits or said as words, so "98765 01234", "9876501234" and
-// "नौ आठ सात छह पांच शून्य एक दो तीन चार" compare equal, and so do "बावन", "52" and
-// "fifty two". `digit` is true for a digit written as one or said as a single-digit
-// word: the way a phone or Aadhaar number is given.
-function words(text) {
+// The words compared. Every number becomes its digits one by one, whether written in
+// digits or said as words, so "98765 01234", "9876501234" and "नौ आठ सात छह पांच शून्य
+// एक दो तीन चार" compare equal, and so do "बावन", "52" and "fifty two".
+export function normalise(text) {
   const out = [];
   const said = spell(text).split(' ').filter(Boolean);
   for (let i = 0; i < said.length; i += 1) {
     let n = NUMBERS.get(said[i]);
     if (n === undefined) {
-      for (const part of said[i].match(/[0-9]+|[^0-9]+/g)) {
-        if (/[0-9]/.test(part)) out.push(...[...part].map((d) => ({ word: d, digit: true })));
-        else out.push({ word: part, digit: false });
-      }
+      for (const part of said[i].match(/[0-9]+|[^0-9]+/g)) out.push(...(/[0-9]/.test(part) ? [...part] : [part]));
       continue;
     }
     const unit = NUMBERS.get(said[i + 1]);
@@ -390,25 +403,36 @@ function words(text) {
       n += unit; // "twenty four"
       i += 1;
     }
-    out.push(...[...String(n)].map((d) => ({ word: d, digit: n < 10 })));
+    out.push(...String(n));
   }
   return out;
 }
 
-export const normalise = (text) => words(text).map((w) => w.word);
+const isDigit = (word) => /^[0-9]$/.test(word);
 
-// For each word of normalise(text), whether it is a digit of a long number: four or more
-// digits given one by one, such as a phone, Aadhaar or PIN number (not "पचास-पचपन").
-export function longNumbers(text) {
-  const said = words(text);
-  const long = new Array(said.length).fill(false);
-  for (let i = 0; i < said.length;) {
-    let j = i;
-    while (j < said.length && said[j].digit) j += 1;
-    if (j - i >= 4) long.fill(true, i, j);
-    i = Math.max(j, i + 1);
+// The ID and phone numbers said in a visit, line by line: in each line, every run of ten
+// or more digits said one after another, as digits or as words, one or two at a time
+// (बारह चौंतीस). A shorter run before it is a number begun and given up ("नौ आठ सात...
+// नहीं, फिर से"), and is left out. A number said again, as when the enumerator reads it
+// back, is marked `again`. Each is { start, end, digits, again }: where it lies in the
+// words of the whole visit (the lines' words one after another), and its digits.
+export function numbersSaid(lines) {
+  const out = [];
+  let at = 0;
+  for (const line of lines) {
+    const said = normalise(line);
+    for (let i = 0; i < said.length;) {
+      let j = i;
+      while (j < said.length && isDigit(said[j])) j += 1;
+      if (j - i >= 10) {
+        const digits = said.slice(i, j).join('');
+        out.push({ start: at + i, end: at + j, digits, again: out.some((n) => n.digits === digits) });
+      }
+      i = Math.max(j, i + 1);
+    }
+    at += said.length;
   }
-  return long;
+  return out;
 }
 
 // A word's consonants in rough Latin letters, to tell the same word written in the other
@@ -433,63 +457,118 @@ export function onlyScript(a, b) {
 }
 
 // Word errors: the fewest words to swap, drop or add to turn what was heard into what was
-// said. `heard` says, for each word said, whether it was heard as that same word.
-// `onlyScript` counts the swaps that are the same word in the other script (Rajesh for
-// राजेश): heard right, written differently.
+// said; over the number of words said, that is the word error rate. Where several ways of
+// lining the two up have that fewest number, the one taken pairs the most words said with
+// the same word heard; a tie still left is broken, tracing back from the end, by pairing
+// two words before dropping a word said, and dropping before adding a word heard. `pairs`
+// is that lining up, in order: [i, j] for said[i] against got[j], with -1 for a word
+// dropped (j) or added (i). `heard` says, for each word said, whether it was paired with
+// the same word. `onlyScript` estimates how many swaps are the same word in the other
+// script (Rajesh for राजेश): heard right, written differently.
 export function wordErrors(said, got) {
-  const rows = said.length + 1;
   const cols = got.length + 1;
-  const d = new Int32Array(rows * cols);
+  const d = new Int32Array((said.length + 1) * cols); // fewest errors
+  const m = new Int32Array((said.length + 1) * cols); // most words paired with the same word, among those
   for (let j = 0; j < cols; j += 1) d[j] = j;
-  for (let i = 1; i < rows; i += 1) {
+  for (let i = 1; i <= said.length; i += 1) {
     d[i * cols] = i;
     for (let j = 1; j < cols; j += 1) {
-      d[i * cols + j] = Math.min(d[(i - 1) * cols + j - 1] + (said[i - 1] === got[j - 1] ? 0 : 1), d[(i - 1) * cols + j] + 1, d[i * cols + j - 1] + 1);
+      const same = said[i - 1] === got[j - 1];
+      let errors = d[(i - 1) * cols + j - 1] + (same ? 0 : 1);
+      let matched = m[(i - 1) * cols + j - 1] + (same ? 1 : 0);
+      for (const from of [(i - 1) * cols + j, i * cols + j - 1]) {
+        if (d[from] + 1 < errors || (d[from] + 1 === errors && m[from] > matched)) {
+          errors = d[from] + 1;
+          matched = m[from];
+        }
+      }
+      d[i * cols + j] = errors;
+      m[i * cols + j] = matched;
     }
   }
-  const heard = new Array(said.length).fill(false);
-  let swapped = 0;
-  let script = 0;
-  let dropped = 0;
-  let added = 0;
-  let i = said.length;
-  let j = got.length;
-  while (i > 0 || j > 0) {
+  const pairs = [];
+  for (let i = said.length, j = got.length; i > 0 || j > 0;) {
+    const here = i * cols + j;
     const same = i > 0 && j > 0 && said[i - 1] === got[j - 1];
-    if (i > 0 && j > 0 && d[i * cols + j] === d[(i - 1) * cols + j - 1] + (same ? 0 : 1)) {
-      if (same) heard[i - 1] = true;
-      else swapped += 1;
-      if (!same && onlyScript(said[i - 1], got[j - 1])) script += 1;
-      i -= 1;
-      j -= 1;
-    } else if (i > 0 && d[i * cols + j] === d[(i - 1) * cols + j] + 1) {
-      dropped += 1;
-      i -= 1;
+    const diagonal = (i - 1) * cols + j - 1;
+    if (i > 0 && j > 0 && d[here] === d[diagonal] + (same ? 0 : 1) && m[here] === m[diagonal] + (same ? 1 : 0)) {
+      pairs.push([(i -= 1), (j -= 1)]);
+    } else if (i > 0 && d[here] === d[here - cols] + 1 && m[here] === m[here - cols]) {
+      pairs.push([(i -= 1), -1]);
     } else {
-      added += 1;
-      j -= 1;
+      pairs.push([-1, (j -= 1)]);
     }
   }
-  return { words: said.length, errors: d[rows * cols - 1], swapped, onlyScript: script, dropped, added, heard };
+  pairs.reverse();
+  const heard = new Array(said.length).fill(false);
+  const count = { swapped: 0, onlyScript: 0, dropped: 0, added: 0 };
+  for (const [i, j] of pairs) {
+    if (i >= 0 && j >= 0 && said[i] === got[j]) heard[i] = true;
+    else if (i >= 0 && j >= 0) {
+      count.swapped += 1;
+      if (onlyScript(said[i], got[j])) count.onlyScript += 1;
+    } else if (i >= 0) count.dropped += 1;
+    else count.added += 1;
+  }
+  return { words: said.length, errors: d[d.length - 1], ...count, heard, pairs };
 }
 
-// What was heard against what was said. `wordsRight` is 1 minus the word error rate.
-// `saidHeard` is the share of words said that were heard as said: unlike `wordsRight`, it
-// is not lowered by words added from elsewhere, such as a TV in the room. `otherLetters`
-// counts words heard in letters that are neither Devanagari nor Latin, as when Sarvam
-// takes a Haryanvi line for Gujarati and writes it in Gujarati letters.
-export function score(script, transcript) {
-  const long = longNumbers(script);
+// How one number said was heard: the stretch of the transcript lined up with it, with any
+// digits added just before or after it. `right` counts its digits heard in their place,
+// `added` the digits heard that were never said, and `exact` is true when the digits heard
+// there are the number, every one right and none added.
+export function heardNumber(number, pairs, got) {
+  let first = pairs.findIndex(([i]) => i >= number.start && i < number.end);
+  let last = pairs.findLastIndex(([i]) => i >= number.start && i < number.end);
+  while (first > 0 && pairs[first - 1][0] === -1 && isDigit(got[pairs[first - 1][1]])) first -= 1;
+  while (last < pairs.length - 1 && pairs[last + 1][0] === -1 && isDigit(got[pairs[last + 1][1]])) last += 1;
+  const stretch = pairs.slice(first, last + 1);
+  const heard = stretch.filter(([, j]) => j >= 0 && isDigit(got[j])).map(([, j]) => got[j]).join('');
+  return {
+    digits: number.digits.length,
+    right: stretch.filter(([i, j]) => i >= 0 && j >= 0 && number.digits[i - number.start] === got[j]).length,
+    added: stretch.filter(([i, j]) => i === -1 && isDigit(got[j])).length,
+    exact: heard === number.digits,
+    heard,
+  };
+}
+
+// What was heard against what was said, the visit's lines against one transcript.
+// - `wer`: the word error rate after normalise(); `accuracy` is 1 minus it, and goes below
+//   zero when more words are added than were said (a TV in the room).
+// - `recall`: the share of words said that the lining up pairs with the same word heard.
+// - `numbers`: the ID and phone numbers said (not those said again): how many there were,
+//   how many were heard exactly, their digits, those heard in place, and digits added.
+//   `readBacks` counts the numbers said again, and how many of those were heard exactly.
+// - `otherLetters`: words heard in letters that are neither Devanagari nor Latin, as when
+//   Sarvam takes a Haryanvi line for Gujarati and writes it in Gujarati letters.
+export function score(lines, transcript) {
+  lines = [].concat(lines);
   const got = normalise(transcript);
-  const { heard, ...errors } = wordErrors(normalise(script), got);
+  const { heard, pairs, ...errors } = wordErrors(lines.flatMap(normalise), got);
+  const said = numbersSaid(lines);
+  const numbers = said.filter((n) => !n.again).map((n) => heardNumber(n, pairs, got));
   const share = (x) => Number(x.toFixed(4));
+  const matched = heard.filter(Boolean).length;
   return {
     ...errors,
-    wordsRight: share(1 - errors.errors / errors.words),
-    wordsHeard: heard.filter(Boolean).length,
-    otherLetters: got.filter((w) => /\p{L}/u.test(w) && !/[a-z\u0900-\u097F]/.test(w)).length,
-    saidHeard: share(heard.filter(Boolean).length / errors.words),
-    digits: { right: long.filter((x, i) => x && heard[i]).length, total: long.filter(Boolean).length },
+    wer: share(errors.errors / errors.words),
+    accuracy: share(1 - errors.errors / errors.words),
+    matched,
+    recall: share(matched / errors.words),
+    otherLetters: got.filter((w) => /\p{L}/u.test(w) && !/[a-zऀ-ॿ]/.test(w)).length,
+    numbers: {
+      count: numbers.length,
+      exact: numbers.filter((n) => n.exact).length,
+      digits: sum(numbers, (n) => n.digits),
+      right: sum(numbers, (n) => n.right),
+      added: sum(numbers, (n) => n.added),
+      heard: numbers.map((n) => n.heard),
+    },
+    readBacks: {
+      count: said.filter((n) => n.again).length,
+      exact: said.filter((n) => n.again && heardNumber(n, pairs, got).exact).length,
+    },
   };
 }
 
@@ -513,7 +592,7 @@ async function household(id, from, versions) {
   fs.writeFileSync(path.join(dir, 'voices.json'), JSON.stringify(voices, null, 1));
   const timeline = await build(home, voices, dir, random, versions);
   fs.writeFileSync(path.join(dir, 'timeline.json'), JSON.stringify(timeline));
-  const script = home.lines.map((l) => l.text).join(' ');
+  const lines = home.lines.map((l) => l.text);
   const file = path.join(dir, 'score.json');
   const result = { versions: {}, ...(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}), id, audioSeconds: timeline.at(-1).end, voiceprints: hasVoiceprints() };
   for (const version of versions) {
@@ -521,7 +600,7 @@ async function household(id, from, versions) {
     const clips = cutClips(samples);
     const pieces = await hear(samples, clips, id, version);
     fs.writeFileSync(path.join(dir, `heard-${version}.json`), JSON.stringify(pieces, null, 1));
-    result.versions[version] = { ...score(script, pieces.map((p) => p.text).join(' ')), clips: clips.length, pieces: pieces.length };
+    result.versions[version] = { ...score(lines, pieces.map((p) => p.text).join(' ')), clips: clips.length, pieces: pieces.length };
   }
   result.rupees = Number(spent(LEDGER, id).toFixed(2));
   result.minutes = Number(((Date.now() - started) / 60000).toFixed(1));
@@ -541,17 +620,18 @@ export function interval(homes, measure, random = Math.random) {
   return [values[Math.floor(values.length * 0.025)], values[Math.floor(values.length * 0.975)]];
 }
 
-const sum = (rows, of) => rows.reduce((n, r) => n + of(r), 0);
 const MEASURES = {
-  'ID and phone digits heard right': (rows) => sum(rows, (r) => r.digits.right) / sum(rows, (r) => r.digits.total),
-  'Words heard right (1 minus word error rate)': (rows) => 1 - sum(rows, (r) => r.errors) / sum(rows, (r) => r.words),
-  'Words said that were heard': (rows) => sum(rows, (r) => r.wordsHeard) / sum(rows, (r) => r.words),
-  'Word errors that are only script': (rows) => sum(rows, (r) => r.onlyScript) / sum(rows, (r) => r.errors),
+  'ID and phone numbers heard exactly (every digit right, none added)': (rows) => sum(rows, (r) => r.numbers.exact) / sum(rows, (r) => r.numbers.count),
+  'ID and phone number digits heard in place (digit recall)': (rows) => sum(rows, (r) => r.numbers.right) / sum(rows, (r) => r.numbers.digits),
+  'Normalised word error rate (WER)': (rows) => sum(rows, (r) => r.errors) / sum(rows, (r) => r.words),
+  'Accuracy, 1 minus WER (below zero when more words are added than said)': (rows) => 1 - sum(rows, (r) => r.errors) / sum(rows, (r) => r.words),
+  'Aligned exact-match recall (words said paired with the same word heard)': (rows) => sum(rows, (r) => r.matched) / sum(rows, (r) => r.words),
+  'Word errors that look like only a change of script (estimate)': (rows) => sum(rows, (r) => r.onlyScript) / sum(rows, (r) => r.errors),
   'Words heard in letters other than Devanagari or Latin': (rows) => sum(rows, (r) => r.otherLetters) / sum(rows, (r) => r.words),
 };
 
 // The headline numbers for each version across households (each a score.json), every
-// one counted over all words or digits together, with its interval.
+// one counted over all words, numbers or digits together, with its interval.
 export function summarise(homes, random) {
   const out = {};
   for (const version of Object.keys(VERSIONS)) {
@@ -559,33 +639,52 @@ export function summarise(homes, random) {
     if (!rows.length) continue;
     out[version] = {
       households: rows.length,
-      digits: { right: sum(rows, (r) => r.digits.right), total: sum(rows, (r) => r.digits.total) },
+      numbers: Object.fromEntries(['count', 'exact', 'digits', 'right', 'added'].map((k) => [k, sum(rows, (r) => r.numbers[k])])),
+      readBacks: { count: sum(rows, (r) => r.readBacks.count), exact: sum(rows, (r) => r.readBacks.exact) },
       ...Object.fromEntries(Object.entries(MEASURES).map(([name, measure]) => [name, { value: measure(rows), interval: interval(rows, measure, random) }])),
     };
   }
   return out;
 }
 
+const scored = () => fs.readdirSync(DIR).filter((d) => fs.existsSync(path.join(DIR, d, 'score.json'))).sort();
+
 // Writes runs/sarvam/summary.md from every household heard so far. Calls no API.
 function report() {
-  const homes = fs.readdirSync(DIR).filter((d) => fs.existsSync(path.join(DIR, d, 'score.json'))).sort()
-    .map((d) => JSON.parse(fs.readFileSync(path.join(DIR, d, 'score.json'), 'utf8')));
+  const homes = scored().map((d) => JSON.parse(fs.readFileSync(path.join(DIR, d, 'score.json'), 'utf8')));
   const pct = (x) => `${(100 * x).toFixed(1)}%`;
   const lines = ['# How well Sarvam hears the lab households', '',
     `${homes.length} made-up households voiced by Sarvam's computer voices; ₹${spent().toFixed(2)} spent. These are word and digit scores, not sheet answers. Intervals are 95%, from resampling whole households.`, ''];
   for (const [version, s] of Object.entries(summarise(homes, seeded(1)))) {
-    lines.push(`## ${version} (${s.households} households)`, '', `- ID and phone digits: ${s.digits.right} of ${s.digits.total} heard right`);
+    const n = s.numbers;
+    lines.push(`## ${version} (${s.households} households)`, '',
+      `- ID and phone numbers: ${n.exact} of ${n.count} heard exactly; ${n.right} of ${n.digits} digits heard in place; ${n.added} digits added. Numbers read back are not counted in these: ${s.readBacks.exact} of ${s.readBacks.count} read-backs were heard exactly.`);
     for (const name of Object.keys(MEASURES)) lines.push(`- ${name}: ${pct(s[name].value)} (${pct(s[name].interval[0])} to ${pct(s[name].interval[1])})`);
     lines.push('');
   }
-  lines.push('## Each household', '', '| household | version | words right | words said heard | digits | only script | ₹ |', '|---|---|---|---|---|---|---|');
+  lines.push('## Each household', '', '| household | version | WER | recall | numbers exact | digits in place | digits added | only script (estimate) | ₹ |', '|---|---|---|---|---|---|---|---|---|');
   for (const h of homes) {
     for (const [version, r] of Object.entries(h.versions)) {
-      lines.push(`| ${h.id} | ${version} | ${pct(r.wordsRight)} | ${pct(r.saidHeard)} | ${r.digits.right}/${r.digits.total} | ${r.onlyScript} of ${r.errors} | ${h.rupees} |`);
+      lines.push(`| ${h.id} | ${version} | ${pct(r.wer)} | ${pct(r.recall)} | ${r.numbers.exact}/${r.numbers.count} | ${r.numbers.right}/${r.numbers.digits} | ${r.numbers.added} | ${r.onlyScript} of ${r.errors} | ${h.rupees} |`);
     }
   }
   fs.writeFileSync(path.join(DIR, 'summary.md'), `${lines.join('\n')}\n`);
   console.log(lines.join('\n'));
+}
+
+// Scores every household heard so far again, from its saved transcripts and its script
+// alone, as when the scoring changes. Makes no audio and calls no API.
+function rescore(from) {
+  for (const id of scored()) {
+    const file = path.join(DIR, id, 'score.json');
+    const result = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const lines = JSON.parse(fs.readFileSync(path.join(from, id, 'household.json'), 'utf8')).lines.map((l) => l.text);
+    for (const [version, before] of Object.entries(result.versions)) {
+      const pieces = JSON.parse(fs.readFileSync(path.join(DIR, id, `heard-${version}.json`), 'utf8'));
+      result.versions[version] = { ...score(lines, pieces.map((p) => p.text).join(' ')), clips: before.clips, pieces: pieces.length };
+    }
+    fs.writeFileSync(file, JSON.stringify(result, null, 1));
+  }
 }
 
 async function main() {
@@ -597,6 +696,10 @@ async function main() {
   const from = option('--from', path.join(RUNS, 'households'));
   const versions = option('--versions', 'clean,home').split(',');
   if (args[0] === 'summary') return report();
+  if (args[0] === 'rescore') {
+    rescore(from);
+    return report();
+  }
   const unknown = versions.filter((v) => !VERSIONS[v]);
   if (unknown.length) throw new Error(`Unknown version ${unknown.join(', ')}: choose from ${Object.keys(VERSIONS).join(', ')}`);
   if (!process.env.SARVAM_API_KEY) throw new Error('SARVAM_API_KEY is not set: run with node --env-file=.env');
@@ -605,7 +708,7 @@ async function main() {
   for (const id of args) {
     try {
       const r = await household(id, from, versions);
-      const line = versions.map((v) => `${v} ${(r.versions[v].wordsRight * 100).toFixed(1)}% words right (${(r.versions[v].saidHeard * 100).toFixed(1)}% of words said heard), digits ${r.versions[v].digits.right}/${r.versions[v].digits.total}`).join(' | ');
+      const line = versions.map((v) => `${v} WER ${(r.versions[v].wer * 100).toFixed(1)}%, recall ${(r.versions[v].recall * 100).toFixed(1)}%, numbers exact ${r.versions[v].numbers.exact}/${r.versions[v].numbers.count}`).join(' | ');
       console.log(`${id}: ${r.audioSeconds.toFixed(0)} s of audio | ${line} | ₹${r.rupees} | ${r.minutes} min`);
     } catch (error) {
       if (error instanceof OverBudget) {
