@@ -19,6 +19,9 @@
   --live: #b91c1c;
   --bezel: #0b1220;
   --lift: 0 1px 2px rgba(17, 24, 39, 0.06), 0 6px 18px rgba(17, 24, 39, 0.07);
+  /* The room kept clear above the tabs for the mic, which floats there. What scrolls ends above it,
+     and what stays put sits above it. The tabs below the mic already hold the phone's safe area. */
+  --dock: 92px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -119,6 +122,9 @@ body {
 
 .appbar { flex: none; padding: 52px 16px 10px; background: var(--card); border-bottom: 1px solid var(--line); }
 .barrow { display: flex; align-items: center; gap: 10px; }
+/* With the "i" button too, the bar holds five things, so they sit closer and the name keeps its room */
+.appbar:has(#setupBtn:not([hidden])) { padding-inline: 12px; }
+.appbar:has(#setupBtn:not([hidden])) .barrow { gap: 6px; }
 .title { flex: 1; min-width: 0; }
 h1 { margin: 0; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; }
 .appbar .enumerator { margin: 0; font-size: 13px; line-height: 1.3; color: var(--soft); white-space: pre-line; overflow-wrap: anywhere; } /* the name, then its status on a line of its own */
@@ -131,7 +137,7 @@ h1 { margin: 0; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; }
 .track { flex: 1; height: 6px; border-radius: 3px; background: #e5e7eb; overflow: hidden; }
 .track span { display: block; height: 100%; width: 0; border-radius: 3px; background: #15803d; transition: width 0.5s; }
 .notice { flex: none; margin: 8px 12px 0; padding: 8px 12px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; font-size: 15px; line-height: 1.4; cursor: pointer; }
-.notice::after { content: "  " attr(data-hide); font-weight: 700; white-space: pre; }
+.notice::after { content: "  " attr(data-hide); font-weight: 700; white-space: pre-wrap; } /* the spaces stay, and a long translation still wraps */
 .notice.plain { cursor: default; font-weight: 700; }
 /* beside the phone, the note about missing keys is part of the panel and cannot be tapped away */
 .stage .notice { margin: -8px 0 16px; font-size: 14px; cursor: default; }
@@ -140,7 +146,7 @@ h1 { margin: 0; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; }
 
 /* one page shows at a time, and slides in from the side it lies on */
 .pages { flex: 1; min-height: 0; }
-.page { height: 100%; overflow-y: auto; padding: 14px 14px 96px; animation: slidein 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.page { height: 100%; overflow-y: auto; padding: 14px 14px var(--dock); scroll-padding-bottom: var(--dock); animation: slidein 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .pages[data-dir="back"] .page { animation-name: slideback; }
 @keyframes slidein { from { opacity: 0; transform: translateX(30px); } }
 @keyframes slideback { from { opacity: 0; transform: translateX(-30px); } }
@@ -173,16 +179,21 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .says { background: #eef2ff; border-radius: 14px; padding: 12px; margin: 10px 0 0; }
 
 /* ---------- the visit: the sheet fills while people talk ---------- */
-.page.talk { display: flex; flex-direction: column; gap: 10px; overflow: hidden; padding-bottom: 0; }
-.live { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 96px; }
-/* what sits at the foot of the visit keeps clear of the mic: the box for typing, and the demo button on a narrow screen */
-.page.talk > .talkpanel, .page.talk > #demoBtn, .page.talk > #guideBtn { margin-bottom: 88px; }
-.page.talk > .talkpanel:has(~ :is(#demoBtn, #guideBtn):not([hidden])), .page.talk > #demoBtn:has(~ #guideBtn:not([hidden])) { margin-bottom: 0; } /* only the last one showing needs the room */
+/* Only the sheet scrolls. If the page is too short even for the typing row above the mic, as with
+   notices stacked on a small phone, the page scrolls too, rather than hide the typing row under the mic.
+   Its own height decides what gives way first (the @container rule below). */
+.page.talk { display: flex; flex-direction: column; gap: 10px; overflow: hidden auto; padding-bottom: 0; container-type: size; }
+.live { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: var(--dock); scroll-padding-bottom: var(--dock); } /* what is scrolled to, as by a tab key, stops above the mic */
+/* The open conversation sits above the mic, so the sheet above it needs no room of its own for the mic.
+   Its padding would be a floor the sheet cannot shrink below, and push the conversation under the mic. */
+.page.talk > .talkpanel { margin-bottom: var(--dock); }
+.page.talk:has(> .talkpanel:not([hidden])) .live { padding-bottom: 12px; }
 
 /* the next question to ask, one at a time */
 .next { flex: none; display: flex; align-items: stretch; border-radius: 18px; background: var(--navy); color: #fff; overflow: hidden; }
-.nextbody { flex: 1; min-width: 0; padding: 12px 14px; border: 0; border-radius: 0; background: none; color: inherit; text-align: start; }
-.nextbody small { display: block; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #cbd5e1; }
+.nextbody { flex: 1; min-width: 0; padding: 12px 14px; border: 0; border-radius: 0; background: none; color: inherit; text-align: start; overflow-wrap: anywhere; } /* a long name wraps before the arrow */
+/* who it is for stays to two lines, so a very long name cannot push the sheet and the typing row off the screen */
+.nextbody small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #cbd5e1; }
 .nextbody span { display: block; font-size: 19px; font-weight: 700; line-height: 1.3; }
 .nextskip { flex: none; width: 52px; padding: 0; border: 0; border-inline-start: 1px solid rgba(255, 255, 255, 0.22); border-radius: 0; background: none; color: #fff; display: grid; place-items: center; }
 .nextskip svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -224,13 +235,14 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .count.review, .tocheck { background: var(--review-bg); color: var(--review-ink); }
 .waiting { background: var(--warn-bg); color: var(--warn-ink); }
 .homeopen .tocheck, .homeopen .waiting { display: inline-block; margin-top: 4px; padding: 2px 10px; border-radius: 999px; font-size: 14px; font-weight: 700; }
-.freshline { grid-column: 1 / -1; }
+.freshline { grid-column: 1 / -1; min-width: 0; }
 .person[open] .freshline { display: none; }
 .fields { padding: 0 14px 12px; border-top: 1px solid var(--line); }
 .person h4 { margin: 12px 0 6px; font-size: 13px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--soft); }
 .chip {
-  display: inline-block; min-height: 44px; font-size: 15px; font-weight: 400; line-height: 1.3; padding: 10px 12px; margin: 0 0 6px; margin-inline-end: 6px;
+  display: inline-block; max-width: 100%; min-height: 44px; font-size: 15px; font-weight: 400; line-height: 1.3; padding: 10px 12px; margin: 0 0 6px; margin-inline-end: 6px;
   border: 1.5px dashed #8a929e; border-radius: 12px; background: var(--card); color: var(--soft); text-align: start;
+  overflow-wrap: anywhere; /* a long name with no spaces wraps inside the card */
 }
 .chip.on { border: 1.5px solid transparent; background: #eef0f4; color: var(--ink); }
 .chip b { font-weight: 700; }
@@ -253,12 +265,13 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .remove { display: block; min-height: 44px; margin-top: 6px; padding: 4px 0; border: 0; background: none; color: var(--soft); font-size: 14px; font-weight: 400; text-decoration: underline; }
 
 /* the conversation, opened with the button beside the mic */
-/* It is as tall as what has been said, up to 45% of the page, and only the typing row when nothing has. */
-.talkpanel { flex: 0 1 auto; max-height: 45%; display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: 16px; background: var(--card); box-shadow: var(--lift); }
+/* It is as tall as what has been said, up to 45% of the page, and only the typing row when nothing has.
+   When the page is short its lines give way first, down to the typing row (60px: the row and the padding). */
+.talkpanel { flex: 0 1 auto; min-height: 60px; max-height: 45%; display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: 16px; background: var(--card); box-shadow: var(--lift); }
 .heard { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .heard:empty { display: none; }
 .talkpanel #typeBox, .talkpanel form button { min-height: 44px; }
-.turn { margin: 0; max-width: 90%; padding: 8px 12px; border-radius: 16px; font-size: 15px; }
+.turn { margin: 0; max-width: 90%; padding: 8px 12px; border-radius: 16px; font-size: 15px; overflow-wrap: anywhere; }
 .turn small { display: block; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--soft); }
 .turn.enumerator { align-self: flex-start; background: #eef0f4; border-end-start-radius: 5px; }
 .turn.family { align-self: flex-end; background: var(--accent-bg); border-end-end-radius: 5px; }
@@ -278,29 +291,39 @@ form { flex: none; display: flex; gap: 8px; }
 .stage > *, .flow { transition: opacity 0.3s; }
 .demoing .stage > :not(.demorow), .demoing .flow { opacity: 0.12; }
 #demoBtn, #guideBtn { flex: none; border-color: transparent; background: var(--accent-bg); color: #9a3412; }
-.page.talk > #demoBtn, .page.talk > #guideBtn { border-color: #fdba74; } /* inside the phone, an edge so it reads as a button on the pale page */
+/* On a narrow screen they come at the end of the sheet and scroll with it, so they never sit under the mic.
+   Inside the phone they get an edge, so they read as buttons on the pale page. */
+.live > #demoBtn, .live > #guideBtn { display: block; width: 100%; margin-top: 10px; border-color: #fdba74; }
+.live > .videolink { display: flex; margin-top: 6px; }
 /* beside the phone: the demo button, and the "i" button that opens the note about keys */
 .demorow { display: flex; flex-wrap: wrap; gap: 10px; margin: -8px 0 20px; }
 .demorow:not(:has(> :not([hidden]))) { display: none; }
 .stage #demoBtn { flex: 1; min-height: 52px; background: var(--accent); color: #fff; font-size: 17px; }
 .stage #guideBtn { order: 1; flex: 1 1 100%; min-height: 52px; background: var(--navy); color: #fff; font-size: 17px; } /* on a line of its own, below the demo button */
 .stage .iconbtn { width: 52px; min-height: 52px; }
-.videolink { display: inline-flex; align-items: center; min-height: 44px; margin: -16px 0 6px; font-size: 16px; font-weight: 700; color: #9a3412; text-decoration: none; }
+.videolink { display: inline-flex; align-items: center; min-height: 44px; font-size: 16px; font-weight: 700; color: #9a3412; text-decoration: none; }
+.stage .videolink { margin: -16px 0 6px; } /* tucked under the demo buttons beside the phone */
 .videolink:hover { text-decoration: underline; }
 
 /* ---------- one answer: where it came from, and a way to correct it ---------- */
 .answer { position: absolute; inset: 0; z-index: 8; display: flex; align-items: flex-end; background: rgba(17, 24, 39, 0.5); }
-.answercard { width: 100%; max-height: 82%; overflow-y: auto; padding: 18px 18px 26px; border-radius: 24px 24px 0 0; background: var(--card); animation: rise 0.22s ease-out; }
+.answercard {
+  width: 100%; max-height: 82%; overflow-y: auto; border-radius: 24px 24px 0 0;
+  /* clear of the phone's rounded corners and home bar, and of a notch at the side in landscape */
+  padding: 18px max(18px, env(safe-area-inset-right)) max(26px, calc(12px + env(safe-area-inset-bottom))) max(18px, env(safe-area-inset-left));
+  background: var(--card); animation: rise 0.22s ease-out;
+}
 @keyframes rise { from { transform: translateY(40px); opacity: 0; } }
 .answercard > small { font-size: 14px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--soft); }
 .answercard h3 { margin: 2px 0 4px; font-size: 22px; line-height: 1.25; }
+.answercard h3, .answercard > small, .quote { overflow-wrap: anywhere; }
 .source { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
 .source > small { font-size: 14px; font-weight: 700; color: var(--soft); }
 /* the family's exact words behind an answer, and who said them */
 .quote { margin: 0 0 8px; padding: 10px 12px; border-inline-start: 4px solid var(--navy); border-radius: 10px; background: #eef2ff; font-size: 17px; font-weight: 700; line-height: 1.35; }
 .quote small { display: block; margin-top: 4px; font-size: 14px; font-weight: 400; color: var(--soft); }
 .consentfoot { display: grid; gap: 10px; margin-top: 14px; }
-.fields > button.primary { display: block; width: 100%; margin-top: 12px; }
+.fields > button.primary { display: block; width: 100%; margin-top: 12px; overflow-wrap: anywhere; } /* "Approve" and a long name */
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
 .choice { border-radius: 999px; }
 .choice.on { background: var(--navy); border-color: var(--navy); color: #fff; }
@@ -312,6 +335,7 @@ form { flex: none; display: flex; gap: 8px; }
 .askrow:first-child { border-top: 0; }
 .askrow summary { display: flex; justify-content: space-between; align-items: center; min-height: 48px; padding: 10px 0; cursor: pointer; list-style: none; font-size: 17px; }
 .askrow summary::-webkit-details-marker { display: none; }
+.askrow summary strong { min-width: 0; overflow-wrap: anywhere; } /* a long name wraps beside its count */
 .ask { display: grid; grid-template-columns: 42px 1fr; gap: 0 8px; margin: 0 0 12px; font-size: 16px; }
 .ask .qno { grid-row: span 2; align-self: start; padding: 2px 0; border-radius: 8px; background: #e5e7eb; color: #374151; font-size: 13px; font-weight: 700; text-align: center; }
 .ask small { color: var(--soft); font-size: 14px; }
@@ -332,7 +356,7 @@ form { flex: none; display: flex; gap: 8px; }
 @property --spin { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
 .dock { flex: none; height: 0; }
 /* the page fades out just above the tabs, so nothing is cut off sharply behind the mic */
-.dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 92px; background: linear-gradient(to bottom, rgba(241, 243, 247, 0), var(--bg) 62%); pointer-events: none; }
+.dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: var(--dock); background: linear-gradient(to bottom, rgba(241, 243, 247, 0), var(--bg) 62%); pointer-events: none; }
 .dock .iconbtn { position: absolute; bottom: 22px; inset-inline-end: 14px; width: 44px; min-height: 44px; border-color: transparent; box-shadow: var(--lift); }
 #talkBtn.on, #setupBtn.on { background: var(--navy); border-color: var(--navy); color: #fff; }
 .mic {
@@ -396,28 +420,75 @@ form { flex: none; display: flex; gap: 8px; }
   .login, .appbar, .notice, .pages, .dock, .tabs, .mic { transition: none; }
   .dock.recording .mic { box-shadow: 0 0 0 3px #dc2626; } /* the recording ring, held still */
 }
+/* In a short window the panels beside the phone keep their buttons and every step in view */
+@media (min-width: 901px) and (max-height: 760px) {
+  .stage .logo { width: 40px; height: 40px; }
+  .stagename { margin-top: 10px; font-size: 30px; }
+  .steps { margin: 18px 0; gap: 10px; }
+  .flowtitle { margin-bottom: 8px; }
+  .pipeline li { padding-bottom: 8px; }
+  .pipeline strong { line-height: 24px; }
+  .pipeline li::before { width: 24px; height: 24px; font-size: 13px; }
+  .pipeline li::after { inset-inline-start: 11px; top: 24px; }
+  .pipeline span { font-size: 13px; }
+  .pipeline em { margin-top: 3px; padding: 0 10px; }
+}
+/* In a shorter one the buttons come straight after the name, and the three steps below them */
+@media (min-width: 901px) and (max-height: 620px) {
+  .stage { display: flex; flex-direction: column; align-items: flex-start; }
+  .stage > * { flex: none; }
+  .demorow { align-self: stretch; margin-top: 16px; }
+  .steps { order: 1; margin-bottom: 0; }
+}
 @media (max-width: 1260px) {
   .flow { display: none; }
   /* no room on the right: the family's bubble sits under the enumerator's */
   .said.family { top: 50%; left: auto; right: calc(100% + 24px); }
 }
-@media (max-width: 900px) {
+/* No room beside the phone: narrower than the panels need, or a phone turned on its side.
+   These widths and heights match wideScreen in app.js. */
+@media (max-width: 900px), (max-width: 1000px) and (max-height: 500px) {
   .stage, .said { display: none; }
-  /* no room beside the phone: the line being spoken shows inside it, as a caption above the mic and the demo button */
-  .said.now { display: flex; top: auto; left: 24px; right: 24px; bottom: 236px; width: auto; }
+  /* The line being spoken shows inside the phone instead, as a caption just above the mic. app.js
+     moves the captions into the mic's row here, so they sit on it whatever the height of the tabs. */
+  .said.now { display: flex; top: auto; left: 12px; right: 12px; bottom: var(--dock); width: auto; }
   .said.now .turn { align-self: stretch; padding: 10px 14px; border-radius: 16px; font-size: 15px; }
-  .screen:has(#talkPanel:not([hidden])) ~ .said.now { display: none; } /* the open conversation shows the line itself */
+  .screen:has(#talkPanel:not([hidden])) .said.now { display: none; } /* the open conversation shows the line itself */
 }
-/* on a real phone the app is the whole screen and the drawn phone goes away */
-@media (max-width: 520px) {
+/* On a real phone the app is the whole screen and the drawn phone goes away. A phone on its
+   side is wider than 520px, but far too short for the drawn phone. */
+@media (max-width: 520px), (max-width: 1000px) and (max-height: 500px) {
   body { display: block; padding: 0; }
-  .said.now { left: 12px; right: 12px; bottom: 224px; }
   .phone { width: 100%; height: 100dvh; padding: 0; border-radius: 0; background: none; box-shadow: none; }
   .phone::before, .screen::after { display: none; }
-  .screen { border-radius: 0; }
+  /* a notch at the side, on a phone on its side, stays clear of the app */
+  .screen { border-radius: 0; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
   .appbar { padding-top: max(12px, env(safe-area-inset-top)); }
   .login { padding-top: max(24px, env(safe-area-inset-top)); }
   .tabs { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+}
+/* A short screen, such as a phone on its side or one with its keyboard open, keeps what room
+   there is for the sheet: a tighter top bar, and no caption over the little of the sheet that shows.
+   The open conversation still has every line. */
+@media (max-height: 500px) {
+  .appbar { padding-bottom: 6px; }
+  .meter { margin-top: 2px; }
+  .nextbody { padding-block: 8px; }
+  .nextbody span { font-size: 17px; }
+  .screen:has(#typeBox:focus) .tabs { display: none; } /* while typing, as with the keyboard up, the tabs give their room to it */
+  .dock .said.now { display: none; } /* only the caption inside the phone: beside it, there is room */
+}
+/* an answer, or a question for the family, opened on a short screen may take almost all of it, so it need not scroll */
+@media (max-height: 620px) {
+  .answercard { max-height: 94%; }
+}
+/* a short visit page, from a short screen or notices above it: the open conversation takes the next question's place */
+@container (max-height: 420px) {
+  .page.talk:has(> .talkpanel:not([hidden])) > .next { display: none; }
+}
+/* a phone on its side with the keyboard up: while typing, the top bar gives its room too */
+@media (max-height: 300px) {
+  .screen:has(#typeBox:focus) .appbar { display: none; }
 }
 @media print {
   .stage, .flow, .glow, .login, .appbar, .notice, .dock, .tabs, .answer, .page:not(.share), #printBtn, #scheduleBtn, #nextBtn, .phone::before, .screen::after { display: none !important; }
