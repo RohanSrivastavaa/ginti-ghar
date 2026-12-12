@@ -112,6 +112,17 @@ const UI = {
   toCheck: '{n} to check',
   reviewNote: 'Not sure of this answer. Check it with the family.',
   reviewOk: 'It is correct',
+  // How an answer was made, in the answer panel (workingOf in app.js).
+  'w.title': 'How this answer was made',
+  'w.sent': 'What Claude was given. Long numbers are hidden:',
+  'w.quoted': 'The words behind it were found in what was heard',
+  'w.sure': 'Claude was sure of it',
+  'w.digits': 'Every digit was heard',
+  'w.length': 'It has {n} digits',
+  'w.checkDigit': 'The Aadhaar check digit adds up',
+  'w.clear': 'It was heard clearly',
+  'w.agrees': 'It agrees with the other answers',
+  'w.linked': 'Filled from the family’s relations, not from words that were said.',
   // Why an answer is red when it does not agree with another one (crossChecks in schema.js).
   'c.ageHigh': 'An age of {age} is not possible. Ask again.',
   'c.marriedLater': 'Age at marriage ({at}) is more than the age ({age}).',

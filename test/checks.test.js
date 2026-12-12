@@ -120,3 +120,13 @@ test('a new red mark on an approved member takes the approval away', () => {
   assert.equal(after.find((p) => p.id === 'p3').approved, undefined);
   assert.equal(after.find((p) => p.id === 'p2').approved, true);
 });
+
+test('what the server\'s checks found travels with the answer to the person it belongs to', () => {
+  const { persons, checks } = applyUpdates(FAMILY, [
+    { id: 'p2', mobile: '9876543210', checks: { mobile: { sure: true, quoted: true, heard: true, length: true } } },
+    { id: null, name: 'Meena', age: '70', checks: { name: { sure: true, quoted: true }, age: { sure: false, quoted: true } } },
+  ]);
+  const meena = persons.find((p) => p.name === 'Meena');
+  assert.deepEqual(checks.p2, { mobile: { sure: true, quoted: true, heard: true, length: true } });
+  assert.deepEqual(checks[meena.id].age, { sure: false, quoted: true });
+});

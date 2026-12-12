@@ -188,11 +188,21 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   // The words behind an answer must be in what was heard, or the answer is marked for checking too.
   const quoted = (c) => quoteFound(c.quote, heard);
   const doubtful = (c) => !c.sure || idDoubtful(c) || !quoted(c);
+  // The same checks one at a time, so the screen can show how an answer was made.
+  const hasDigits = (c) => /\d/.test(c.value);
+  const checked = (c) => ({
+    sure: c.sure,
+    quoted: quoted(c),
+    ...(ID_NUMBERS.includes(c.field) && hasDigits(c) ? { heard: numberWasHeard(c.value, heard) } : {}),
+    ...(field(c.field).digits && hasDigits(c) ? { length: !looksWrong(field(c.field), c.value) } : {}),
+    ...(c.field === 'aadhaar' && hasDigits(c) ? { checkDigit: !aadhaarLooksWrong(c.value) } : {}),
+  });
   const flat = (set) => ({
     ...Object.fromEntries(set.map((c) => [c.field, c.value])),
     unsure: set.filter(doubtful).map((c) => c.field),
     quotes: Object.fromEntries(set.filter(quoted).map((c) => [c.field, c.quote.trim()])), // only words that were found are ever shown
     shown: Object.fromEntries(set.filter((c) => c.shown && show).map((c) => [c.field, c.shown])),
+    checks: Object.fromEntries(set.map((c) => [c.field, checked(c)])),
   });
   return {
     enumerator_name,
@@ -200,6 +210,7 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
     speakers,
     updates: updates.map((u) => ({ id: u.id, ...flat(u.set.filter(allowed)) })),
     remove_ids,
+    sent: fresh, // the new stretch as Claude was given it, with long numbers hidden
   };
 }
 

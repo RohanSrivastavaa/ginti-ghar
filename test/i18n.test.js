@@ -39,8 +39,9 @@ test('every language keeps the blanks, such as {name}, that the English line has
     // The lines for consent, the family's exact words and approving a member (added 11 Dec 2026)
     // are in English, Hindi and Punjabi only, by choice, so they are not counted here.
     const englishForNow = ['answerWords', 'consentTitle', 'consentSay', 'consentYes', 'consentNo', 'consentDeclined', 'consentAt', 'approve', 'approved', 'unapprove', 'approveCheck', 'approveFirst'];
-    // So are the reasons an answer does not agree with another ("c.…", added 12 Dec 2026).
-    const core = wanted.filter((key) => !key.startsWith('o.') && !key.startsWith('c.') && !englishForNow.includes(key));
+    // So are the reasons an answer does not agree with another ("c.…") and the lines that
+    // show how an answer was made ("w.…"), both added 12 Dec 2026.
+    const core = wanted.filter((key) => !/^[ocw]\./.test(key) && !englishForNow.includes(key));
     assert.ok(Object.keys(words).length >= core.length * 0.75, `${code} is missing too many lines`);
   }
 });

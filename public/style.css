@@ -220,6 +220,14 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .chip.review { background: var(--review-bg); color: var(--review-ink); border-color: #dc2626; }
 .chip i { margin-inline-start: 6px; padding: 1px 8px; border-radius: 999px; background: #b91c1c; color: #fff; font-size: 12px; font-weight: 700; font-style: normal; white-space: nowrap; }
 .reviewnote { display: grid; gap: 10px; margin: 6px 0 14px; padding: 12px; border: 1.5px solid #dc2626; border-radius: 14px; background: var(--review-bg); color: var(--review-ink); font-size: 15px; }
+.working { margin-top: 6px; padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 12px; font-size: 14px; }
+.working summary { font-weight: 700; color: var(--navy); cursor: pointer; }
+.working small { display: block; margin-top: 8px; font-weight: 700; color: var(--soft); }
+.working .sent { margin: 4px 0 0; padding: 8px 10px; border-radius: 8px; background: #f3f4f6; font-family: ui-monospace, monospace; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.working ul { list-style: none; margin: 8px 0 2px; padding: 0; display: grid; gap: 4px; }
+.working li b { display: inline-block; width: 1.4em; }
+.working li.ok b { color: #15803d; }
+.working li.no, .working li.no b { color: #b91c1c; font-weight: 700; }
 .clashnote { margin: 0 0 12px; padding: 10px 12px; border-left: 4px solid #dc2626; border-radius: 8px; background: var(--review-bg); color: var(--review-ink); font-size: 15px; font-weight: 600; }
 .reviewnote button { justify-self: start; border-color: #b91c1c; background: #b91c1c; color: #fff; }
 @keyframes pop { from { transform: scale(0.9); opacity: 0.3; } }

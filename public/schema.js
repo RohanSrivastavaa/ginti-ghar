@@ -350,6 +350,7 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
   const next = persons.filter((p) => !removeIds.includes(p.id)).map((p) => ({ ...p }));
   const changed = {};
   const quotes = {}; // for each person, the family's words behind each answer this changed
+  const checks = {}; // and what the server's checks found for it
   let counter = persons.reduce((max, p) => Math.max(max, Number(String(p.id).slice(1)) || 0), 0);
 
   for (const u of updates) {
@@ -375,9 +376,10 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
       setShown(target, key, u.lang, u.shown?.[key]);
       (changed[target.id] ||= []).push(key);
       if (u.quotes?.[key]) (quotes[target.id] ||= {})[key] = u.quotes[key];
+      if (u.checks?.[key]) (checks[target.id] ||= {})[key] = u.checks[key];
     }
   }
-  return { persons: next, changed, quotes };
+  return { persons: next, changed, quotes, checks };
 }
 
 // An approval covers the answers the enumerator saw. A member whose answers or red marks

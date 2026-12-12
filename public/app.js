@@ -246,14 +246,14 @@ function buzz(needsChecking) {
 // Called when a stretch of talk has changed the sheet. `changed` lists the fields
 // per person, `turns` is that stretch of the conversation, and `quotes` holds the
 // family's exact words behind each answer, where they were found in what was heard.
-function landed(changed, turns, quotes = {}) {
+function landed(changed, turns, quotes = {}, checks = {}, more = {}) {
   let count = 0;
   let needsChecking = false;
   for (const [id, keys] of Object.entries(changed)) {
     const person = state.persons.find((p) => p.id === id);
     for (const key of keys) {
       count += 1;
-      (state.sources[id] ||= {})[key] = { turns, quote: quotes[id]?.[key] };
+      (state.sources[id] ||= {})[key] = { turns, quote: quotes[id]?.[key], checks: checks[id]?.[key], ...more };
       if (person && (needsReview(person, key) || looksWrong(FIELDS.find((f) => f.key === key), person[key]))) needsChecking = true;
     }
   }
@@ -311,7 +311,9 @@ function openAnswer(personId, field) {
     }
     box.append(el('small', '', t('answerHeard')), ...source.turns.map(bubble));
   }
-  else if (value) box.append(el('small', '', t('answerNoSource')));
+  else if (value && !person.linked?.[field.key]) box.append(el('small', '', t('answerNoSource')));
+  const working = value && workingOf(person, field, source);
+  if (working) box.append(working);
 
   // A question with fixed answers gets one button per answer. Anything else is typed.
   const options = ENUMS[field.key];
@@ -329,6 +331,35 @@ function openAnswer(personId, field) {
   $('answerClear').hidden = !value;
   $('answer').hidden = false;
   if (!options) $('answerInput').focus();
+}
+
+// How an answer was made, a step at a time: what Claude was given, with long numbers
+// hidden, and each check this app's own code ran on what came back. A tick is a check
+// passed, a cross is one that failed and made the answer red.
+function workingOf(person, field, source) {
+  const checks = source?.checks;
+  const linked = person.linked?.[field.key];
+  if (!checks && !linked) return null;
+  const box = el('details', 'working');
+  box.append(el('summary', '', t('w.title')));
+  if (linked) box.append(el('p', '', t('w.linked')));
+  if (!checks) return box;
+  if (source.sent) box.append(el('small', '', t('w.sent')), el('p', 'sent', source.sent));
+  const list = el('ul');
+  const row = (ok, text) => {
+    const line = el('li', ok ? 'ok' : 'no', text);
+    line.prepend(el('b', '', ok ? '✓' : '✗'));
+    list.append(line);
+  };
+  row(checks.quoted, t('w.quoted'));
+  row(checks.sure, t('w.sure'));
+  if ('heard' in checks) row(checks.heard, t('w.digits'));
+  if ('length' in checks) row(checks.length, t('w.length', { n: field.digits }));
+  if ('checkDigit' in checks) row(checks.checkDigit, t('w.checkDigit'));
+  if (source.faint) row(false, t('w.clear'));
+  row(!clashOf(person, field.key), t('w.agrees'));
+  box.append(list);
+  return box;
 }
 
 function closeAnswer() {
@@ -808,7 +839,7 @@ async function fill() {
       state.lines.splice(state.lines.indexOf(batch[0]), batch.length, ...stretch);
       drawTranscript();
     }
-    landed(result.changed, stretch, result.quotes);
+    landed(result.changed, stretch, result.quotes, result.checks, { sent: data.sent, faint: batch.some((line) => line.faint) });
     meet(data.enumerator_name);
     state.firstClip = null; // only the very first thing said can be the introduction
     notice('');
