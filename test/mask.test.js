@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { numberHider, hasMarker, digitsHeard, numberWasHeard } from '../public/schema.js';
+import { numberHider, hasMarker, digitsHeard, numberWasHeard, looksWrong, FIELDS } from '../public/schema.js';
 
 test('a long number is hidden and comes back exactly', () => {
   const numbers = numberHider();
@@ -178,4 +178,79 @@ test('a number said in pairs or in Punjabi can be checked against the sheet', ()
   assert.ok(numberWasHeard('9876543210', heard));
   assert.ok(!numberWasHeard('9876543211', heard)); // one digit nobody said
   assert.ok(numberWasHeard('9876543210', 'ਨੌਂ ਅੱਠ ਸੱਤ ਛੇ ਪੰਜ ਚਾਰ ਤਿੰਨ ਦੋ ਇੱਕ ਸਿਫ਼ਰ'));
+});
+
+test('"oh" is a zero only inside a number, so "Oh" before a mobile number adds no digit to it', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('Oh, 9876543210'), 'Oh, <number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9876543210');
+  assert.ok(!looksWrong(FIELDS.find((f) => f.key === 'mobile'), numbers.restore('<number 1: 10 digits>')));
+  assert.equal(digitsHeard('oh, nine eight oh one'), '9801');
+  assert.equal(digitsHeard('nine eight seven six five four three two one oh'), '9876543210');
+  assert.equal(digitsHeard('nine eight double oh one'), '98001');
+  assert.equal(digitsHeard('age 54. Oh, and her mobile'), '54'); // a sentence end comes between
+});
+
+test('digits written in any Indian script are read as the same digits', () => {
+  const scripts = {
+    Gurmukhi: '੯੮੭੬੫੪੩੨੧੦',
+    Bengali: '৯৮৭৬৫৪৩২১০',
+    Gujarati: '૯૮૭૬૫૪૩૨૧૦',
+    Odia: '୯୮୭୬୫୪୩୨୧୦',
+    Tamil: '௯௮௭௬௫௪௩௨௧௦',
+    Telugu: '౯౮౭౬౫౪౩౨౧౦',
+    Kannada: '೯೮೭೬೫೪೩೨೧೦',
+    Malayalam: '൯൮൭൬൫൪൩൨൧൦',
+    'Ol Chiki': '᱙᱘᱗᱖᱕᱔᱓᱒᱑᱐',
+    'Meetei Mayek': '꯹꯸꯷꯶꯵꯴꯳꯲꯱꯰',
+    Urdu: '۹۸۷۶۵۴۳۲۱۰',
+  };
+  for (const [script, number] of Object.entries(scripts)) {
+    assert.equal(digitsHeard(number), '9876543210', script);
+    assert.ok(numberWasHeard('9876543210', `[family] ${number}`), script);
+    assert.equal(numberHider().hide(number), '<number 1: 10 digits>', script);
+  }
+});
+
+// Kept as it is on purpose: a comma can be a pause inside one number, and code cannot tell it from
+// a comma between two numbers. This test only records today's rule.
+test('numbers with only commas between them are joined, so three ages listed together are hidden as six digits', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('बच्चों की उम्र 10, 12, 14'), 'बच्चों की उम्र <number 1: 6 digits>');
+  assert.equal(numbers.restore('<number 1: 6 digits>'), '101214');
+});
+
+test('a mobile said digit by digit in Kannada is hidden as one number, and its digits count as heard', () => {
+  const heard = '[family] ನನ್ನ ಮೊಬೈಲ್ ಒಂಬತ್ತು ಎಂಟು ನಾಲ್ಕು ಐದು ಸೊನ್ನೆ, ಒಂದು ಎರಡು ಮೂರು ಆರು ಏಳು';
+  const numbers = numberHider();
+  assert.equal(numbers.hide(heard), '[family] ನನ್ನ ಮೊಬೈಲ್ <number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9845012367');
+  assert.ok(numberWasHeard('9845012367', heard));
+  assert.equal(digitsHeard('ಸೊನ್ನೆ ಶೂನ್ಯ ನಾಕು ಅಯ್ದು ಒಂಭತ್ತು'), '00459'); // other common spellings
+});
+
+test('a mobile said digit by digit in Roman Kannada is hidden as one number, and its digits count as heard', () => {
+  const heard = 'nanna mobile Ombattu entu naalku aidu sonne, ondu eradu mooru nalku ombattu';
+  const numbers = numberHider();
+  assert.equal(numbers.hide(heard), 'nanna mobile <number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9845012349');
+  assert.ok(numberWasHeard('9845012349', heard));
+});
+
+test('a mobile written in Kannada numerals is hidden as one number, and its digits count as heard', () => {
+  const heard = '[family] ನನ್ನ ಮೊಬೈಲ್ ೯೮೪೫೦ ೧೨೩೪೫';
+  const numbers = numberHider();
+  assert.equal(numbers.hide(heard), '[family] ನನ್ನ ಮೊಬೈಲ್ <number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9845012345');
+  assert.ok(numberWasHeard('9845012345', heard));
+});
+
+test('a Kannada sentence with one small number in it is left for Claude', () => {
+  const numbers = numberHider();
+  for (const text of ['ನನಗೆ ಮೂರು ಮಕ್ಕಳು', 'ಅವರ ವಯಸ್ಸು 54 ವರ್ಷ', 'ಅವರ ವಯಸ್ಸು ೫೪ ವರ್ಷ', 'nanage eradu makkalu']) assert.equal(numbers.hide(text), text);
+  assert.equal(numbers.count(), 0);
+});
+
+test('Roman words that mean six or seven in Kannada but are everyday words elsewhere are not read as numbers', () => {
+  assert.equal(digitsHeard('aaru vannu? deuta aru maa. elu, yelu'), '');
 });
