@@ -10,7 +10,7 @@
 // Every rule needs the person to be plain from the words, and gives up when it is not. A
 // wrong instant answer is worse than none, so a rule is kept only if it is right at least
 // 98 times in 100 on the lab households (see docs/quick.md).
-import { digitsHeard, quoteFound } from './schema.js';
+import { FIELDS, applyUpdates, digitsHeard, quoteFound } from './schema.js';
 
 // ---------- words ----------
 
@@ -669,4 +669,166 @@ export function quickAnswers({ line, before = [], persons = [] }) {
   }
 
   return { updates: updates(), speakers };
+}
+
+// ---------- provisional preview ----------
+
+const FIELD_KEYS = FIELDS.map((f) => f.key);
+const hasValue = (v) => v !== null && v !== undefined && String(v).trim() !== '';
+const normName = (name) => String(name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+const nameMatches = (list, u) => {
+  if (u.id) return list.filter((p) => p.id === u.id);
+  const wanted = normName(u.name);
+  if (!wanted) return [];
+  return list.filter((p) => hasValue(p.name) && normName(p.name) === wanted);
+};
+const uniquePerson = (list, u) => {
+  const hits = nameMatches(list, u);
+  return hits.length === 1 ? hits[0] : null;
+};
+const tokenOverlap = (a, b) => {
+  const wa = new Set(normName(a).split(' ').filter(Boolean));
+  return normName(b).split(' ').filter(Boolean).some((w) => wa.has(w));
+};
+const lockedField = (person, key, sources) => Boolean(person && (hasValue(person[key]) || person.cleared?.includes(key) || sources?.[person.id]?.[key]?.byHand));
+const VISIT_FAMILY = /^family \d+/i;
+const cleanVoice = (voice) => String(voice ?? '').replace(/[[\]]/g, '').trim();
+const isVisitSpeaker = (line) => Boolean(line?.visit && VISIT_FAMILY.test(cleanVoice(line.voice)));
+
+// Works out quick answers for a newly heard line and folds them into the single provisional
+// preview (`state.preview`). Existing answers, hand edits and hand-clears stay untouched.
+export function addQuickPreview({ preview = null, line, person, before = [], persons = [], sources = {} }) {
+  const projected = preview?.length ? applyUpdates(persons, preview).persons : persons;
+  const voice = cleanVoice(line?.voice);
+  const visitScoped = isVisitSpeaker(line);
+  // Only carry a speaker identity across turns when the voice label is visit-scoped (`family N`
+  // matched across the visit), never for generic `"family"` or clip-local labels.
+  let speakerId = visitScoped ? (person ?? line?.person) : undefined;
+  if (!speakerId && visitScoped && preview?.length) {
+    const spoke = preview.findLast((u) => u.quick && u.speakerVisit && u.speakerVoice === voice && hasValue(u.speakerName));
+    speakerId = spoke && uniquePerson(projected, { name: spoke.speakerName })?.id;
+  }
+  const { updates, speakers } = quickAnswers({ line: speakerId ? { ...line, person: speakerId } : line, before, persons: projected });
+  const next = preview ? [...preview] : [];
+  const named = visitScoped ? speakers.find((s) => s.voice && cleanVoice(s.voice) === voice) : null;
+  for (const raw of updates) {
+    const saved = uniquePerson(persons, raw);
+    if (!saved && raw.id && persons.some((p) => p.id === raw.id)) continue;
+    const proj = !saved && raw.id ? projected.find((p) => p.id === raw.id) : null;
+    // A member not yet on the sheet keeps id: null and targets by name so Claude's own numbering
+    // never collides with a temporary preview id.
+    const u = { ...raw, id: saved ? saved.id : null, ...(proj && !raw.name && { name: proj.name }), quick: true, line };
+    if (line?.faint) u.unsure = Object.keys(u.rules);
+    if (named && (!raw.id || saved?.id === raw.id || proj?.name === named.name)) {
+      u.speakerVoice = voice;
+      u.speakerName = named.name;
+      u.speakerVisit = true;
+    }
+    let kept = 0;
+    for (const key of FIELD_KEYS) {
+      if (!hasValue(u[key])) continue;
+      if (key === 'name' && !u.rules?.name && !saved) continue;
+      if (lockedField(saved, key, sources)) {
+        delete u[key];
+        continue;
+      }
+      kept += 1;
+    }
+    if (kept) next.push(u);
+  }
+  return next.length ? next : null;
+}
+
+// Replaces any streamed Claude answers in `preview` with `streamed`, keeping quick answers
+// in place for fields Claude has not streamed yet.
+export function streamPreview(preview, streamed) {
+  const quick = (preview || []).filter((u) => u.quick);
+  const next = [...streamed, ...quick];
+  return next.length ? next : null;
+}
+
+// Retires streamed answers once a Claude turn settles or fails, keeping quick answers only
+// while their line is still waiting (offline or queued behind this turn) or Claude is off.
+export function settlePreview(preview, { waiting = [], llm = true } = {}) {
+  const keep = (u) => u.quick && (!llm || (u.line && (waiting.includes(u.line) || Boolean(u.line.clip && waiting.some((w) => w.clip === u.line.clip)))));
+  const next = (preview || []).filter(keep);
+  return next.length ? next : null;
+}
+
+// Rolls back only the failed clip's lines from `lines`, `waiting`, and `preview`, then rebuilds any
+// surviving pending quick answers so unrelated typed input stays and failed quick values do not
+// block revised retries.
+export function rollbackHeld({ lines = [], waiting = [], preview = null, replayed = [], persons = [], sources = {}, llm = true, personOf } = {}) {
+  const replayedIds = new Set(replayed.map((l) => l.id).filter(Boolean));
+  const replayedClips = new Set(replayed.map((l) => l.clip).filter(Boolean));
+  const rolledBack = (l) => Boolean(l && (replayed.includes(l) || (l.id && replayedIds.has(l.id)) || (l.clip && replayedClips.has(l.clip))));
+  const keptLines = lines.filter((l) => !rolledBack(l));
+  const keptWaiting = waiting.filter((l) => !rolledBack(l));
+  if (!replayed.length) return { lines: keptLines, waiting: keptWaiting, preview };
+  const streamed = (preview || []).filter((u) => !u.quick);
+  let nextPreview = streamed.length ? streamed : null;
+  const keepQuick = (l) => !llm || keptWaiting.includes(l) || Boolean(l.clip && keptWaiting.some((w) => w.clip === l.clip));
+  for (let i = 0; i < keptLines.length; i += 1) {
+    const line = keptLines[i];
+    if (!keepQuick(line)) continue;
+    const person = line.person ?? personOf?.(line);
+    nextPreview = addQuickPreview({ preview: nextPreview, line, person, before: keptLines.slice(0, i), persons, sources });
+  }
+  return { lines: keptLines, waiting: keptWaiting, preview: nextPreview };
+}
+
+// Applies the single provisional preview to `persons`: streamed Claude answers first, then
+// quick answers only where a field is still empty and neither edited nor cleared by hand.
+export function applyPreview(persons, preview, sources = {}) {
+  const streamed = (preview || []).filter((u) => !u.quick);
+  const quick = (preview || []).filter((u) => u.quick);
+  const base = streamed.length ? applyUpdates(persons, streamed) : { persons, changed: {} };
+  const streamedUnnamed = streamed.length > 0 && base.persons.some((p) => !hasValue(p.name));
+  const incomingNames = streamed.length > 0
+    ? base.persons.filter((p) => !persons.some((s) => s.id === p.id) && hasValue(p.name))
+    : [];
+  let personsNow = base.persons;
+  const quickChanged = {};
+  for (const u of quick) {
+    const savedHits = nameMatches(persons, u);
+    if (savedHits.length > 1) continue;
+    const saved = savedHits[0] || null;
+    if (!saved && u.id) continue;
+    const existingHits = nameMatches(personsNow, u);
+    if (existingHits.length > 1) continue;
+    const existing = existingHits[0] || null;
+    const baseHits = nameMatches(base.persons, u);
+    if (baseHits.length > 1) continue;
+    const basePerson = baseHits[0] || null;
+    // Hold unattached cards while streamed incoming members still lack names or share name tokens
+    // so quick answers never duplicate an arriving Claude member.
+    if (!saved && (streamedUnnamed || (!existing && hasValue(u.name) && incomingNames.some((p) => tokenOverlap(p.name, u.name))))) continue;
+    const id = saved?.id || existing?.id || null;
+    // Require a live name source before creating a card: a queued field (such as age) must never
+    // revive a quick name whose own turn already settled without keeping that person.
+    if (!id && !u.rules?.name) continue;
+    const clean = { id };
+    if (!id && u.rules?.name && hasValue(u.name)) clean.name = u.name;
+    if (u.lang) clean.lang = u.lang;
+    if (u.quotes) clean.quotes = u.quotes;
+    if (u.unsure) clean.unsure = u.unsure;
+    let kept = 0;
+    for (const key of FIELD_KEYS) {
+      if (!hasValue(u[key])) continue;
+      if (key === 'name' && (!u.rules?.name || hasValue(existing?.name))) continue;
+      if (lockedField(saved, key, sources) || hasValue(basePerson?.[key])) continue;
+      clean[key] = u[key];
+      kept += 1;
+    }
+    if (!kept) continue;
+    const step = applyUpdates(personsNow, [clean]);
+    personsNow = step.persons;
+    for (const [pid, keys] of Object.entries(step.changed)) (quickChanged[pid] ||= []).push(...keys);
+  }
+  const changed = {};
+  for (const p of personsNow) {
+    const keys = [...new Set([...(base.changed[p.id] || []), ...(quickChanged[p.id] || [])])];
+    if (keys.length) changed[p.id] = keys;
+  }
+  return { persons: personsNow, changed, quickChanged };
 }

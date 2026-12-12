@@ -167,6 +167,7 @@ const UI = {
   unapprove: 'Change these answers',
   approveCheck: 'Check the red answers first: {n} left.',
   approveFirst: 'Approve every member before finishing: {n} left.',
+  heardOffline: 'Heard offline',
 
   filled: '{a} of {b} filled',
   voiceKnown: 'voice known',
