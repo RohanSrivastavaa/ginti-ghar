@@ -1,6 +1,7 @@
 import { tidyHomes, FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
+import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit } from './showcase.js';
 import { recognise, labelOf, voiceOf, nameVoices } from './voiceprints.js';
 import qrcode from '/vendor/qrcode.mjs';
 
@@ -669,7 +670,8 @@ function render() {
   keepAwake(state.listening);
   // The mic starts the recording. While it runs, the same button is a small pill with the line in it, and stops it.
   // While the demo visit plays, or the phone asks the questions itself, the mic looks the way it does in a real visit: listening.
-  const hearing = state.listening || (state.demoPart === 'playing' && !state.demoPaused) || Boolean(state.guide && !state.guide.typing);
+  // Not while Try it is still asking whether it may listen.
+  const hearing = state.listening || (state.demoPart === 'playing' && !state.demoPaused) || Boolean(state.guide && !state.guide.typing && $('consentAsk').hidden);
   $('mic').setAttribute('aria-label', hearing ? t('micOn') : state.enumerator || state.lines.length ? t('micStart') : t('micIntro'));
   $('dock').classList.toggle('listening', hearing);
   if (hearing && !waveFrame) animateWave();
@@ -699,6 +701,7 @@ function render() {
   // The demo visit can always be played: beside the phone on a wide screen, inside the app on a phone.
   $('demoBtn').hidden = state.viewing || !state.ready;
   $('demoBtn').textContent = t(state.demoPart !== 'playing' ? 'demo1' : state.demoPaused ? 'demoResume' : 'demoPause'); // it can be played again once it has ended
+  $('showcaseBtn').hidden = state.viewing || !state.ready;
   $('guideBtn').hidden = state.viewing || !state.ready || !state.config.llm; // filling the sheet from live answers needs Claude
   $('guideBtn').textContent = t(state.guide ? 'guideStop' : 'guideStart');
 }
@@ -1032,6 +1035,27 @@ async function playDemo() {
   render();
 }
 
+// ---------- a sample household that shows every check ----------
+
+// Opens the made-up household from showcase.js on a filled sheet. It needs no keys and no
+// connection. Like the demo it is a household of its own: whatever is on the sheet is put
+// away first, and an earlier copy of the sample is replaced rather than saved a second time.
+function openShowcase() {
+  stopGuide();
+  if (state.listening) toggleListening();
+  clearVisit(); // also stops a demo visit still playing
+  state.saved = state.saved.filter((home) => !home.showcase);
+  if ($('screen').classList.contains('signedout')) openApp(false);
+  const { persons, lines, read, sources } = showcaseVisit();
+  Object.assign(state.household, SHOWCASE_HOUSE, { showcase: true });
+  Object.assign(state, { persons, lines, read, sources });
+  // Its enumerator leaves with it, as the demo's does, and never replaces one who has introduced themselves.
+  if (!state.enumerator) Object.assign(state, { enumerator: SHOWCASE_ENUMERATOR, borrowedName: true });
+  showPage('talk');
+  drawTranscript();
+  render();
+}
+
 // ---------- the phone asks, the visitor answers ----------
 
 // For someone trying the app alone on a copy with keys. The enumerator's part is played
@@ -1060,6 +1084,7 @@ function stopGuide() {
   if (!state.guide) return;
   clearInterval(state.guide.waiting);
   state.guide = null;
+  $('consentAsk').hidden = true; // a question Try it asked goes with it, so its answer cannot start the mic later
   demoSound.pause();
   showSaid();
   if (state.listening) toggleListening();
@@ -1071,7 +1096,7 @@ function guideTypes(why) {
   state.guide.typing = true;
   state.showTalk = true;
   drawTranscript();
-  notice(why === t('noSpeech') ? why : `${why} ${t('guideType')}`); // that message already says to type
+  notice([t('noSpeech'), t('consentDeclined')].includes(why) ? why : `${why} ${t('guideType')}`); // those messages already say to type
 }
 
 // Says the enumerator's next line: in the conversation, in the bubble beside the phone,
@@ -1132,19 +1157,28 @@ function guideWhenQuiet() {
   }, 500);
 }
 
-async function guideButton() {
+function guideButton() {
   if (state.guide) return stopGuide();
   // Try it is a household of its own too: it never asks its questions on top of another sheet.
   if (state.persons.length || state.lines.length || state.demoPart === 'playing') clearVisit();
   if ($('screen').classList.contains('signedout')) openApp(false);
   closeAnswer();
   showPage('talk');
-  const guide = (state.guide = { at: 0 });
-  state.household.consent = { given: true, at: new Date().toISOString() }; // the visitor is the family here, and chose to be heard
+  state.guide = { at: 0 };
+  // The visitor is the family here, so the phone asks them first, as it would ask a family.
+  // Try it carries on from their answer (guideAnswered).
+  $('consentAsk').hidden = false;
   render();
-  if (!state.config.stt) {
+}
+
+// The visitor has said whether the phone may listen. With a no they type the answers instead.
+async function guideAnswered(given) {
+  const guide = state.guide;
+  notice(''); // what an earlier Try it said, such as a no, does not hold for this one
+  if (!given) guideTypes(t('consentDeclined'));
+  else if (!state.config.stt) {
     try {
-      // Ask for the microphone now, while the tap that started this is fresh.
+      // Ask for the microphone now, while the tap on their yes is fresh.
       (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((track) => track.stop());
     } catch {
       if (state.guide === guide) guideTypes(t('micDenied'));
@@ -1482,6 +1516,7 @@ async function toggleListening() {
 function consent(given) {
   state.household.consent = { given, at: new Date().toISOString() };
   $('consentAsk').hidden = true;
+  if (state.guide) return guideAnswered(given);
   if (given) return toggleListening();
   state.showTalk = true;
   drawTranscript();
@@ -1740,7 +1775,8 @@ async function start() {
   $('houseLater').addEventListener('click', () => closeHouse(false));
   $('consentYes').addEventListener('click', () => consent(true));
   $('consentNo').addEventListener('click', () => consent(false));
-  $('consentAsk').addEventListener('click', (event) => { if (event.target === $('consentAsk')) $('consentAsk').hidden = true; }); // a tap outside leaves it unanswered
+  // A tap outside leaves it unanswered, and Try it, if it asked, does not start.
+  $('consentAsk').addEventListener('click', (event) => { if (event.target === $('consentAsk')) { $('consentAsk').hidden = true; stopGuide(); } });
   $('houseAsk').addEventListener('click', (event) => event.target === $('houseAsk') && closeHouse(false)); // a tap outside the form leaves it for later
   $('houseForm').addEventListener('submit', (event) => {
     event.preventDefault();
@@ -1749,6 +1785,10 @@ async function start() {
   // During Try it the mic stops it, and during the demo visit it pauses it and carries on.
   $('mic').addEventListener('click', () => (state.guide ? stopGuide() : state.demoPart === 'playing' ? demoButton() : toggleListening()));
   $('demoBtn').addEventListener('click', demoButton);
+  $('showcaseBtn').addEventListener('click', (event) => {
+    event.preventDefault(); // opened here rather than by loading the page again, so it works with no connection
+    openShowcase();
+  });
   $('guideBtn').addEventListener('click', guideButton);
   state.ready = true; // the two buttons beside the phone show only once they work
   $('readBtn').addEventListener('click', readToFamily);
@@ -1766,6 +1806,7 @@ async function start() {
     $('typeBox').value = '';
   });
   render();
+  if (new URLSearchParams(location.search).has('showcase')) openShowcase();
   fillHeld();
 }
 
@@ -1793,14 +1834,21 @@ storeHouseholds();
 // of the app, so on a wide screen they sit beside the phone. On a narrow one that panel is
 // hidden, and they go inside the app so the demo can still be played.
 const wideScreen = matchMedia('(min-width: 901px)');
+// The sample household that shows every check opens from a quiet link that goes with the
+// demo button, or from the address with ?showcase=1 at the end.
+const showcaseLink = el('a', 'videolink');
+Object.assign(showcaseLink, { id: 'showcaseBtn', href: '?showcase=1', hidden: true });
+showcaseLink.dataset.t = 'showcase';
 const placeDemoButton = () => {
   if (wideScreen.matches) {
     document.querySelector('.demorow').append($('guideBtn'), $('demoBtn'), $('setupBtn'));
     document.querySelector('.demorow').after($('setup'));
+    document.querySelector('.demorow').after(showcaseLink);
   } else {
     document.querySelector('.appbar select.lang').before($('setupBtn'));
     $('notice').after($('setup'));
     document.querySelector('.page.talk').append($('demoBtn'), $('guideBtn'));
+    $('demoBtn').before(showcaseLink);
   }
 };
 // The note opens from its button. Inside the phone a tap on the note closes it again.
