@@ -2,7 +2,7 @@
 
 Research and measurements gathered while building Ginti घर, with the source of each fact. Figures we measured ourselves are marked "measured".
 
-Last updated 30 November 2026.
+Last updated 12 December 2026.
 
 ## The census
 
@@ -46,6 +46,43 @@ Tried on our server with the open sherpa-onnx toolkit, on the 44 voiced lines ma
 ## What one household costs, measured
 
 One whole scripted household (5 people, 17 stretches of talk) through Fable 5.2 filled 173 answers, using 29,670 new input tokens, 6,112 written to the cache, 97,792 read from it and 8,655 output tokens. At Anthropic's published prices that is about $0.66 at standard speed and $1.33 in fast mode. Sarvam's speech to text is reported at about ₹30 per hour of audio and ₹45 with speaker labels.
+
+## The test lab, measured
+
+The lab tested 142 simulated households. Each has a scripted conversation and an answer key written separately from the script. Computer voices spoke the scripts for 26 households. The lab replays the script and the transcripts of recorded versions through the app's extraction code, a few turns at a time. The audio versions include clean speech, home noise and a phone across the room. [Test lab](lab/README.md)
+
+The scorer compares each answer with the key, recording whether it was right, wrong or empty, and whether a filled answer was red or green. A wrong answer shown as green counts as a silent error. The lab reports 95% intervals by resampling whole households. The replay scores the red marks supplied by extraction. [Scoring](lab/score.js), [reporting](lab/report.js), [replay](lab/replay.js)
+
+- **Script.** 99.0% of filled answers were right. Of the 7,734 answers shown as sure, 59 were wrong (0.76%).
+- **Audio with home noise.** 98.5% of filled answers were right.
+- **Audio with the phone across the room.** 98.0% of filled answers were right.
+
+These are the published results from the simulated households. [Lab results](lab/README.md#results)
+
+## Checks on answers
+
+For each answer the model proposes, code checks whether the supporting words appear in the transcript. Where a field has fixed options, the server accepts only those values. It checks ID digits against the transcript where applicable, checks the expected length of mobile and Aadhaar numbers, and checks Aadhaar's leading digit and Verhoeff check digit. An answer goes red if the model was unsure, the quote cannot be found, or an applicable number check fails. The enumerator reviews the red answers. [Extraction checks](src/extract.js), [field and number checks](public/schema.js)
+
+The browser runs consistency checks when it applies new answers and after manual edits. When a rule finds a problem, the sheet marks the answer red and shows the reason so the enumerator can check it with the family. The 18 rules in `crossChecks` flag these cases. [Browser](public/app.js), [consistency rules](public/schema.js)
+
+- Age is above 120.
+- Age at marriage is greater than current age.
+- Someone under 10 has a marital status other than “never married”.
+- Someone marked “never married” is listed as the head's wife or husband, or has a spouse named.
+- Recorded sex conflicts with a sex-specific relationship to the head.
+- A named parent uniquely matched to another member of the household is less than 12 years older than the child.
+- Children surviving outnumber children ever born.
+- Children born in the last year outnumber children ever born.
+- Years lived here exceed the person's age.
+- Age implied by the birth year differs from recorded age by more than one year.
+- Age is less than the highest class passed plus three years.
+- A degree, diploma or similar qualification is recorded for someone under 17.
+- Someone marked unable to read and write passed Class 5 or higher, or has a degree, diploma or similar qualification.
+- Someone under 5 has a work status other than “non-worker”.
+- Someone under 18 has a voter ID.
+- Someone under 16 is recorded as holding a driving licence.
+- More than one member is listed as head of household.
+- Two household members share the same Aadhaar, voter ID or passport number. The comparison ignores spaces, hyphens and case, and uses values with at least six characters after that normalization.
 
 ## What this means for Ginti घर
 
