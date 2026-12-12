@@ -3,7 +3,7 @@ import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
-import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber } from './voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
 import qrcode from '/vendor/qrcode.mjs';
 
@@ -63,6 +63,7 @@ const state = {
   backoff: null,   // while waiting lines are to be sent again after a passing failure: { timer, tries, since } (fill)
   read: '',        // already read by Claude
   filling: false,  // a request to Claude is in flight
+  preview: null,   // answers from the extraction stream, shown until the whole reply comes
   demoPart: 'talk', // then 'playing', then 'done'
   demoPaused: false,
   ready: false,    // true once the buttons have been wired up
@@ -507,12 +508,19 @@ function shown(person, key) {
 }
 
 // One answer on the sheet. An empty one shows as "+ Label", ready to be filled by hand.
-function fieldChip(person, field, editable, fresh) {
+// A dashed border marks an answer that can still change before the whole reply comes.
+function fieldChip(person, field, editable, fresh, provisional = false, preview = false) {
   const value = person[field.key];
   const wrong = looksWrong(field, value);
   const unsure = needsReview(person, field.key);
+  editable &&= !provisional;
   // An answer to check is red, and says so in words as well as colour.
-  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh ? ' new' : '') + (wrong || unsure ? ' review' : ''));
+  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh && !provisional ? ' new' : '') + (wrong || unsure ? ' review' : ''));
+  if (fresh && preview) chip.style.animation = 'none';
+  if (provisional) {
+    chip.style.borderStyle = 'dashed';
+    if (!wrong && !unsure) chip.style.borderColor = 'var(--soft)';
+  }
   if (editable) chip.type = 'button';
   const label = t(`f.${field.key}`);
   if (value) chip.append(`${label}: `, el('b', '', shown(person, field.key)), wrong ? ` ${t('digits', { n: field.digits })}` : '', unsure ? el('i', '', t('check')) : '');
@@ -525,33 +533,40 @@ function fieldChip(person, field, editable, fresh) {
 const redCount = (person) => FIELDS.filter((f) => needsReview(person, f.key) || looksWrong(f, person[f.key])).length;
 
 // A person folds down to one line: name, age and relation, and how much is filled.
-function personCard(person, editable) {
-  const canApprove = editable;
+function personCard(person, editable, provisional, saved, preview) {
+  const onSheet = Boolean(saved);
   const sample = Boolean(state.household.showcase); // the sample household is only looked at
-  editable = editable && !person.approved; // an approved member is locked until the enumerator unlocks it
+  const canEdit = editable && onSheet && !saved.approved;
   const card = el('details', 'person');
-  card.open = !canApprove || Boolean(state.open[person.id]);
+  if (!onSheet) card.style.outline = '1px dashed var(--soft)';
+  card.open = !editable || Boolean(onSheet && state.open[person.id]);
 
   const required = requiredFor(person);
   const needed = new Set(required.map((f) => f.key));
-  const done = required.length - missingFor(person).length;
-  const freshKeys = state.fresh[person.id] || [];
+  const freshKeys = [...(saved ? state.fresh[person.id] || [] : []), ...provisional];
 
   const summary = el('summary');
-  if (canApprove) summary.addEventListener('click', () => { state.open[person.id] = !card.open; });
+  if (editable && onSheet) summary.addEventListener('click', () => { state.open[person.id] = !card.open; });
+  // For a saved member, the headline and counts agree with the saved sheet until the final reply.
+  const headline = saved || person;
+  const name = shown(headline, 'name');
   const who = el('div', 'who');
-  who.append(el('strong', '', shown(person, 'name') || t('newMember')), el('span', '', [person.age && t('years', { n: person.age }), shown(person, 'relation')].filter(Boolean).join(' · ')));
+  who.append(el('strong', '', name || t('newMember')), el('span', '', [headline.age && t('years', { n: headline.age }), shown(headline, 'relation')].filter(Boolean).join(' · ')));
   const counts = el('div', 'counts');
-  counts.append(el('span', 'count' + (done === required.length ? ' full' : ''), t('ofCount', { a: done, b: required.length })));
-  const toCheck = reviewKeys(person).length;
-  if (toCheck) counts.append(el('span', 'count review', t('toCheck', { n: toCheck })));
-  if (person.approved) counts.append(el('span', 'count full', t('approved')));
-  summary.append(el('span', 'avatar', [...(shown(person, 'name') || '?')][0].toUpperCase()), who, counts);
+  if (saved) {
+    const total = preview ? requiredFor(saved).length : required.length;
+    const done = total - missingFor(saved).length;
+    counts.append(el('span', 'count' + (done === total ? ' full' : ''), t('ofCount', { a: done, b: total })));
+    const toCheck = reviewKeys(saved).length;
+    if (toCheck) counts.append(el('span', 'count review', t('toCheck', { n: toCheck })));
+    if (saved.approved) counts.append(el('span', 'count full', t('approved')));
+  }
+  summary.append(el('span', 'avatar', [...(name || '?')][0].toUpperCase()), who, counts);
   // While the card is folded, what was just heard about this person still shows.
   const freshFields = FIELDS.filter((f) => freshKeys.includes(f.key));
   if (freshFields.length) {
     const line = el('div', 'freshline');
-    for (const field of freshFields) line.append(fieldChip(person, field, false, true));
+    for (const field of freshFields) line.append(fieldChip(person, field, false, true, provisional.includes(field.key), preview));
     summary.append(line);
   }
   card.append(summary);
@@ -565,13 +580,13 @@ function personCard(person, editable) {
       section = here;
       fields.append(el('h4', '', t(`s.${here.from}`)));
     }
-    fields.append(fieldChip(person, field, editable, freshKeys.includes(field.key)));
+    fields.append(fieldChip(person, field, canEdit, freshKeys.includes(field.key), provisional.includes(field.key), preview));
   }
-  if (editable && !sample) {
+  if (canEdit && !sample) {
     const remove = el('button', 'remove', t('remove'));
     remove.type = 'button';
     remove.addEventListener('click', () => {
-      if (!confirm(t('removeConfirm', { name: person.name || t('newMember') }))) return;
+      if (!confirm(t('removeConfirm', { name: saved.name || t('newMember') }))) return;
       state.persons = state.persons.filter((p) => p.id !== person.id);
       recheck();
       render();
@@ -579,17 +594,17 @@ function personCard(person, editable) {
     fields.append(remove);
   }
   // In the sample, approving only shows that a member with red answers cannot be approved: nothing changes.
-  if (canApprove && !(sample && person.approved)) {
+  if (editable && onSheet && !provisional.length && !(sample && saved.approved)) {
     // Approving says the enumerator has checked this member with the family. Red answers come first.
     const approve = el('button', person.approved ? '' : 'primary', t(person.approved ? 'unapprove' : 'approve', { name: person.name || t('newMember') }));
     approve.type = 'button';
     approve.addEventListener('click', () => {
-      const red = redCount(person);
-      if (!person.approved && red) return notice(t('approveCheck', { n: red }));
+      const red = redCount(saved);
+      if (!saved.approved && red) return notice(t('approveCheck', { n: red }));
       if (sample) return;
-      if (person.approved) delete person.approved;
-      else person.approved = true;
-      state.open[person.id] = !person.approved; // an approved card folds away
+      if (saved.approved) delete saved.approved;
+      else saved.approved = true;
+      state.open[person.id] = !saved.approved; // an approved card folds away
       notice('');
       render();
     });
@@ -601,8 +616,23 @@ function personCard(person, editable) {
 
 function drawSheet(target, editable) {
   target.textContent = '';
-  if (!state.persons.length) target.append(note(t('nobody')));
-  for (const person of state.persons) target.append(personCard(person, editable));
+  const preview = editable && Boolean(state.preview);
+  const applied = preview ? applyUpdates(state.persons, state.preview) : { persons: state.persons, changed: {} };
+  // Learned warnings already on the sheet still apply to the same values. Scoring runs once
+  // answers land in state.persons, so provisional values cannot affect the learned warnings.
+  const persons = preview ? markClashes(applied.persons) : applied.persons;
+  if (!persons.length) target.append(note(t('nobody')));
+  for (const person of persons) {
+    const saved = preview ? state.persons.find((p) => p.id === person.id) || null : person;
+    const provisional = new Set(applied.changed[person.id]);
+    // A new answer can also change the review status of an answer already on the sheet.
+    if (preview && saved) {
+      for (const key of new Set([...reviewKeys(person), ...reviewKeys(saved)])) {
+        if (needsReview(person, key) !== needsReview(saved, key)) provisional.add(key);
+      }
+    }
+    target.append(personCard(person, editable, [...provisional], saved, preview));
+  }
 }
 
 // One fold-away row per person. Only the first row starts open.
@@ -907,6 +937,7 @@ async function fill() {
   state.filling = true;
   const run = visitRun; // the visit these words were heard in
   const lang = language(); // answers also come back written for a reader of the screen's language
+  const faint = batch.some((line) => line.faint);
   setStage('understanding');
   render();
   let ok = false;
@@ -920,19 +951,26 @@ async function fill() {
   extracting = request;
   const giveUp = setTimeout(() => request.abort(new DOMException('No answer in time.', 'TimeoutError')), EXTRACT_MS);
   try {
-    const reply = await fetch('/api/extract', {
+    const reply = await fetch('/api/extract?stream=1', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ persons: state.persons.map(({ cleared, confirmed, risky, ...person }) => person), context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch', show: lang === 'en' ? '' : LANGS.find(([code]) => code === lang)[2] }),
       signal: request.signal,
     }).catch(lost);
-    const data = await reply.json().catch((error) => (['TimeoutError', 'AbortError'].includes(error.name) ? lost() : {}));
+    // Each answer shows while the rest is still being written (provisional). An error, or an
+    // older server, answers all at once in plain JSON.
+    const streamed = reply.ok && reply.headers.get('content-type')?.startsWith('application/x-ndjson');
+    const data = streamed
+      ? await readExtraction(reply.body, run, lang, faint).catch(lost)
+      : await reply.json().catch((error) => (['TimeoutError', 'AbortError'].includes(error.name) ? lost() : {}));
     if (run !== visitRun) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
+    state.preview = null;
     if (data.error === 'limit_reached') limitReached('claude');
-    if (!reply.ok) throw Object.assign(new Error(data.error === 'limit_reached' ? t('limitClaude') : data.message || 'The server could not process that.'), { later: sendAgain(reply.status) && data.error !== 'limit_reached' });
+    // A streamed reply that failed after it began says so, with its status, in its last line.
+    if (!reply.ok || data.error) throw Object.assign(new Error(data.error === 'limit_reached' ? t('limitClaude') : data.message || 'The server could not process that.'), { later: sendAgain(data.status || reply.status) && data.error !== 'limit_reached' });
     for (const update of data.updates) update.lang = lang;
     // Whatever was filled from talk the phone could barely hear needs checking, all of it.
-    if (batch.some((line) => line.faint)) {
+    if (faint) {
       for (const update of data.updates) update.unsure = Object.keys(update);
     }
     const result = applyUpdates(state.persons, data.updates, data.remove_ids);
@@ -951,7 +989,7 @@ async function fill() {
       state.lines.splice(state.lines.indexOf(batch[0]), batch.length, ...stretch);
       drawTranscript();
     }
-    landed(result.changed, stretch, result.quotes, result.checks, { sent: data.sent, faint: batch.some((line) => line.faint) });
+    landed(result.changed, stretch, result.quotes, result.checks, { sent: data.sent, faint });
     // The voice heard most in the words the introduction was found in is the enumerator's.
     if (data.enumerator_name && !state.enumerator) state.introVoice = mainVoice(batch);
     meet(data.enumerator_name);
@@ -990,12 +1028,37 @@ async function fill() {
     // A request from a visit that has ended leaves the new visit's own requests alone.
     if (run === visitRun) {
       state.filling = false;
+      state.preview = null; // the whole reply is on the sheet now, or none of it
       extracting = null;
     }
   }
   render();
   if (ok || next) fill();
   if (ok && state.guide && batch.some((line) => line.voice !== 'enumerator')) guideWhenQuiet();
+}
+
+// Claude may revise an answer later in the same reply. Only the final line can settle the sheet.
+async function readExtraction(body, run, lang, faint) {
+  const merged = [];
+  for await (const line of jsonLines(body)) {
+    if (run !== visitRun) return;
+    if (line.done) return line.done;
+    if (line.error) return line;
+    if (!line.answer) continue;
+    addAnswer(merged, line.answer);
+    state.preview = merged.filter(Boolean).map((update) => ({ ...update, lang, ...(faint && { unsure: Object.keys(update) }) }));
+    drawPreviewSoon();
+  }
+  throw new Error('The extraction reply ended before its final line.');
+}
+
+// Answers often come several in a moment: the sheet is drawn once for them, before the next frame.
+let drawing = 0;
+function drawPreviewSoon() {
+  drawing ||= requestAnimationFrame(() => {
+    drawing = 0;
+    if (state.preview) drawSheet($('sheet'), true);
+  });
 }
 
 // `said` is one or more pieces of the conversation: { text, voice }. voice is
@@ -1848,7 +1911,7 @@ function clearVisit() {
     // The demo visit's enumerator leaves with it, so a real visit starts with a real introduction.
     Object.assign(state, { enumerator: '', intro: null, voices: [], borrowedName: false });
   }
-  Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], backoff: null, filling: false, read: '', firstClip: null, introVoice: -1, voices: state.voices.filter((voice) => voice.role === 'enumerator'), demoPart: 'talk', demoPaused: false, skip: 0, showTalk: false, household: newHousehold() });
+  Object.assign(state, { persons: [], fresh: {}, sources: {}, open: {}, lines: [], waiting: [], backoff: null, filling: false, preview: null, read: '', firstClip: null, introVoice: -1, voices: state.voices.filter((voice) => voice.role === 'enumerator'), demoPart: 'talk', demoPaused: false, skip: 0, showTalk: false, household: newHousehold() });
   $('says').hidden = true;
   setStage('');
   closeAnswer();
