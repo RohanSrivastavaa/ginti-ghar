@@ -166,15 +166,25 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   }
 
   if (response.stop_reason === 'refusal' || !response.parsed_output) return { enumerator_name: null, turns: [], speakers: [], updates: [], remove_ids: [] };
-  const { enumerator_name, speakers, remove_ids } = response.parsed_output;
+  return {
+    ...checkReply(response.parsed_output, { numbers, context, utterance, show }),
+    sent: fresh, // the new stretch as Claude was given it, with long numbers hidden
+  };
+}
+
+// Claude's reply, checked by code and turned into the changes the browser applies. It is
+// kept apart from the call so it can be tested without Claude. `numbers` is the hider the
+// request was made with, so the markers in the reply can be swapped back.
+export function checkReply(reply, { numbers, context, utterance, show }) {
+  const { enumerator_name, speakers, remove_ids } = reply;
   // The hidden numbers go back in: as digits in an answer, as the words that were said in a
   // turn or a quote. An answer with a marker for a number that was never hidden is dropped.
-  const turns = response.parsed_output.turns.map((turn) => ({ ...turn, text: numbers.restore(turn.text, 'said') }));
+  const turns = reply.turns.map((turn) => ({ ...turn, text: numbers.restore(turn.text, 'said') }));
   const unhide = (c) => {
     const value = numbers.restore(c.value);
     return { ...c, value: ID_NUMBERS.includes(c.field) && value !== c.value ? value.replace(/\s+/g, '') : value, quote: numbers.restore(c.quote, 'said'), shown: c.shown && numbers.restore(c.shown) };
   };
-  const updates = response.parsed_output.updates.map((u) => ({ ...u, set: u.set.map(unhide).filter((c) => !hasMarker(c.value)) }));
+  const updates = reply.updates.map((u) => ({ ...u, set: u.set.map(unhide).filter((c) => !hasMarker(c.value)) }));
   // Back to one flat object per person, which is what the sheet code applies, with
   // the fields Claude was not sure of listed in `unsure`.
   // A value outside a field's fixed options is dropped rather than entered.
@@ -210,7 +220,6 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
     speakers,
     updates: updates.map((u) => ({ id: u.id, ...flat(u.set.filter(allowed)) })),
     remove_ids,
-    sent: fresh, // the new stretch as Claude was given it, with long numbers hidden
   };
 }
 
