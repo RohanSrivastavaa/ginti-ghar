@@ -5,10 +5,10 @@
 // (test/sw.test.js checks this).
 const PREFIX = 'gintighar-';
 const CACHE = `${PREFIX}v2`;
-// A shell file the network has not sent in this long comes from the copy on the phone instead,
-// so a stalled connection does not hold the app up until the browser gives up.
+// A shell file the network has not sent in full in this long comes from the copy on the phone
+// instead, so a stalled connection does not hold the app up until the browser gives up.
 const SLOW_MS = 3000;
-const SHELL = ['/', '/style.css', '/app.js', '/schema.js', '/i18n.js', '/demo.js', '/showcase.js', '/voiceprints.js', '/logo.svg', '/vendor/qrcode.mjs', '/manifest.webmanifest', '/icon-192.png', '/lang/hi.json', '/lang/pa.json'];
+const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/schema.js', '/i18n.js', '/demo.js', '/showcase.js', '/voiceprints.js', '/logo.svg', '/vendor/qrcode.mjs', '/manifest.webmanifest', '/icon-192.png', '/lang/hi.json', '/lang/pa.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
@@ -33,19 +33,22 @@ self.addEventListener('activate', (event) => event.waitUntil((async () => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
-  const kept = () => caches.match(event.request, { ignoreSearch: true });
-  const network = fetch(event.request).then((reply) => {
+  // Only this version's own copy is looked in, never a cache another app made.
+  const kept = () => caches.open(CACHE).then((cache) => cache.match(event.request, { ignoreSearch: true }));
+  const keep = (reply) => {
     if (reply.ok) {
       const copy = reply.clone();
       caches.open(CACHE).then((cache) => cache.put(event.request, copy));
     }
     return reply;
-  });
+  };
   if (!SHELL.includes(url.pathname)) {
-    event.respondWith(network.catch(kept));
+    event.respondWith(fetch(event.request).then(keep).catch(kept));
     return;
   }
-  // The network still updates the copy when it answers late. With no copy, it is waited for.
+  // A shell file has arrived only when all of it has: a reply that starts and then stalls is as
+  // slow as one that never starts. A late reply still updates the copy; with no copy, it is waited for.
+  const network = fetch(event.request).then(async (reply) => keep(new Response(await reply.blob(), { status: reply.status, statusText: reply.statusText, headers: reply.headers })));
   const slow = new Promise((resolve) => setTimeout(resolve, SLOW_MS)).then(kept).then((copy) => copy || network);
   event.respondWith(Promise.race([network, slow]).catch(kept));
 });

@@ -5,6 +5,16 @@ import vm from 'node:vm';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
+// Stand-ins for the browser's Response, and for a reply from the network whose body arrives
+// when `body` settles: a body that never settles is a connection that stalls halfway.
+class Response {
+  constructor(body, { status, statusText, headers }) {
+    Object.assign(this, { body, status, statusText, headers, ok: status >= 200 && status < 300 });
+  }
+  clone() { return this; }
+}
+const reply = (body) => ({ ok: true, status: 200, statusText: 'OK', headers: {}, blob: () => body, clone() { return this; } });
+
 // Runs public/sw.js through install and activate, with a stand-in for the browser's caches that
 // starts with `before` ({ cache name: { path: contents } }), and for the network (`network` answers
 // a path). Returns every cache it leaves, the same way, and the name of the one this version uses.
@@ -29,7 +39,7 @@ async function runWorker(before = {}, network = () => new Promise(() => {})) {
   const fetch = (request) => network(pathOf(request));
   const listeners = {};
   const self = { addEventListener: (type, listener) => { listeners[type] = listener; }, skipWaiting() {}, clients: { claim: async () => {} } };
-  vm.runInNewContext(`${read('public/sw.js')}\nself.CACHE = CACHE;`, { self, caches, fetch, setTimeout, location: { origin: 'http://localhost' }, URL });
+  vm.runInNewContext(`${read('public/sw.js')}\nself.CACHE = CACHE;`, { self, caches, fetch, setTimeout, Response, location: { origin: 'http://localhost' }, URL });
   for (const type of ['install', 'activate']) {
     const waits = [];
     listeners[type]({ waitUntil: (promise) => waits.push(promise) });
@@ -107,12 +117,34 @@ test('an app file the network has not sent within about three seconds comes from
   assert.equal(await reply, 'fresh /app.js');
 });
 
-test('an app file the network sends in time comes from the network, and the copy is updated', async () => {
-  const answer = { ok: true, body: 'network /app.js', clone() { return this; } };
-  const { ask, copyOf } = await runWorker({}, async () => answer);
-  assert.equal(await ask('/app.js'), answer);
+test('an app file whose body is still arriving after about three seconds comes from the copy on the phone', async () => {
+  const { ask, timers } = await runWorker({}, async () => reply(new Promise(() => {}))); // headers come, the body never does
+  const answer = ask('/app.js');
+  assert.equal(timers.length, 1);
+  timers[0].run();
+  assert.equal(await answer, 'fresh /app.js');
+});
+
+test('the start page is raced against the timer whether it is asked for as / or as /index.html', async () => {
+  for (const path of ['/', '/index.html']) {
+    const { ask, timers } = await runWorker();
+    const answer = ask(path);
+    assert.equal(timers.length, 1, path);
+    timers[0].run();
+    assert.equal(await answer, `fresh ${path}`);
+  }
+});
+
+test('an app file the network sends in full in time comes from the network, and the copy is updated', async () => {
+  const { ask, copyOf } = await runWorker({}, async () => reply(Promise.resolve('network /app.js')));
+  assert.equal((await ask('/app.js')).body, 'network /app.js');
   await new Promise((resolve) => setImmediate(resolve)); // the copy is updated just after the reply
-  assert.equal(copyOf('/app.js'), answer);
+  assert.equal(copyOf('/app.js').body, 'network /app.js');
+});
+
+test('with no connection, a file is never taken from a cache another app made', async () => {
+  const { ask } = await runWorker({ 'another-app': { '/lang/ta.json': 'theirs' } }, async () => { throw new TypeError('offline'); });
+  assert.equal(await ask('/lang/ta.json'), undefined);
 });
 
 test('a file outside the app shell still waits for the network, with no timer', async () => {
