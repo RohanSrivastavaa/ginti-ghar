@@ -5,7 +5,7 @@
 // (test/sw.test.js checks this).
 const PREFIX = 'gintighar-';
 const CACHE = `${PREFIX}v2`;
-const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/schema.js', '/i18n.js', '/demo.js', '/showcase.js', '/voiceprints.js', '/logo.svg', '/vendor/qrcode.mjs', '/manifest.webmanifest', '/icon-192.png', '/lang/hi.json', '/lang/pa.json'];
+const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/schema.js', '/i18n.js', '/demo.js', '/demo-kn.js', '/showcase.js', '/voiceprints.js', '/logo.svg', '/vendor/qrcode.mjs', '/manifest.webmanifest', '/icon-192.png', '/lang/hi.json', '/lang/pa.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
