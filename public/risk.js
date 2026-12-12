@@ -1,9 +1,9 @@
 // How likely a green answer is to be wrong all the same. A small model, learned in the test
 // lab (lab/risk.js, explained in docs/risk.md), weighs plain facts the app already has about
 // an answer: which question it is, how it is written, how many of the person's other
-// answers are red, and how the talk was heard. It only gives a number. It never changes an
-// answer, and code still decides what turns red.
-import { FIELDS, needsReview, looksWrong } from './schema.js';
+// answers are red, and how the talk was heard. It never changes an answer: an answer it
+// finds risky turns red for the enumerator to check (markRisky).
+import { FIELDS, needsReview, setReview, looksWrong, crossChecks } from './schema.js';
 
 const NAMES = ['name', 'spouse_name', 'father_name', 'mother_name'];
 const filled = (v) => v !== null && v !== undefined && String(v).trim() !== '';
@@ -60,3 +60,64 @@ export function risk(features, model) {
   for (const [name, v] of Object.entries(features)) z += (model.weights[name] ?? 0) * v;
   return 1 / (1 + Math.exp(-z));
 }
+
+// The facts that have a sentence for the enumerator ("r.<fact>" in i18n.js).
+const REASONS = ['edu_plain_studying', 'edu_course_year', 'two_works', 'one_language', 'name_one_word', 'long_value'];
+
+// Why an answer is risky: of the facts with a sentence, the one that adds most to its risk,
+// or 'other' when none of them adds anything.
+export function reasonOf(features, model) {
+  let best = 'other';
+  let most = 0;
+  for (const name of REASONS) {
+    const part = (model.weights[name] ?? 0) * (features[name] ?? 0);
+    if (part > most) [best, most] = [name, part];
+  }
+  return best;
+}
+
+// Turns red each green answer whose risk is at least the model's threshold. The model was
+// measured on finished sheets, so the whole sheet is scored again after each stretch of talk
+// (docs/risk.md). `sourceOf(person, key)` is where the app has an answer from (state.sources
+// in app.js). Only answers heard in the talk are scored, never one typed in by hand or filled
+// from a family link. What the model found is kept with that source as `risk`: { fact, ok }.
+// - An answer the enumerator has checked stays checked for as long as it stays the same. A
+//   new value comes with a new source.
+// - A red mark the model put there is taken off again when the risk falls, unless the
+//   enumerator has checked it or a cross-check has marked it too.
+// With no model, nothing changes. Returns the new sheet, and each `risk` to keep with its
+// source as { id, key, risk }; a null risk is one to drop.
+export function markRisky(persons, { model, heard = '', how = {}, sourceOf }) {
+  if (!model) return { persons, risks: [] };
+  const next = persons.map((p) => ({ ...p }));
+  // The facts are worked out with the model's own red marks taken off, so one mark does not
+  // raise the risk of the answers around it.
+  const mine = (p, key) => { const was = sourceOf(p, key)?.risk; return Boolean(was && !was.ok && needsReview(p, key)); };
+  const seen = next.map((p) => ({ ...p, review: p.review?.filter((key) => !mine(p, key)) }));
+  const clashes = crossChecks(seen);
+  const risks = [];
+  next.forEach((p, i) => {
+    for (const field of FIELDS) {
+      const key = field.key;
+      const source = sourceOf(p, key);
+      if (!filled(p[key]) || !source?.turns) continue;
+      const was = source.risk;
+      if (was?.ok) continue;
+      if (was && !needsReview(p, key)) { risks.push({ id: p.id, key, risk: { ...was, ok: true } }); continue; } // the enumerator checked it
+      if (!was && (needsReview(p, key) || looksWrong(field, p[key]))) continue; // red already
+      const features = answerFeatures({ person: seen[i], key, persons: seen, heard, how, clashes });
+      const high = risk(features, model) >= model.threshold;
+      if (high && !was) {
+        setReview(p, key, true);
+        risks.push({ id: p.id, key, risk: { fact: reasonOf(features, model), ok: false } });
+      } else if (!high && was && !p.clash?.[key]) {
+        setReview(p, key, false);
+        risks.push({ id: p.id, key, risk: null });
+      }
+    }
+  });
+  return { persons: next, risks };
+}
+
+// Why the model turned an answer red, while it is red for that reason: { fact }, or null.
+export const riskyOf = (person, key, source) => (source?.risk && !source.risk.ok && needsReview(person, key) ? source.risk : null);

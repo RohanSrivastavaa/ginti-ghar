@@ -5,7 +5,7 @@ An answer that passes all of them shows green, and the enumerator moves on.
 In the lab, 145 of 20,768 green answers were wrong all the same: silent errors.
 
 This note is about a small model, learned from the lab's scored answers, that gives every green answer a **risk from 0 to 1** that it is wrong.
-It has been trained and measured. **It is not in the app yet.**
+It has been trained and measured, and the app uses it at a threshold of 0.1 (see "In the app").
 
 - The model: [`public/risk.js`](../public/risk.js) works out the facts about an answer and scores them. Its weights and threshold are in [`public/risk-weights.json`](../public/risk-weights.json).
 - The training and the numbers below: [`lab/risk.js`](../lab/risk.js). It reads the saved lab runs and calls no API.
@@ -91,7 +91,17 @@ So the numbers here hold for scoring at review, at the end of a visit. Used earl
 | Every fact about how an answer is written | The answer's last value. An answer changed during the visit is scored on its final value, and the lab cannot tell what it was before. |
 
 The question (`field:*`), how the talk is heard, and whether voices are told apart are known from the start.
-To use the model as it was measured, the app should score the whole sheet again after each stretch of talk, so that at review every answer has been scored on the finished sheet. Even then, checking it on fresh households at the moment of review is the next step.
+To use the model as it was measured, the app scores the whole sheet again after each stretch of talk, so that at review every answer has been scored on the finished sheet. Before that, a red mark can come and go as the facts change. Even so, checking it on fresh households at the moment of review is the next step.
+
+## In the app
+
+- **When it runs.** After each stretch of talk lands (`landed` in `public/app.js`), and after the enumerator changes an answer by hand (`recheck`), the app scores every answer on the sheet again (`markRisks`). It uses `markRisky` in `public/risk.js` with the threshold in `public/risk-weights.json` (0.1).
+- **What it scores.** Only green answers that were heard in the talk of this visit. It never scores an answer typed in by hand, one filled from a family link, one that is red already, or the sample household.
+- **What the enumerator sees.** A risky answer turns red like any other answer to check. Opened, it says "Our model thinks this answer may be wrong." with the reason, for example "They are still studying, so this may be the class they are in now. The census asks for the class passed." The reason comes from the fact with a sentence that adds most to the risk, or a general sentence when none does. "How this answer was made" has one more row: "Our model did not find it risky", ticked or crossed.
+- **Checking it.** "It is correct" clears the mark, and the answer stays green for as long as it stays the same. A new value is scored afresh. A mark the model put there goes again if the risk falls, for example when the person turns out not to be at school, unless the enumerator has checked it or a cross-check has marked it too.
+- **Without the weights.** The weights are fetched once when the app opens. If they cannot be loaded, nothing is scored, no row is added, and the app works as it did before.
+- **How the talk was heard.** The app passes the local model as `local` and Sarvam as `scribe`, because the lab never heard audio through Sarvam and Scribe is the nearest engine it measured. The weights for these facts are near 0. Voices count as told apart when the app has recognised a family voice.
+- The model's red marks travel with the sheet like any other: in the share link, the export's "To check" column, and approvals. The reason stays on the phone that heard the visit.
 
 ## How it was measured
 

@@ -38,8 +38,9 @@ test('every language keeps the blanks, such as {name}, that the English line has
     // The fixed answers ("o.…") are only translated in the hand-written languages so far.
     // The lines for consent, the family's exact words and approving a member (added 11 Dec 2026)
     // are in English, Hindi and Punjabi only, by choice, so they are not counted here.
-    // So are the lines for a microphone that stopped and for an age typed without a number (12 Dec 2026).
-    const englishForNow = ['answerWords', 'consentTitle', 'consentSay', 'consentYes', 'consentNo', 'consentDeclined', 'consentAt', 'approve', 'approved', 'unapprove', 'approveCheck', 'approveFirst', 'micLost', 'micTapAgain', 'typeNumber'];
+    // So are the lines for a microphone that stopped and for an age typed without a number (12 Dec 2026),
+    // and why the learned check turned an answer red ("r.…", also 12 Dec 2026, and written in Kannada too).
+    const englishForNow = ['answerWords', 'consentTitle', 'consentSay', 'consentYes', 'consentNo', 'consentDeclined', 'consentAt', 'approve', 'approved', 'unapprove', 'approveCheck', 'approveFirst', 'micLost', 'micTapAgain', 'typeNumber', 'r.risky', 'r.edu_plain_studying', 'r.edu_course_year', 'r.two_works', 'r.one_language', 'r.name_one_word', 'r.long_value', 'r.other'];
     // So are the reasons an answer does not agree with another ("c.…") and the lines that
     // show how an answer was made ("w.…"), both added 12 Dec 2026.
     const core = wanted.filter((key) => !/^[ocw]\./.test(key) && !englishForNow.includes(key));

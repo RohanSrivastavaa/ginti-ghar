@@ -4,6 +4,7 @@ import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
 import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber } from './voiceprints.js';
+import { markRisky, riskyOf } from './risk.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -271,15 +272,17 @@ function buzz(needsChecking) {
 // family's exact words behind each answer, where they were found in what was heard.
 function landed(changed, turns, quotes = {}, checks = {}, more = {}) {
   let count = 0;
-  let needsChecking = false;
   for (const [id, keys] of Object.entries(changed)) {
-    const person = state.persons.find((p) => p.id === id);
     for (const key of keys) {
       count += 1;
       (state.sources[id] ||= {})[key] = { turns, quote: quotes[id]?.[key], checks: checks[id]?.[key], ...more };
-      if (person && (needsReview(person, key) || looksWrong(FIELDS.find((f) => f.key === key), person[key]))) needsChecking = true;
     }
   }
+  markRisks(); // the learned check may turn an answer that just landed red too
+  const needsChecking = Object.entries(changed).some(([id, keys]) => {
+    const person = state.persons.find((p) => p.id === id);
+    return person && keys.some((key) => needsReview(person, key) || looksWrong(FIELDS.find((f) => f.key === key), person[key]));
+  });
   setStage(count ? 'filled' : 'nothing', count);
   if (count) buzz(needsChecking);
 }
@@ -328,6 +331,9 @@ function openAnswer(personId, field) {
   // An answer that does not agree with another one says which, in a sentence.
   const clash = clashOf(person, field.key);
   if (clash) box.append(el('p', 'clashnote', t(`c.${clash.rule}`, clash.args)));
+  // So does an answer the learned check turned red (markRisks).
+  const risky = riskyOf(person, field.key, source);
+  if (risky) box.append(el('p', 'clashnote', `${t('r.risky')} ${t(`r.${risky.fact}`)}`));
   if (value && source?.byHand) box.append(el('small', '', t('answerByHand')));
   else if (value && source?.turns?.length) {
     if (source.quote) {
@@ -388,6 +394,7 @@ function workingOf(person, field, source) {
   if ('checkDigit' in checks) row(checks.checkDigit, t('w.checkDigit'));
   if (source.faint) row(false, t('w.clear'));
   row(!clashOf(person, field.key), t('w.agrees'));
+  if (riskModel) row(!source.risk, t('w.risk'));
   box.append(list);
   return box;
 }
@@ -441,6 +448,28 @@ function confirmAnswer() {
 // with each other again. A member approved before a new red mark needs approving again.
 function recheck() {
   state.persons = keepApprovals(state.persons, markClashes(keepClears(linkFamily(state.persons))));
+  markRisks();
+}
+
+// The learned check for answers that passed every other check but are still likely wrong
+// (public/risk.js, docs/risk.md). Its weights come with the app. If they cannot be loaded,
+// nothing is scored and the app works as it did without it.
+let riskModel = null;
+fetch('/risk-weights.json').then((reply) => (reply.ok ? reply.json() : null)).then((model) => { riskModel = model; }).catch(() => {});
+
+// Scores every answer heard in this visit again, turns the risky ones red, and keeps what the
+// model found beside where each answer came from. The sample household is only looked at.
+// A member approved before a new red mark needs approving again.
+function markRisks() {
+  if (!riskModel || state.household?.showcase) return;
+  const how = { engine: state.config.localSpeech ? 'local' : 'scribe', labels: state.voices.some((voice) => voice.role !== 'enumerator') };
+  const heard = state.lines.map((line) => line.text || '').join(' ');
+  const { persons, risks } = markRisky(state.persons, { model: riskModel, heard, how, sourceOf: (person, key) => state.sources[person.id]?.[key] });
+  state.persons = keepApprovals(state.persons, persons);
+  for (const { id, key, risk } of risks) {
+    if (risk) state.sources[id][key].risk = risk;
+    else delete state.sources[id][key].risk;
+  }
 }
 
 // Takes back what a family link filled into an answer the enumerator cleared by hand
