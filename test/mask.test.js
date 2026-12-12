@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { numberHider, hasMarker, digitsHeard } from '../public/schema.js';
+import { numberHider, hasMarker, digitsHeard, numberWasHeard } from '../public/schema.js';
 
 test('a long number is hidden and comes back exactly', () => {
   const numbers = numberHider();
@@ -91,4 +91,91 @@ test('a pause joins the pieces of a number, but a sentence end or another word s
   assert.equal(numbers.hide('98765 ... 43210'), '<number 1: 10 digits>');
   for (const text of ['98765. 43210', '98765। 43210', 'नंबर 98765? हाँ, 43210', '98765 और 43210']) assert.equal(numbers.hide(text), text);
   assert.equal(numbers.count(), 1);
+});
+
+test('a mobile said as five Hindi pairs is hidden as one 10 digit number', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('[family] मोबाइल अठानवे छिहत्तर, चौवन बत्तीस दस है'), '[family] मोबाइल <number 1: 10 digits> है');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9876543210');
+  assert.equal(numbers.restore('<number 1: 10 digits>', 'said'), 'अठानवे छिहत्तर, चौवन बत्तीस दस');
+});
+
+test('an Aadhaar said as six Hindi pairs is hidden as one 12 digit number', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('आधार बारह चौंतीस छप्पन अठहत्तर नब्बे बारह।'), 'आधार <number 1: 12 digits>।');
+  assert.equal(numbers.restore('<number 1: 12 digits>'), '123456789012');
+});
+
+test('Hindi pairs in Roman spelling are hidden too, whatever the capitals', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('mobile Atthanve chhihattar chauvan battis das'), 'mobile <number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9876543210');
+});
+
+test('Punjabi digit words in Gurmukhi are one number', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('[family] ਮੇਰਾ ਨੰਬਰ ਨੌਂ ਅੱਠ ਸੱਤ ਛੇ ਪੰਜ, ਚਾਰ ਤਿੰਨ ਦੋ ਇੱਕ ਸਿਫ਼ਰ ਹੈ'), '[family] ਮੇਰਾ ਨੰਬਰ <number 1: 10 digits> ਹੈ');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9876543210');
+});
+
+test('an age said as one pair word, or a count said as one Punjabi word, is left for Claude', () => {
+  const numbers = numberHider();
+  for (const text of ['उम्र चौवन साल', 'umar chauvan saal', 'उम्र 54 साल, बेटा बत्तीस का', 'ਦੋ ਬੱਚੇ']) assert.equal(numbers.hide(text), text);
+  assert.equal(numbers.count(), 0);
+});
+
+test('pairs, single digit words and digits said together are one number', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('नौ आठ छिहत्तर पचपन चार तीन दो एक'), '<number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9876554321');
+  assert.equal(numbers.hide('98 छिहत्तर 54, बत्तीस दस'), '<number 2: 10 digits>');
+  assert.equal(numbers.restore('<number 2: 10 digits>'), '9876543210');
+  assert.equal(numbers.hide('nau aath chhihattar chauvan teen do das'), '<number 2: 10 digits>'); // the same number keeps its marker
+});
+
+test('every Hindi word from 10 to 99 is read as its two digits', () => {
+  const devanagari = `दस ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस
+    बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस
+    तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस
+    चालीस इकतालीस बयालीस तैंतालीस चवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास
+    पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ
+    साठ इकसठ बासठ तिरसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर
+    सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर उन्यासी
+    अस्सी इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी
+    नब्बे इक्यानवे बानवे तिरानवे चौरानवे पंचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे`;
+  const roman = `das gyarah barah terah chaudah pandrah solah satrah atharah unnis
+    bees ikkis bais teis chaubis pachchis chhabbis sattais atthais untis
+    tees iktis battis taintis chauntis paintis chhattis saintis adtis untalis
+    chalis iktalis bayalis taintalis chavalis paintalis chhiyalis saintalis adtalis unchas
+    pachas ikyavan bavan tirpan chauvan pachpan chhappan sattavan atthavan unsath
+    - iksath basath tirsath chaunsath painsath chhiyasath sadsath adsath unhattar
+    sattar ikhattar bahattar tihattar chauhattar pachhattar chhihattar sathattar athhattar unyasi
+    assi ikyasi bayasi tirasi chaurasi pachasi chhiyasi sattasi atthasi navasi
+    nabbe ikyanve banve tiranve chauranve panchanve chhiyanve sattanve atthanve ninyanve`; // "saath" (60) is also "with", so it has no Roman spelling
+  for (const words of [devanagari, roman]) {
+    words.split(/\s+/).forEach((word, i) => {
+      if (word !== '-') assert.equal(digitsHeard(word), String(10 + i), word);
+    });
+  }
+});
+
+test('the other common spellings of a pair word, and either way of typing a dotted letter, are read the same', () => {
+  for (const word of ['अट्ठानवे', 'अठानवे', 'अट्ठानबे', 'athanve', 'atthaanve']) assert.equal(digitsHeard(word), '98', word);
+  assert.equal(digitsHeard('अड़तीस'), '38'); // अड़तीस with ड़ as one letter
+  assert.equal(digitsHeard('अड़तीस'), '38'); // and as ड with a dot
+  assert.equal(digitsHeard('ज़ीरो'), '0'); // ज़ीरो with ज़ as one letter
+  assert.equal(digitsHeard('ਸਿਫ਼ਰ ਸਿਫ਼ਰ'), '00'); // ਸਿਫ਼ਰ both ways
+});
+
+test('Roman words that are also everyday words are not read as numbers', () => {
+  assert.equal(digitsHeard('mere saath bara beta rehta hai, tera naam?'), '');
+  const numbers = numberHider();
+  assert.equal(numbers.hide('mere saath 9876543210'), 'mere saath <number 1: 10 digits>');
+});
+
+test('a number said in pairs or in Punjabi can be checked against the sheet', () => {
+  const heard = '[family] मोबाइल अठानवे छिहत्तर, चौवन बत्तीस दस';
+  assert.ok(numberWasHeard('9876543210', heard));
+  assert.ok(!numberWasHeard('9876543211', heard)); // one digit nobody said
+  assert.ok(numberWasHeard('9876543210', 'ਨੌਂ ਅੱਠ ਸੱਤ ਛੇ ਪੰਜ ਚਾਰ ਤਿੰਨ ਦੋ ਇੱਕ ਸਿਫ਼ਰ'));
 });
