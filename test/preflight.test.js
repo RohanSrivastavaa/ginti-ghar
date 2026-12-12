@@ -93,10 +93,16 @@ const config = (answer) => {
 };
 const KEYS_SET = { llm: true, stt: true, localSpeech: false, voice: true, limited: [] };
 
-// Runs the preflight without --live, so it calls nothing but the address it is given.
-function preflight(...args) {
+// Runs the preflight. Without --live it calls nothing but the address it is given. With --live,
+// `providers` is a stand-in on this machine for Claude's and Sarvam's APIs: this run's fetch is
+// wrapped, before the script starts, to send the probes meant for them there instead. The
+// script itself always aims at the real ones.
+function preflight(args, { providers } = {}) {
+  const redirect = `const real = globalThis.fetch;
+globalThis.fetch = (url, options) => real(String(url).replace(/^https:\\/\\/api\\.(anthropic\\.com|sarvam\\.ai)\\//, ${JSON.stringify(`${providers}/`)}), options);`;
+  const hook = providers ? ['--import', `data:text/javascript,${encodeURIComponent(redirect)}`] : [];
   return new Promise((resolve) => {
-    execFile(process.execPath, ['scripts/preflight.mjs', ...args], { cwd: root, env: keylessEnv(), timeout: 60000 }, (error, stdout, stderr) => {
+    execFile(process.execPath, [...hook, 'scripts/preflight.mjs', ...args], { cwd: root, env: keylessEnv(), timeout: 60000 }, (error, stdout, stderr) => {
       resolve({ code: error ? error.code : 0, stdout, stderr });
     });
   });
@@ -113,7 +119,7 @@ function assertEachCrossHasAFix(stdout) {
 test('Against a server with no keys, the preflight crosses both keys, passes the rest, and exits with 1.', async (t) => {
   const url = await startServer(t);
   const { voice, localSpeech } = await (await fetch(`${url}/api/config`)).json();
-  const { code, stdout } = await preflight(url);
+  const { code, stdout } = await preflight([url]);
 
   assert.equal(code, 1);
   assert.match(stdout, /^✓ Server answers and the main page loads$/m);
@@ -137,7 +143,7 @@ test('Against a server with no keys, the preflight crosses both keys, passes the
 });
 
 test('With no server at the address, the preflight says to start one and exits with 1.', async () => {
-  const { code, stdout } = await preflight(`http://127.0.0.1:${await freePort()}`);
+  const { code, stdout } = await preflight([`http://127.0.0.1:${await freePort()}`]);
 
   assert.equal(code, 1);
   assert.match(stdout, /^✗ Server: no connection$/m);
@@ -148,7 +154,7 @@ test('With no server at the address, the preflight says to start one and exits w
 
 test('An address that is not a plain http origin is turned away with 2, and not repeated.', async () => {
   for (const args of [['http://someone:hunter2@127.0.0.1:1'], ['http://127.0.0.1:1/?key=hunter2'], ['http://127.0.0.1:1/hunter2'], ['ftp://127.0.0.1/'], ['--key=hunter2'], ['http://127.0.0.1:1', 'http://127.0.0.1:2']]) {
-    const { code, stdout } = await preflight(...args);
+    const { code, stdout } = await preflight(args);
     assert.equal(code, 2, args.join(' '));
     assert.match(stdout, /^Usage: /);
     assert.doesNotMatch(stdout, /hunter2/);
@@ -156,7 +162,7 @@ test('An address that is not a plain http origin is turned away with 2, and not 
 });
 
 test('A server that answers every path with the main page fails the files, the keys, the sample and the timing.', async (t) => {
-  const { code, stdout } = await preflight(await fakeServer(t));
+  const { code, stdout } = await preflight([await fakeServer(t)]);
 
   assert.equal(code, 1);
   assert.match(stdout, /^✗ Main page loads, but not app\.js, schema\.js, i18n\.js, …$/m);
@@ -170,7 +176,7 @@ test('A server that answers every path with the main page fails the files, the k
 
 test('A configuration that fails with 503 is a cross, and what the server said is not repeated.', async (t) => {
   const url = await fakeServer(t, config(() => [503, { error: 'broken', message: 'sk-ant-made-up-secret' }]));
-  const { code, stdout } = await preflight(url);
+  const { code, stdout } = await preflight([url]);
 
   assert.equal(code, 1);
   assert.match(stdout, /^✗ Keys: \/api\/config gave an unexpected answer \(HTTP 503\)$/m);
@@ -180,7 +186,7 @@ test('A configuration that fails with 503 is a cross, and what the server said i
 
 test('A configuration that says "true" as a string instead of a boolean is a cross.', async (t) => {
   const url = await fakeServer(t, config(() => [200, { ...KEYS_SET, llm: 'true', voice: 'true' }]));
-  const { code, stdout } = await preflight(url);
+  const { code, stdout } = await preflight([url]);
 
   assert.equal(code, 1);
   assert.match(stdout, /^✗ Keys: \/api\/config gave an answer in the wrong shape$/m);
@@ -189,7 +195,7 @@ test('A configuration that says "true" as a string instead of a boolean is a cro
 
 test('Without --live, keys that are set are marked as not tested, and a 502 while timing is a cross.', async (t) => {
   const url = await fakeServer(t, config((n) => (n === 1 ? [200, KEYS_SET] : [502, {}])));
-  const { code, stdout } = await preflight(url);
+  const { code, stdout } = await preflight([url]);
 
   assert.equal(code, 1);
   assert.match(stdout, /^✓ Claude key set \(not tested\)$/m);
@@ -205,10 +211,46 @@ test('A main page whose body stalls ends as a cross within its own time, with no
     return true;
   });
   const started = Date.now();
-  const { code, stdout, stderr } = await preflight(url);
+  const { code, stdout, stderr } = await preflight([url]);
 
   assert.equal(code, 1);
   assert.match(stdout, /^✗ Server: no answer within 5 s$/m);
   assert.equal(stderr, '');
   assert.ok(Date.now() - started < 15000);
+});
+
+test('The preflight reads nothing from the environment, so no variable can point its probes elsewhere.', () => {
+  assert.doesNotMatch(fs.readFileSync(new URL('../scripts/preflight.mjs', import.meta.url), 'utf8'), /process\.env/);
+});
+
+test('With --live, a Claude call that ran out of time and a busy Sarvam each get their own words.', async (t) => {
+  const replies = {
+    '/api/config': [200, 'application/json', JSON.stringify(KEYS_SET)],
+    '/api/extract': [504, 'application/json', JSON.stringify({ error: 'extract_failed', message: 'Claude took too long to answer. Try again in a moment.' })],
+    '/demo-audio/07.mp3': [200, 'audio/mpeg', 'ID3'],
+    '/api/transcribe': [503, 'application/json', JSON.stringify({ error: 'stt_unreachable', message: 'Speech recognition is busy. Try again in a moment.' })],
+  };
+  const url = await fakeServer(t, (req, res) => {
+    const reply = replies[req.url];
+    if (!reply) return false;
+    res.writeHead(reply[0], { 'content-type': reply[1] });
+    res.end(reply[2]);
+    return true;
+  });
+  let probes = 0;
+  const providers = await fakeServer(t, () => {
+    probes += 1;
+    return false; // any answer short of a server error counts as reachable
+  });
+  const { code, stdout } = await preflight([url, '--live'], { providers });
+
+  assert.equal(code, 1);
+  assert.match(stdout, /^· Live: this waits up to 65 s for Claude, and the whole run stops within 80 s$/m);
+  assert.match(stdout, /^✗ Claude: Claude did not answer in time, or could not be reached$/m);
+  assert.match(stdout, /^✗ Speech: Speech is busy or over its budget right now$/m);
+  assert.match(stdout, /^✓ Network: \d+ ms to Claude's API$/m);
+  assert.match(stdout, /^✓ Network: \d+ ms to Sarvam's API$/m);
+  assert.equal(probes, 6); // three round trips to each, all to the stand-in and none to the internet
+  assert.doesNotMatch(stdout, /could not reach Claude|took too long|Speech recognition is busy/);
+  assertEachCrossHasAFix(stdout);
 });
