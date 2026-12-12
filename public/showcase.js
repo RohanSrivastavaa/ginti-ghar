@@ -98,7 +98,9 @@ export const SHOWCASE = [
   {
     turns: [
       { who: E, voice: 'enumerator', text: 'मोबाइल नंबर और आधार नंबर भी बता दीजिए।' },
-      { who: F, voice: 'family 1: Harish Chandra', name: 'Harish Chandra', text: 'मेरा मोबाइल 98765 43210 है।' },
+      // Every check on this mobile number passes. It has the 10 digits the app counts, but it starts
+      // with 1, and Indian mobile numbers start with 6 to 9, so no one can be reached on it.
+      { who: F, voice: 'family 1: Harish Chandra', name: 'Harish Chandra', text: 'मेरा मोबाइल 12345 67890 है।' },
       // A misheard last digit: the check digit no longer adds up, so it shows red, as it was heard.
       { who: F, voice: 'family 2: Geeta Devi', name: 'Geeta Devi', text: 'ನನ್ನ ಆಧಾರ್ ನಂಬರ್ 2345 6789 0123.' },
     ],

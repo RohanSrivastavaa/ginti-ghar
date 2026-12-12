@@ -75,12 +75,12 @@ test('an Aadhaar number with a bad check digit is red and kept exactly as heard'
 test('the long numbers were hidden from Claude, and every check on the mobile number passed', () => {
   const harish = person('Harish Chandra');
   const source = visit.sources[harish.id].mobile;
-  assert.equal(harish.mobile, '9876543210');
+  assert.equal(harish.mobile, '1234567890');
   assert.ok(source.sent.includes('<number 1: 10 digits>') && source.sent.includes('<number 2: 12 digits>'));
   assert.ok(!/\d{4}/.test(source.sent), 'no long run of digits reached Claude');
   assert.ok(hasMarker(source.sent));
   assert.deepEqual(source.checks, { sure: true, quoted: true, heard: true, length: true });
-  assert.equal(source.quote, 'मेरा मोबाइल 98765 43210'); // the words as they were said
+  assert.equal(source.quote, 'मेरा मोबाइल 12345 67890'); // the words as they were said
 });
 
 test('the head is approved with no red answer, and the son has a red answer and is not approved', () => {

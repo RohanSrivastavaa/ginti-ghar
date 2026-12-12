@@ -91,6 +91,7 @@ function storeHouseholds() {
 // Keeps the household on screen in the saved list. A new one nothing has been put in is not saved.
 function saveHousehold() {
   if (state.viewing) return; // a sheet opened from someone's code is only being looked at
+  if (state.household.showcase) return; // the sample household is made up, so it stays out of Homes and the export
   const home = state.household;
   const record = { ...home, persons: state.persons };
   const at = state.saved.findIndex((h) => h.id === home.id);
@@ -165,6 +166,8 @@ function keepAwake(on) {
 }
 let demoTimers = []; // the demo visit's waits still running
 let demoRun = 0;     // goes up when the demo starts or the visit is cleared, which stops a demo still playing
+let visitRun = 0;    // goes up whenever the visit on screen is cleared: a clip that answers later for an earlier visit is dropped
+let micAsked = 0;    // goes up each time the microphone is asked for, and when the visit changes or Try it stops: only the latest request may open it
 const demoSound = new Audio(); // plays the demo's recordings, one line at a time
 let demoResume = null; // while a paused demo waits between two lines: what lets it carry on
 let clipCount = 0;   // numbers each clip, so its voices can find its lines when they arrive
@@ -674,6 +677,8 @@ function render() {
   const hearing = state.listening || (state.demoPart === 'playing' && !state.demoPaused) || Boolean(state.guide && !state.guide.typing && $('consentAsk').hidden);
   $('mic').setAttribute('aria-label', hearing ? t('micOn') : state.enumerator || state.lines.length ? t('micStart') : t('micIntro'));
   $('dock').classList.toggle('listening', hearing);
+  // The sample household takes no live input: no mic and no typing, so nothing from it reaches Claude.
+  $('mic').hidden = $('typeForm').hidden = Boolean(state.household.showcase);
   if (hearing && !waveFrame) animateWave();
   if (!hearing && waveFrame) {
     cancelAnimationFrame(waveFrame);
@@ -865,6 +870,7 @@ async function fill() {
 // when that label holds for the whole visit (voiceprints) and not just this clip.
 // `faint` is true when the clip they came from was hard to hear.
 function understand(said, faint) {
+  if (state.household.showcase) return; // nothing said or typed goes into the sample household, or on to Claude
   // While the phone asks the questions itself, everything the mic hears is the family.
   if (state.guide) said = said.map((piece) => ({ ...piece, voice: 'family', visit: false }));
   const lines = [];
@@ -976,8 +982,9 @@ async function playDemo() {
   stopGuide();
   if (state.listening) toggleListening(); // the mic must not hear the demo
   // The demo is a household of its own: whatever is on the sheet is put away first, and
-  // an earlier run of the demo is replaced rather than saved a second time.
-  if (state.persons.length || state.lines.length) clearVisit();
+  // an earlier run of the demo is replaced rather than saved a second time. The visit is
+  // cleared even when the sheet is empty, so a question or a microphone still open for it goes too.
+  clearVisit();
   state.saved = state.saved.filter((home) => !home.demo);
   state.demoPart = 'playing';
   // The demo plays on the visit page, whatever the phone was showing.
@@ -1039,12 +1046,10 @@ async function playDemo() {
 
 // Opens the made-up household from showcase.js on a filled sheet. It needs no keys and no
 // connection. Like the demo it is a household of its own: whatever is on the sheet is put
-// away first, and an earlier copy of the sample is replaced rather than saved a second time.
+// away first. It is only looked at: it is never saved, and takes no live input (render).
 function openShowcase() {
   stopGuide();
-  if (state.listening) toggleListening();
-  clearVisit(); // also stops a demo visit still playing
-  state.saved = state.saved.filter((home) => !home.showcase);
+  clearVisit(); // also stops the microphone, and a demo visit still playing
   if ($('screen').classList.contains('signedout')) openApp(false);
   const { persons, lines, read, sources } = showcaseVisit();
   Object.assign(state.household, SHOWCASE_HOUSE, { showcase: true });
@@ -1085,6 +1090,7 @@ function stopGuide() {
   clearInterval(state.guide.waiting);
   state.guide = null;
   $('consentAsk').hidden = true; // a question Try it asked goes with it, so its answer cannot start the mic later
+  micAsked += 1; // and so does a microphone it is still waiting for
   demoSound.pause();
   showSaid();
   if (state.listening) toggleListening();
@@ -1160,7 +1166,8 @@ function guideWhenQuiet() {
 function guideButton() {
   if (state.guide) return stopGuide();
   // Try it is a household of its own too: it never asks its questions on top of another sheet.
-  if (state.persons.length || state.lines.length || state.demoPart === 'playing') clearVisit();
+  // Clearing the visit also stops a microphone already on, before the visitor is asked.
+  clearVisit();
   if ($('screen').classList.contains('signedout')) openApp(false);
   closeAnswer();
   showPage('talk');
@@ -1204,7 +1211,9 @@ function listenWithBrowser() {
   recognition.lang = 'hi-IN';
   recognition.continuous = true;
   let on = true;
+  const run = visitRun; // words that arrive after the visit has changed are not for the sheet on screen
   recognition.onresult = (event) => {
+    if (run !== visitRun) return;
     lastSpoke = Date.now();
     for (let i = event.resultIndex; i < event.results.length; i += 1) {
       if (event.results[i].isFinal) understand([{ text: event.results[i][0].transcript }]);
@@ -1232,6 +1241,7 @@ const SHORT_SECONDS = 3;  // a turn shorter than this is sent with the language 
 // voiceprints kept for this visit). Gives null when the voices could not be read, and
 // fails like transcribe() when the words could not be fetched.
 async function byVoiceprint(clip, first) {
+  const run = visitRun;
   let samples;
   let cut;
   try {
@@ -1242,6 +1252,7 @@ async function byVoiceprint(clip, first) {
   } catch {
     return null;
   }
+  if (run !== visitRun) return []; // the visit changed meanwhile: its voices must not join the next visit's
   const who = cut.turns.map((turn) => recognise(state.voices, turn));
   if (first && cut.turns.length) {
     const longest = cut.turns.reduce((a, b) => (b.seconds > a.seconds ? b : a));
@@ -1319,6 +1330,7 @@ async function transcribe(clip, first) {
 // a clip that arrives while earlier ones are still waiting, so the order holds.
 async function clipRecorded(clip, first, faint) {
   const home = state.household.id;
+  const run = visitRun;
   if (!navigator.onLine || state.held[home]) {
     await holdClip(home, clip, first, faint);
     fillHeld();
@@ -1326,7 +1338,9 @@ async function clipRecorded(clip, first, faint) {
   }
   clipsInFlight += 1;
   try {
-    understand(await transcribe(clip, first), faint);
+    const said = await transcribe(clip, first);
+    // The visit changed while the clip was turned into text: its words are not for the sheet on screen.
+    if (run === visitRun) understand(said, faint);
   } catch (error) {
     if (error.limit) speechLimitReached();
     else if (error.later) await holdClip(home, clip, first, faint);
@@ -1417,6 +1431,7 @@ async function fillAll() {
 // Records the whole visit as a chain of short clips, cut at pauses, because
 // Sarvam's quick endpoint takes clips under 30 seconds. Silent clips are dropped.
 async function listenWithSarvam() {
+  const run = visitRun; // the visit these clips belong to
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   const audio = new AudioContext();
   const meter = audio.createAnalyser();
@@ -1432,7 +1447,8 @@ async function listenWithSarvam() {
     const recorder = new MediaRecorder(stream);
     const mine = { recorder, parts: [], spoke: false, soft: 0, faint: false, startedAt: Date.now(), first };
     recorder.ondataavailable = (event) => mine.parts.push(event.data);
-    recorder.onstop = () => mine.spoke && clipRecorded(new Blob(mine.parts, { type: recorder.mimeType }), mine.first, mine.faint);
+    // The last clip finishes only after the microphone has stopped. If the visit has changed by then, it is dropped.
+    recorder.onstop = () => mine.spoke && run === visitRun && clipRecorded(new Blob(mine.parts, { type: recorder.mimeType }), mine.first, mine.faint);
     recorder.start();
     clip = mine;
   };
@@ -1502,12 +1518,17 @@ async function toggleListening() {
     $('consentAsk').hidden = false;
     return;
   }
+  // Opening the microphone can take a while, as the browser may ask first. If meanwhile it was
+  // asked for again, the visit changed or Try it stopped, this one is not wanted: it is shut at once.
+  const asked = (micAsked += 1);
   try {
-    stopListening = state.config.stt ? await listenWithSarvam() : listenWithBrowser();
+    const stop = state.config.stt ? await listenWithSarvam() : listenWithBrowser();
+    if (asked !== micAsked) return stop();
+    stopListening = stop;
     state.listening = true;
     render();
   } catch {
-    notice(t('micDenied'));
+    if (asked === micAsked) notice(t('micDenied'));
   }
 }
 
@@ -1583,6 +1604,18 @@ function closeHouse(save) {
 // Takes the household off the screen and starts a blank one: the sheet, the
 // conversation, and a demo visit still playing. What was on screen stays saved.
 function clearVisit() {
+  // The microphone stops with the visit it was listening to: its recorder, its stream and
+  // its level meter (listenWithSarvam). Its last clip and anything still on its way are then
+  // dropped (visitRun), and a question still open is closed, so none of it lands in the next visit.
+  if (state.listening) {
+    stopListening?.();
+    state.listening = false;
+  }
+  visitRun += 1;
+  micAsked += 1; // a microphone still being asked for is shut as soon as it opens
+  $('consentAsk').hidden = true;
+  $('houseAsk').hidden = true;
+  afterHouse = null;
   demoTimers.forEach(clearTimeout);
   demoTimers = [];
   demoRun += 1;
@@ -1727,24 +1760,6 @@ async function start() {
   }
   if (signedIn()) openApp(true);
 
-  try {
-    state.config = await (await fetch('/api/config')).json();
-    localStorage.setItem('config', JSON.stringify(state.config));
-  } catch {
-    // No connection: carry on with what the server said last time, so the visit can still be recorded.
-    let last = null;
-    try {
-      last = JSON.parse(localStorage.getItem('config'));
-    } catch { /* nothing was remembered */ }
-    state.config = last || { llm: false, stt: false };
-    if (!last) notice(t('noServer'));
-  }
-  try {
-    for (const clip of await heldClips()) state.held[clip.home] = (state.held[clip.home] || 0) + 1;
-  } catch { /* this browser has no storage for clips: they are sent as before, and lost with no connection */ }
-  addEventListener('online', fillHeld);
-  setInterval(fillHeld, 20000); // a phone does not always say when the signal is back
-
   for (const tab of document.querySelectorAll('.tabs button')) tab.addEventListener('click', () => showPage(tab.dataset.page));
   $('nextOpen').addEventListener('click', () => showPage('ask'));
   $('nextSkip').addEventListener('click', () => {
@@ -1790,7 +1805,6 @@ async function start() {
     openShowcase();
   });
   $('guideBtn').addEventListener('click', guideButton);
-  state.ready = true; // the two buttons beside the phone show only once they work
   $('readBtn').addEventListener('click', readToFamily);
   $('finishBtn').addEventListener('click', () => {
     const waiting = state.persons.filter((p) => !p.approved).length;
@@ -1805,8 +1819,30 @@ async function start() {
     understand([{ text: $('typeBox').value }]);
     $('typeBox').value = '';
   });
-  render();
+  // With ?showcase=1 the sample household opens at once. It needs nothing from the network, so
+  // it does not wait for the server below, which can take a long time on a poor connection.
   if (new URLSearchParams(location.search).has('showcase')) openShowcase();
+
+  try {
+    state.config = await (await fetch('/api/config')).json();
+    localStorage.setItem('config', JSON.stringify(state.config));
+  } catch {
+    // No connection: carry on with what the server said last time, so the visit can still be recorded.
+    let last = null;
+    try {
+      last = JSON.parse(localStorage.getItem('config'));
+    } catch { /* nothing was remembered */ }
+    state.config = last || { llm: false, stt: false };
+    if (!last) notice(t('noServer'));
+  }
+  try {
+    for (const clip of await heldClips()) state.held[clip.home] = (state.held[clip.home] || 0) + 1;
+  } catch { /* this browser has no storage for clips: they are sent as before, and lost with no connection */ }
+  addEventListener('online', fillHeld);
+  setInterval(fillHeld, 20000); // a phone does not always say when the signal is back
+
+  state.ready = true; // the buttons beside the phone show once the server has said what this copy can do
+  render();
   fillHeld();
 }
 
@@ -1828,7 +1864,8 @@ state.household = newHousehold();
 // and households saved twice are tidied away when the app opens.
 const DEMO_NAMES = new Set(['Ramesh Kumar', 'Sunita Devi', 'Shanti Devi', 'Priya', 'Amit', ...DEMO.flatMap((line) => (line.steps || []).flatMap((step) => (step.updates || []).map((u) => u.name)).filter(Boolean))]);
 const isDemoHome = (home) => home.demo || (home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && (home.persons || []).every((p) => DEMO_NAMES.has(p.name)));
-state.saved = tidyHomes(loadHouseholds(), isDemoHome);
+// The sample household is never saved; one an earlier copy of the app did save goes too.
+state.saved = tidyHomes(loadHouseholds().filter((home) => !home.showcase), isDemoHome);
 storeHouseholds();
 // The demo button and the note about keys are for whoever is trying the app out, not part
 // of the app, so on a wide screen they sit beside the phone. On a narrow one that panel is
