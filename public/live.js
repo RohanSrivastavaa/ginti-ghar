@@ -104,11 +104,12 @@ export function voiceAt(turns, start, end) {
 const level = (samples) => Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
 
 // One live session over a WebSocket to `url` (/api/live). push() takes 16 kHz samples as they
-// are recorded. stop() ends the session and resolves to the WAV clips of any speech no final
-// covered (most often none). onPartial({ utterance, text }) and onFinal({ utterance, text,
-// language, start, end }) bring the words; utterances are numbered from 0 for the whole session,
-// and a final's `start` and `end` are where it lies in seconds from the first audio pushed (null
-// when Sarvam did not say), so it can be matched with the voices of the same stretch.
+// are recorded, and flush() asks for a final at a pause the app has heard. stop() ends the session
+// and resolves to the WAV clips of any speech no final covered (most often none).
+// onPartial({ utterance, text }) and onFinal({ utterance, text, language, start, end }) bring the
+// words; utterances are numbered from 0 for the whole session, and a final's `start` and `end` are
+// where it lies in seconds from the first audio pushed (null when Sarvam did not say), so it can
+// be matched with the voices of the same stretch. A final over silence comes with no words.
 // onError({ error, message, clips }) means the session is over, with `clips` the speech it did
 // not turn into words.
 export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onError = () => {} }) {
@@ -121,6 +122,7 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   let sentFrom = 0;     // the sample number this socket's audio starts at: Sarvam's times count from it
   let sentTo = 0;       // the sample number this socket has sent audio up to
   let burst = 0;        // bytes of kept audio sent at once when this socket opened
+  let spokeSince = false; // something loud enough to be speech was sent since the last flush
   let tail = new Float32Array(0); // under 100 ms, waiting for the rest
   let retried = false;  // the socket was opened again, and no final has come since
   let problem = null;   // what the server said went wrong, just before it closed the socket
@@ -202,6 +204,7 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
     if (!ready) return;
     socket.send(piece.pcm);
     sentTo += piece.pcm.length;
+    if (piece.loud) spokeSince = true;
     // A connection can die without closing, as a phone's does when it changes network. The audio
     // then piles up unsent, so the socket is given up as if it had dropped. The audio sent again
     // all at once on opening is allowed for until it has gone.
@@ -229,12 +232,17 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
         ready = true;
         sentFrom = sentTo = keptFrom;
         burst = 0;
+        spokeSince = false;
         for (const piece of kept) {
           socket.send(piece.pcm);
           sentTo += piece.pcm.length;
           burst += piece.pcm.byteLength;
+          if (piece.loud) spokeSince = true;
         }
       } else if (said.event === 'partial') {
+        // Words found in a turn of quiet are not words: a partial comes on only once something loud
+        // enough to be speech has been sent since the last flush.
+        if (!spokeSince) return;
         next = Math.max(next, utterance + 1);
         const text = steadyPartial(shown.get(utterance) || '', said.text || '');
         if (text === shown.get(utterance)) return;
@@ -249,11 +257,19 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
         // without one, all of it stays, to be sent again or handed back.
         const upto = typeof said.end === 'number' && said.end > 0 ? sentFrom + Math.round(said.end * RATE) : Infinity;
         const end = upto <= sentTo + RATE / 20 ? said.end : null;
-        if (end !== null) cover(Math.min(upto, sentTo));
         const start = typeof said.start === 'number' && end !== null && said.start >= 0 && said.start <= end ? said.start : null;
+        // A final over audio with nothing in it loud enough to be speech, by the level the clip path
+        // uses, is Sarvam finding words in silence, as it can when a flush ends a turn of quiet. It
+        // comes with no words, as the clip path drops a clip nobody spoke in. Without times it stands.
+        const from = start === null ? -Infinity : sentFrom + Math.round(start * RATE);
+        let spoke = end === null;
+        for (let i = 0, at = keptFrom; !spoke && i < kept.length && at < upto; at += kept[i].pcm.length, i += 1) {
+          spoke = kept[i].loud && at + kept[i].pcm.length > from;
+        }
+        if (end !== null) cover(Math.min(upto, sentTo));
         // Sarvam's times count from this socket's first audio; the app's from the session's.
         const at = (seconds) => (seconds === null ? null : sentFrom / RATE + seconds);
-        onFinal({ utterance, text: said.text || '', language: said.language || null, start: at(start), end: at(end) });
+        onFinal({ utterance, text: spoke ? said.text || '' : '', language: said.language || null, start: at(start), end: at(end) });
       } else if (said.event === 'error') {
         problem = said;
       }
@@ -263,6 +279,12 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   open();
 
   return {
+    // Asks for a final now, for what was said since the last: the app calls it at the pauses it hears.
+    flush() {
+      if (!ready || over || ending) return;
+      socket.send(JSON.stringify({ event: 'flush' }));
+      spokeSince = false;
+    },
     push(samples) {
       if (over || ending) return;
       const all = new Float32Array(tail.length + samples.length);
@@ -293,7 +315,7 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
 }
 
 // Live words from a microphone stream the app has opened, in `language` (such as 'hi-IN') or
-// any language when not given. Resolves to { stop } once the microphone is being read, and
+// any language when not given. Resolves to { stop, flush } once the microphone is being read, and
 // throws when this browser cannot read it that way: the app then records clips instead. The
 // stream stays the app's: stopping here, or a failure, leaves its tracks running. While
 // `muted()` is true, as while the phone itself speaks in Try it, Sarvam is sent silence in place
@@ -366,5 +388,6 @@ export async function startLive({ stream, language, muted = () => false, onParti
       close();
       return session.stop();
     },
+    flush: () => session.flush(),
   };
 }

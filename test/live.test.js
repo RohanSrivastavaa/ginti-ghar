@@ -83,6 +83,7 @@ async function startSarvam(t, script = () => {}) {
       query: new URL(req.url, 'http://localhost').searchParams,
       key: req.headers['api-subscription-key'],
       audio: [],
+      events: [], // what the server said besides audio, in order: speech_start, flush, speech_end, end
       ended: false,
       closed: false,
       socket,
@@ -93,6 +94,7 @@ async function startSarvam(t, script = () => {}) {
     socket.on('message', (data) => {
       const message = JSON.parse(data);
       if (message.event === 'audio_input') connection.audio.push(Buffer.from(message.audio, 'base64'));
+      else connection.events.push(message.event);
       if (message.event === 'end') connection.ended = true;
       if (script(connection, message) !== false && message.event === 'end') {
         const seconds = connection.audio.reduce((sum, piece) => sum + piece.length, 0) / (RATE * 2);
@@ -184,7 +186,11 @@ function standIns(t, { stalled = 0 } = {}) {
       this.onmessage?.({ data: JSON.stringify(message) });
     }
     send(data) {
-      if (typeof data === 'string') return setTimeout(() => this.drop()); // 'end': nothing more to say
+      if (typeof data === 'string') {
+        (this.said ||= []).push(JSON.parse(data).event);
+        if (JSON.parse(data).event === 'end') setTimeout(() => this.drop()); // nothing more to say
+        return;
+      }
       this.sent.push(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
       if (this.stalled) this.bufferedAmount += data.byteLength;
     }
@@ -273,7 +279,8 @@ test('Audio goes on to Sarvam with the key in a header, and only its partial and
 
   const [connection] = sarvam.connections;
   assert.equal(connection.key, 'made-up-key');
-  assert.deepEqual(Object.fromEntries(connection.query), { language_code: 'hi-IN', model: 'saaras:v4', mode: 'codemix', stream_type: 'fast', silence_duration_ms: '500', return_timestamps: 'true', sample_rate: '16000', encoding: 'linear16' });
+  assert.deepEqual(Object.fromEntries(connection.query), { language_code: 'hi-IN', model: 'saaras:v4', mode: 'codemix', stream_type: 'fast', endpointing: 'manual', return_timestamps: 'true', sample_rate: '16000', encoding: 'linear16' });
+  assert.deepEqual(connection.events, ['speech_start', 'speech_end', 'end']); // one turn, opened at the start and ended at the end
   assert.deepEqual(connection.audio, sent);
   assert.ok(connection.ended);
   assert.equal(code, 1000);
@@ -653,4 +660,55 @@ test('A final with no times, or that no voice overlaps, takes none.', () => {
   assert.deepEqual(voiceAt(turns, 4, 7.5), { voice: -1, seconds: 0 });
   assert.deepEqual(voiceAt(turns, 7.9, 8.5), { voice: -1, seconds: 0 });
   assert.deepEqual(voiceAt([], 0, 5), { voice: -1, seconds: 0 });
+});
+
+test('A flush from the phone ends the turn at Sarvam and opens the next, and one closer than a quarter second to the last is let pass.', async (t) => {
+  const sarvam = await startSarvam(t, (connection, message) => {
+    if (message.event === 'flush') connection.say({ event: 'transcript.final', utterance_idx: connection.events.filter((e) => e === 'flush').length - 1, text: 'मेरा नाम रवि वर्मा है।', start_s: '0', end_s: '0.2' });
+  });
+  const url = await startServer(t, sarvam);
+  const phone = await readyPhone(url);
+  for (const piece of pieces(2)) phone.send(asPcm(piece));
+  phone.send(JSON.stringify({ event: 'flush' }));
+  phone.send(JSON.stringify({ event: 'flush' })); // at once again: let pass
+  await until(() => phone.messages.length === 2);
+  await delay(300);
+  phone.send(JSON.stringify({ event: 'flush' }));
+  phone.send(JSON.stringify({ event: 'end' }));
+  await once(phone, 'close');
+  assert.deepEqual(sarvam.connections[0].events, ['speech_start', 'flush', 'speech_start', 'flush', 'speech_start', 'speech_end', 'end']);
+  assert.deepEqual(phone.messages[1], { event: 'final', utterance: 0, text: 'मेरा नाम रवि वर्मा है।', language: null, start: 0, end: 0.2 });
+});
+
+test('The phone asks for a final only while Sarvam is listening, and a final over audio with no speech in it comes with no words, its audio let go.', async (t) => {
+  const made = standIns(t);
+  const seen = session('ws://localhost/api/live');
+  seen.live.flush(); // before the server is listening: nothing to ask
+  await delay(10);
+  const quiet = Array.from({ length: 3 }, () => new Float32Array(RATE / 10)); // 0.3 seconds of quiet
+  for (const piece of quiet) seen.live.push(piece);
+  seen.live.flush();
+  assert.deepEqual(made[0].said, ['flush']);
+  made[0].say({ event: 'final', utterance: 0, text: 'हाँ।', start: 0, end: 0.3 }); // words found in silence
+  const loud = pieces(2);
+  for (const piece of loud) seen.live.push(piece);
+  made[0].say({ event: 'final', utterance: 1, text: 'मेरा नाम रवि वर्मा है।', start: 0.3, end: 0.4 });
+  assert.deepEqual(seen.finals.map(({ utterance, text }) => [utterance, text]), [[0, ''], [1, 'मेरा नाम रवि वर्मा है।']]);
+  // The quiet and the first loud piece are let go; the last piece, which no final covered, comes back.
+  made[0].drop();
+  await until(() => made[1]?.sent.length === 1);
+  assert.deepEqual(made[1].sent, [asPcm(loud[1])]);
+});
+
+test('A partial in a turn with no speech sent since the last flush is not passed on, and one after speech is.', async (t) => {
+  const made = standIns(t);
+  const seen = session('ws://localhost/api/live');
+  await delay(10);
+  seen.live.push(new Float32Array(RATE / 10)); // quiet
+  made[0].say({ event: 'partial', utterance: 0, text: 'हाँ' }); // words found in the quiet
+  for (const piece of pieces(1)) seen.live.push(piece);
+  made[0].say({ event: 'partial', utterance: 0, text: 'मेरा नाम' });
+  seen.live.flush();
+  made[0].say({ event: 'partial', utterance: 1, text: 'हाँ' }); // a new turn, nothing loud in it yet
+  assert.deepEqual(seen.partials, [{ utterance: 0, text: 'मेरा नाम' }]);
 });

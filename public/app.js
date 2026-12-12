@@ -1844,6 +1844,7 @@ async function fillAll() {
 const LIVE_ASKED = new URLSearchParams(location.search).get('stt') === 'live';
 const LABEL_WAIT_MS = 1500; // the longest a final waits for its voice before it goes on to Claude without one
 const VOICE_SLACK = 0.5;    // a final ends with the half second of quiet that ended it: its voice is known once the clips reach its speech
+const FLUSH_TALK_MS = 8000; // a final is asked for after this much talk with no pause in it
 let liveOffRun = -1;        // the visit in which live words failed
 const liveWanted = () => LIVE_ASKED && state.config.stt && !state.config.localSpeech && liveOffRun !== visitRun;
 
@@ -1919,6 +1920,8 @@ async function openLive(stream, run, fail) {
         release();
       });
     },
+    // A sentence has ended: Sarvam is asked for its final now.
+    flush: () => session.flush(),
     // The microphone has stopped: the last words still come, and what was not turned into words goes as clips.
     end() {
       session.stop().then((kept) => {
@@ -1934,7 +1937,7 @@ async function openLive(stream, run, fail) {
     language: liveLanguage(language()),
     muted: () => Boolean(state.guide?.speaking),
     onPartial({ utterance, text }) {
-      if (!used()) return;
+      if (!used() || !text.trim()) return;
       partials.set(utterance, text);
       if (!state.filling) setStage('heard');
       drawTranscript();
@@ -1992,6 +1995,7 @@ async function listenWithSarvam() {
   // of the room when ?vad=room turned it on (roomLevels).
   const cutter = clipCutter(!state.guide && !state.enumerator && !state.lines.length, Date.now(), { fixed: !roomLevels() }); // nothing said yet, so the first clip should be the introduction
   let deaf = false; // in Try it, while the phone itself is speaking: the microphone is open but takes nothing in
+  let talkSince = null; // with live words on: since when there has been talk with no final asked for
   const startClip = () => {
     const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
     const mine = { recorder, parts: [], how: null, live, from: live?.clock() };
@@ -2051,6 +2055,16 @@ async function listenWithSarvam() {
     if (end) {
       endClip(end);
       startClip();
+    }
+    // With live words on, a sentence ends where a clip does, at the same pause, so the final for
+    // it comes then, and not only when Sarvam hears the end of a whole reply. Long talk with no
+    // pause gets one every FLUSH_TALK_MS.
+    if (live) {
+      if (sound === 'speech') talkSince ??= Date.now();
+      if (end || (talkSince !== null && Date.now() - talkSince >= FLUSH_TALK_MS)) {
+        live.flush();
+        talkSince = null;
+      }
     }
   }, TICK_MS);
 

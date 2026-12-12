@@ -9,11 +9,12 @@ Today the phone records a clip, waits for a pause, sends the clip to Sarvam, and
 ## In short
 
 - **Words while talking.** A word shows in the live line about **0.3 to 0.5 seconds** after it is said (median, in each of 5 runs with `fast` partials; 0.9 to 1.4 seconds for the slowest tenth). Estimated from the words each partial holds (see "How it was measured").
-- **Settled words.** The final words of a sentence reach the phone **0.79 seconds** after its last word (median of 72 sentences in a 10-minute session; 0.88 for the slowest tenth, 1.51 at worst), with the end of a sentence set at half a second of quiet. With Sarvam's usual full second it was 1.24 to 1.30 seconds.
+- **Settled words.** The final words of a sentence reach the phone **0.79 seconds** after its last word (median of 72 sentences in a 10-minute session; 0.88 for the slowest tenth, 1.51 at worst), with the end of a sentence set at half a second of quiet, by Sarvam's own ear (phase 1). With Sarvam's usual full second it was 1.24 to 1.30 seconds. The app now ends sentences at its own pauses instead (below).
 - **Today**, the words of a clip come back about 1.1 to 3 seconds after the sentence ends (estimate from `docs/speed.md`: the 0.5-second pause, making the WAV, the upload, then Sarvam's 0.4 to 2 seconds), before Claude starts. Live finals arrive in under a second for 9 sentences in 10, and the first words show while the sentence is still being said.
 - **The same words.** The finals matched what Sarvam's quick endpoint wrote for the same lines to within 1.1% of words (0.1% over the 10-minute session, 0% with the language set to Hindi).
 - **Steady.** One socket held for 10 minutes with no fault, and every failure tried (Sarvam dropping, the phone dropping, a refused request) ended as designed, without losing speech.
 - **Cost.** ₹0.49 a minute of audio at Sarvam's pay-as-you-go price, the same as the quick endpoint, but every second the microphone is open is paid for, silence included (Sarvam billed exactly the seconds sent). A 15-minute visit is about ₹7.35.
+- **In the app**, with each sentence ended at the phone's own pauses (below): the first answer to a short reply came 0.57 to 0.73 seconds after the speech ended, against 0.76 to 0.98 seconds with clips, and an answer early in a long reply about as soon as with clips.
 - **No speech is lost.** Audio stays on the phone until a final has covered it. A dropped socket is opened once more and that audio sent again; if that fails too, it comes back as WAV clips for the clip path.
 
 ## How it works
@@ -31,11 +32,14 @@ phone (public/live.js)  --binary PCM, 100 ms-->  server.js /api/live  --base64 J
 - `onFinal({ utterance, text, language, start, end })`: the settled words of one sentence. Utterances are numbered from 0 for the whole session, across reconnections. `start` and `end` say where the sentence lies, in seconds from the first audio the session was given, across reconnections too (null when Sarvam did not say), so a final can be matched with the voices heard at the same time.
 - `onError({ error, message, clips })`: the session is over. `clips` is the speech no final covered, to the sample, with the last few milliseconds not yet a whole piece, as WAV clips of at most 25 seconds, ready for the clip path. Silence is not handed back.
 - **What the phone keeps.** No audio is let go before a final covers it. A final's `end` lets go of the audio up to that sample, but only when it lies within the audio that socket sent (a twentieth of a second past it counts as rounding); one that does not is not trusted, and its times are left out. If no final covers anything for 5 minutes, live words are not working: the session ends with `no_words` and hands every kept sample back. That bounds what a phone holds to about 10 MB.
+- `flush()` asks Sarvam for a final now, at a pause the app has heard (`startLive` gives it too).
+- **No words from quiet.** In a manual turn Sarvam can find words where there are none: a turn of 0.6 seconds of silence came back as "हाँ।". So a final over audio with nothing in it loud enough to be speech, by the level the clip path uses (`LOUD`, 0.02), comes with no words, its audio let go, as the clip path drops a clip nobody spoke in; and a partial waits until something loud has been sent since the last flush.
 - `stop()` sends what is left, asks for the last final, and resolves to the clips of any speech no final covered (most often none) once the socket closes, or after 5 seconds at most.
 
 **On the server** (`/api/live` in `server.js`):
 
-- The Sarvam key stays on the server. The phone sends binary pieces; the server passes each on as `{ "event": "audio_input", "audio": "<base64>" }`, with `model=saaras:v4`, `mode=codemix` (as the clip path asks), `stream_type=fast`, `silence_duration_ms=500`, `return_timestamps=true`, `sample_rate=16000`, `encoding=linear16`, and `language_code` from `?language=` when it is one Sarvam streams in, `auto` otherwise.
+- The Sarvam key stays on the server. The phone sends binary pieces; the server passes each on as `{ "event": "audio_input", "audio": "<base64>" }`, with `model=saaras:v4`, `mode=codemix` (as the clip path asks), `stream_type=fast`, `endpointing=manual`, `return_timestamps=true`, `sample_rate=16000`, `encoding=linear16`, and `language_code` from `?language=` when it is one Sarvam streams in, `auto` otherwise.
+- **Where a sentence ends is the phone's to say.** Sarvam's own ear did not end a long reply at its short pauses, so every answer in it waited for the end (below), and its `flush`, which ends a sentence at once, works only with `endpointing=manual`: tried with Sarvam's ear on, a flush was ignored, and the final came at the end of the 11-second reply. So the server opens a turn (`speech_start`) when Sarvam is ready, ends it and opens the next (`flush`, `speech_start`) at each `{ event: 'flush' }` from the phone (flushes closer than a quarter second apart are let pass), and at the end sends `speech_end` and `end`. With manual turns Sarvam's ear is off, so it is not there as a backstop: the phone's flush after 8 seconds of talk, its clips of 25 seconds at most and the end of the session are.
 - It passes back only `{ event: 'ready' }`, `{ event: 'partial', utterance, text }`, `{ event: 'final', utterance, text, language, start, end }` and, before closing on a failure, `{ event: 'error', error, message, retry }`. `start` and `end` are where the final lies in the socket's audio, in seconds; `end` is how the phone knows what audio it can let go.
 - **The speech budget** (`src/limits.js`) is checked for each piece before it goes on, and the piece is charged like every other sending to Sarvam (`chargeSpeech`): a 100 ms piece counts 0.1 seconds against the day's and the visitor's speech minutes when those caps are set. Past either, the phone is told `limit_reached` and the socket closes. Each second also counts in the hourly usage log line as Sarvam seconds.
 - **Limits that hold whether or not those caps are set**, each can be raised in the environment:
@@ -74,7 +78,7 @@ Figures are medians, with the slowest tenth (p90) or the range in brackets. Ever
 What the runs show:
 
 - **`fast` over `balanced`**: words show about 0.1 to 0.2 seconds sooner, the finals are the same.
-- **Half a second of quiet** ends a sentence 0.4 to 0.5 seconds sooner than Sarvam's usual second. It is the pause that already ends a clip in `app.js`. It may cut a sentence where someone pauses mid-way; the words still all come, in two finals instead of one. The server uses it.
+- **Half a second of quiet** ends a sentence 0.4 to 0.5 seconds sooner than Sarvam's usual second. It is the pause that already ends a clip in `app.js`. It may cut a sentence where someone pauses mid-way; the words still all come, in two finals instead of one. The server used it until the phone took over ending sentences ("In the app" below), as it did not cut long replies at their shorter pauses.
 - **Any language or Hindi.** With `auto`, Sarvam takes the language from the first words it hears and keeps it for the partials. The visit opens with "Namaste ji", so the first sentence's partials came in English letters ("Namaste ji. Yeh phone hamari baat") and its final in Hindi letters. Every later sentence was in Hindi letters from its first partial. With the language given, the partials are in its letters from the start, and the finals were word for word the quick endpoint's. So the phone should name the language when it knows it.
 - **Partials are rough.** A word can appear twice ("sunkar sunkar form") or come and go between readings, and in 1 or 2 sentences of 8 the final came before the partials had caught up with the last words. That is fine for a live line drawn in grey, which the final replaces, but only finals should be read for answers.
 - **Time to the first words of a sentence**: the first partial with words came 0.5 to 1.9 seconds after Sarvam heard speech start (median 0.97, run A). It needs a word or two first.
@@ -122,6 +126,8 @@ Each other failure is covered by a test with a stand-in for Sarvam on the same m
 | A weak uplink, under 256 kbit/s | The audio piles up and counts as a stalled connection, so the app falls back to clips. |
 | A proxy in front of the server that does not pass WebSocket upgrades, or the scheme and host the page was loaded from | Every live socket is refused, and the app falls back to clips. Caddy passes both by default (below). |
 | Caddy's settings are reloaded | Caddy closes every open WebSocket at once by default. Each phone opens its socket again and sends again the audio no final covered. `stream_close_delay` avoids it (below). |
+| Sarvam finds words in quiet, as it can in a manual turn ("हाँ।" from 0.6 seconds of silence) | A final over audio with nothing loud enough to be speech comes with no words, and a partial waits for something loud since the last flush. |
+| The phone's flushes stop coming (a page from before this change, say) | Sarvam's ear is off in manual turns, so the turn stays open: its partials still come, and its final comes at the end of the session, or when the session reaches its longest length. |
 | No final for 5 minutes | Nothing is let go: the session ends with `no_words` and hands every sample back for the clip path. |
 
 ## Behind Caddy
@@ -150,40 +156,44 @@ Built as the coordinator settled it on 12 December: voice labels stay, what the 
 2. **One microphone.** `listenWithSarvam` opens the microphone and its level meter as always (the wave, "bring the phone closer"), and hands the same stream to `startLive`. The language is the screen's for Hindi, Kannada and Punjabi (`hi-IN`, `kn-IN`, `pa-IN`, `liveLanguage`), and Sarvam's to tell otherwise. If `startLive` throws, the clips carry the words as before.
 3. **Live words in grey.** Each partial shows in the conversation as one grey line for its sentence, replaced in place by the next partial and by the final. Nothing is read from a partial.
 4. **Each final** takes its sentence's place in the conversation and goes through `understand()` at once, so the instant answers of `public/quick.js` show straight away, and joins the words waiting for Claude.
-5. **Voices.** The clips are still cut at pauses as always, but in live mode each goes only to `/api/voiceprint` for its turns (no words, no Sarvam), one at a time and in order, and their times are put on the live session's clock. A final takes the voice it overlaps most (`voiceAt`), labelled for Claude as the clip path labels a turn, once the enumerator's voice is known. A final waits at most 1.5 seconds for its voice before going to Claude (`fill()` holds a line marked `waitVoice` and everything after it); without voiceprints, or with no times from Sarvam, it does not wait. If the voices cannot be read, the final goes without a label. Talk too soft to hear well since the last final marks what comes of it for checking, as a faint clip does.
-6. **Claude, in batches as today.** `fill()` sends one stretch at a time, and what is heard meanwhile goes with the next.
-7. **Visits.** Everything a live session brings is for the visit it was started in (`visitRun`): a partial, final or clip handed back after the visit has changed is dropped.
-8. **Fall back, losing nothing.** When live words fail (`onError`, whatever the reason), the clip being recorded is thrown away, the clips the session hands back go to `clipRecorded` in order, ahead of every clip after them, and the clips carry the words for the rest of the visit; the enumerator sees "Live words stopped. The words now come after each pause, as usual, and nothing said is lost." When the microphone stops, or is lost (`micLost`), the session's last words still come, and the clips it hands back go the same way, so they are kept on the phone when there is no connection (the held-clip rules of PR #19).
-9. **Try it.** While the phone itself speaks, Sarvam is sent silence instead of the microphone (`muted`), and any partial or final that arrives then is dropped, so the phone's own voice never becomes words.
+5. **Sentences end where clips do.** At each cut the clip cutter makes (fixed levels: half a second of pause, never under 2.5 seconds a clip; a silent stretch every 2.5 seconds), and after 8 seconds of talk with no cut, the app asks Sarvam for a final (`flush`), so the finals land where the clips would, and a long reply is not one final.
+6. **Voices.** The clips are still cut at pauses as always, but in live mode each goes only to `/api/voiceprint` for its turns (no words, no Sarvam), one at a time and in order, and their times are put on the live session's clock. A final takes the voice it overlaps most (`voiceAt`), labelled for Claude as the clip path labels a turn, once the enumerator's voice is known. A final waits at most 1.5 seconds for its voice before going to Claude (`fill()` holds a line marked `waitVoice` and everything after it); without voiceprints, or with no times from Sarvam, it does not wait. If the voices cannot be read, the final goes without a label. Talk too soft to hear well since the last final marks what comes of it for checking, as a faint clip does.
+7. **Claude, in batches as today.** `fill()` sends one stretch at a time, and what is heard meanwhile goes with the next.
+8. **Visits.** Everything a live session brings is for the visit it was started in (`visitRun`): a partial, final or clip handed back after the visit has changed is dropped.
+9. **Fall back, losing nothing.** When live words fail (`onError`, whatever the reason), the clip being recorded is thrown away, the clips the session hands back go to `clipRecorded` in order, ahead of every clip after them, and the clips carry the words for the rest of the visit; the enumerator sees "Live words stopped. The words now come after each pause, as usual, and nothing said is lost." When the microphone stops, or is lost (`micLost`), the session's last words still come, and the clips it hands back go the same way, so they are kept on the phone when there is no connection (the held-clip rules of PR #19).
+10. **Try it.** While the phone itself speaks, Sarvam is sent silence instead of the microphone (`muted`), and any partial or final that arrives then is dropped, so the phone's own voice never becomes words.
 
 ### Measured in the app
 
-Timed on 12 December 2026 through the whole app: a headless Brave, muted, with a made-up visit as its microphone (the enumerator's introduction and seven lines of the demo visit, `public/demo-audio/` 01, 02, 03, 05, 07, 08, 10 and 20, 68 seconds with 1.2 seconds between lines), the app on an English screen, and this server on the same machine with its keys, Sarvam and Claude live. Each run started from an empty phone. From the end of a line's speech to its first answer on the sheet (watched every 20 ms), three runs with `?stt=live` and two without:
+Timed on 12 December 2026 through the whole app: a headless Brave, muted, with a made-up visit as its microphone (the enumerator's introduction and seven lines of the demo visit, `public/demo-audio/` 01, 02, 03, 05, 07, 08, 10 and 20, 68 seconds with 1.2 seconds between lines), the app on an English screen, and this server on the same machine with its keys, Sarvam and Claude live. Each run started from an empty phone. From the end of a line's speech to its first answer on the sheet (watched every 20 ms), three runs without `?stt=live`, two with live words ending sentences by Sarvam's own ear (as first built), and three with the phone ending them at its own pauses (as now):
 
-| Line | What it gives first | Clips (default) | Live |
-| --- | --- | --- | --- |
-| 5, "69। यह मेरी पत्नी है, कमला देवी, 63 की।" (6 s) | Kamla Devi, instant answer | 0.98, 0.85 s | 0.97, 0.92, 0.92 s |
-| 10, "मैं चिंटू, 6 साल का, class 1 में।" (3.5 s) | Chintu, instant answer | 0.92, 0.82 s | 0.88, 1.04, 0.85 s |
-| 10, the same | Class 1, Claude | 2.92, 9.74 s | 3.02, 3.09, 3.05 s |
-| 8, "मैं मनोज, इनका बेटा, 38 साल, … 12वीं तक पढ़ा हूँ।" (6.8 s) | Class 12, Claude, said last | 3.81, 13.98 s | 3.67, 3.57, 3.82 s |
-| 3, "ठीक है बेटा। मैं जगदीश प्रसाद, … 10वीं पास।" (11 s) | Class 10, Claude, said last | 3.73, 6.01 s | 5.35, 3.80, 3.71 s |
-| 3, the same | Jagdish Prasad, said in its first two seconds | 7.31, 6.85 s **before** the line ended | 1.45, 0.68, 0.70 s after |
-| 8, the same | Manoj, said first | 3.19, 3.14 s before | 0.97, 0.92, 0.92 s after |
-| 20, "mobile 9876543210, Aadhaar 12345678901." (12.4 s) | the mobile number, Claude, said in the first half | 3.42 s before, 1.76 s after | 2.58, 3.28, 2.44 s after |
+| Line | What it gives first | Clips (default) | Live, Sarvam's ear | Live, the phone's pauses |
+| --- | --- | --- | --- | --- |
+| 5, "69। यह मेरी पत्नी है, कमला देवी, 63 की।" (6 s) | Kamla Devi, instant answer | 0.98, 0.85, 0.76 s | 0.92, 0.92 s | **0.73, 0.60, 0.65 s** |
+| 10, "मैं चिंटू, 6 साल का, class 1 में।" (3.5 s) | Chintu, instant answer | 0.92, 0.82, 0.89 s | 1.04, 0.85 s | **0.58, 0.57, 0.60 s** |
+| 10, the same | Class 1, Claude | 2.92, 9.74, 3.03 s | 3.09, 3.05 s | 1.72, 2.57, 2.60 s |
+| 8, "मैं मनोज, इनका बेटा, 38 साल, … 12वीं तक पढ़ा हूँ।" (6.8 s) | Class 12, Claude, said last | 3.81, 13.98, 3.34 s | 3.57, 3.82 s | 2.79, 2.79, 2.97 s |
+| 3, "ठीक है बेटा। मैं जगदीश प्रसाद, … 10वीं पास।" (11 s) | Class 10, Claude, said last | 3.73, 6.01, 3.48 s | 3.80, 3.71 s | 3.41, 3.36, 3.35 s |
+
+An answer early in a long reply is better timed from when its words were said (the end of the part of the line, between pauses, that holds them):
+
+| Line | Answer | Clips | Live, Sarvam's ear | Live, the phone's pauses |
+| --- | --- | --- | --- | --- |
+| 3 | Jagdish Prasad, said in its first three seconds | 0.73, 1.19, 0.70 s | 8.72, 8.74 s | 1.88, 0.60, 0.85 s |
+| 8 | Manoj, said first | 2.77, 2.82, 2.83 s | 6.88, 6.88 s | 2.62, 2.70, 2.88 s |
+| 20 | the mobile number, Claude, said in the first half | 2.75, 7.93, 2.92 s | 9.45, 8.61 s | 1.47, 2.76, 2.37 s |
 
 What this shows:
 
-- **A short reply, or an answer at the end of one: about the same.** The instant answers came 0.85 to 1.04 seconds after the speech ended either way. Here the clip path has only a fast local hop to make: a phone on a mobile network adds the upload of each clip, which live words have already sent as they went, so on a phone live words should gain a little.
-- **Claude's answers came steadier with live words**: 3.0 to 3.8 seconds (one 5.35, in the first run), against 2.9 to 14 seconds with clips, where a stretch can wait behind another and several clips make more requests (10 and 13 requests to Claude a run, against 8 with live words: one a sentence).
-- **An answer early in a long reply comes later with live words.** The clip path cuts a long reply at its short pauses (half a second, never under 2.5 seconds a clip), so "मैं जगदीश प्रसाद" was on the sheet 0.7 seconds after it was said, while the reply went on for 8 more. Sarvam's own end of a sentence, half a second of quiet as it hears it, did not come inside these replies (their pauses are 0.3 to 0.5 seconds), so their finals, and every answer in them, waited for the end: the name came 8.7 seconds after it was said. Measured from when the words were said, the first answers of lines 3, 8 and 20 came 0.7, 2.8 and 2.8 to 7.9 seconds after with clips, and 8.7, 6.9 and 8.6 to 9.4 seconds after with live words.
-- One run before a fix: a final waiting for its voice did not show its instant answers until the voice came (1.45 seconds for line 3, first run). They now show at once (0.68 and 0.70).
-
-So live words, as they are set now, are not the faster way to the first answer: they bring the words on screen while people talk, and steadier answers from Claude, but they wait for the end of a long reply. A shorter end of a sentence for Sarvam (`silence_duration_ms` in `server.js`, now 500) would split long replies the way the clip cutter does; it was not tried, and it is a decision with a measurement to make.
+- **Sarvam's own ear waited for the end of a long reply.** Its end of a sentence, half a second of quiet as it hears it, did not come inside these replies (their pauses are 0.3 to 0.5 seconds), so their finals, and every answer in them, came only at the end: 7 to 9 seconds after the words, where the clip path, which cuts at its own pauses, took 0.7 to 3 seconds.
+- **With the phone ending sentences at its own pauses, live words land where the clips do** (line 3 came back as three finals, as it does as three clips), and early answers in a long reply came about as soon as with clips: 0.6 to 2.9 seconds after the words.
+- **A short reply's first answer came 0.2 to 0.3 seconds sooner than with clips**: 0.57 to 0.73 seconds after the speech ended, against 0.76 to 0.98. The clip still has to be sent up after its pause; the live words already have been. Here the server was on the same machine: on a phone with a mobile network, the clip's upload takes longer, and live words should gain more.
+- **Claude's answers came sooner and steadier**: 1.7 to 3.4 seconds, against 2.9 to 14 with clips, where a stretch can wait behind another. Both made 13 requests to Claude a visit.
+- Two faults found by these runs, fixed: a final waiting for its voice did not show its instant answers until the voice came (1.45 seconds for line 3 in the first run, 0.6 to 0.7 since), and with manual turns, flushes over quiet came back as "हाँ।" (now dropped, above).
 
 ## Not done
 
 - **Not tried on a phone.** The capture in `startLive` ran in a desktop browser (headless Brave, its AudioWorklet), not on a phone: the ScriptProcessor fallback and Safari's suspended audio are not tried. Everything after the capture is tested in Node.
-- **Live words in the clip cutter's place for long replies**: a shorter end of a sentence for Sarvam (above).
 - **Sending only speech.** The phone could stop sending after a few seconds of quiet (keeping Sarvam's socket open with pings) to pay for less silence. Not built.
 - **Half the data.** Sarvam also takes 8-bit μ-law audio, half the size. Not tried, as it may cost accuracy.
 
@@ -203,3 +213,5 @@ Every call to Sarvam made for this note, at ₹0.49 a minute. Each was checked a
 In all **₹15.45 counted**. The ledger counts every second planned for a run, so it is above what Sarvam billed, which comes to about ₹11.
 
 For the measurement in the app (phase 2), against a cap of ₹15: five visits of 68.2 seconds through the app, three live and two with clips, counted whole at ₹0.56 each, **₹2.78 counted** (the clip path sends Sarvam only its clips, so it was billed less). The app also made its usual requests to Claude for them: 47 stretches (8 a live visit, 13 and 10 a clip visit) and a warm-up each, not priced here. Before them, one visit with no keys at all checked the run itself, at no cost.
+
+For the phone ending sentences at its own pauses, against a cap of ₹10: four calls straight to Sarvam with line 3 (12 s each) to find out what `flush` does with Sarvam's ear on and off, ₹0.39, then four visits of 68.2 seconds through the app (three live, one with clips), ₹2.23; **₹2.62 counted**. The visits made their usual requests to Claude, 13 a visit, not priced here.
