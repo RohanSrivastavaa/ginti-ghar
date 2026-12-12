@@ -24,9 +24,6 @@ const SLOW_MS = 15000; // a wait for Claude longer than this is said on screen, 
 const EXTRACT_MS = 130000;
 const SPEECH_MS = 60000;
 const timeout = (ms) => AbortSignal.timeout?.(ms); // an older browser just waits, as before
-// A clip's own signal, which stops its requests once its visit has ended or its time is up, joined
-// with a time limit for one request where the browser can (an older one keeps the clip's alone).
-const clipSignal = (signal, ms) => (signal && AbortSignal.any ? AbortSignal.any([signal, timeout(ms)].filter(Boolean)) : signal || timeout(ms));
 // A clip is given this long to become text, decoding and every request included, so one that is
 // stuck never holds up the clips after it (clipRecorded). Reading a clip back gets the first part.
 const CLIP_MS = 75000;
@@ -1567,6 +1564,9 @@ const SHORT_SECONDS = 3;  // a turn shorter than this is sent with the language 
 // A clip of a visit that has changed since it was recorded: nothing more of it is sent, and it
 // is not taken as heard either, so a clip waiting on the phone stays there.
 const visitChanged = () => Object.assign(new Error(t('noServer')), { later: true });
+// A clip's own signal, which stops its requests once its visit has ended or its time is up, joined
+// with a time limit for one request where the browser can (an older one keeps the clip's alone).
+const clipSignal = (signal, ms) => (signal && AbortSignal.any ? AbortSignal.any([signal, timeout(ms)].filter(Boolean)) : signal || timeout(ms));
 
 // A clip as turns, each with the words (from Sarvam) and whose voice it is (from the
 // voiceprints kept for this visit). Gives null when the voices could not be read, or no
