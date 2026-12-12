@@ -180,15 +180,14 @@ test('a number said in pairs or in Punjabi can be checked against the sheet', ()
   assert.ok(numberWasHeard('9876543210', 'ਨੌਂ ਅੱਠ ਸੱਤ ਛੇ ਪੰਜ ਚਾਰ ਤਿੰਨ ਦੋ ਇੱਕ ਸਿਫ਼ਰ'));
 });
 
-test('"oh" is a zero only inside a number, so "Oh" before a mobile number adds no digit to it', () => {
+// Kept on purpose: "oh" is always a zero, so a number is never shown because an "oh" was left out.
+// The price is that an "Oh," just before a number joins it, and the number turns red for its length.
+test('"oh" is always read as a zero, so "Oh, 9876543210" is hidden whole and turns red for its eleven digits', () => {
   const numbers = numberHider();
-  assert.equal(numbers.hide('Oh, 9876543210'), 'Oh, <number 1: 10 digits>');
-  assert.equal(numbers.restore('<number 1: 10 digits>'), '9876543210');
-  assert.ok(!looksWrong(FIELDS.find((f) => f.key === 'mobile'), numbers.restore('<number 1: 10 digits>')));
-  assert.equal(digitsHeard('Oh, nine eight seven six five four three two one oh'), '9876543210');
+  assert.equal(numbers.hide('Oh, 9876543210'), '<number 1: 11 digits>');
+  assert.ok(looksWrong(FIELDS.find((f) => f.key === 'mobile'), numbers.restore('<number 1: 11 digits>')));
   assert.equal(digitsHeard('nine eight seven six five four three two one oh'), '9876543210');
   assert.equal(digitsHeard('nine eight double oh one'), '98001');
-  assert.equal(digitsHeard('age 54. Oh, and her mobile'), '54'); // a sentence end comes between
 });
 
 test('digits written in any Indian script are read as the same digits', () => {
@@ -261,16 +260,19 @@ test('a number that starts with a spoken "oh" keeps it as a zero, so a six digit
   assert.equal(numbers.restore('<number 1: 6 digits>'), '012345');
   assert.equal(numbers.hide('ration card oh 12345'), 'ration card <number 1: 6 digits>');
   assert.equal(numbers.hide('Oh, one, two, three, four, five'), '<number 1: 6 digits>'); // without the "oh" it would be too short to hide
-  assert.equal(numbers.hide('[family] Oh! 9876543210'), '[family] Oh! <number 2: 10 digits>'); // an "Oh" that starts a sentence, with a stop after it, is not a digit
+  assert.equal(numbers.hide('Oh, one two three four five six'), '<number 2: 7 digits>');
+  assert.equal(numbers.restore('<number 2: 7 digits>'), '0123456');
 });
 
-test('ಏಳು, which also means "get up", is seven only in a number said digit by digit', () => {
+// ಏಳು also means "get up". It is read as seven wherever it is: a stray seven next to a number can
+// only hide that number or turn it red, while a seven left out could show a number to Claude.
+test('ಏಳು is always read as seven, so a number said with it is hidden whole', () => {
   const numbers = numberHider();
-  for (const text of ['ಮನೆ ನಂಬರ್ 12345 ಏಳು', 'ಮನೆ 12345, ಏಳು ಬೇಗ']) assert.equal(numbers.hide(text), text);
-  assert.equal(digitsHeard('ಏಳು, ಬೇಗ ಬಾ'), '');
+  assert.equal(numbers.hide('98765 ಏಳು'), '<number 1: 6 digits>');
+  assert.equal(numbers.hide('ಮೊಬೈಲ್ ಏಳು 987654321'), 'ಮೊಬೈಲ್ <number 2: 10 digits>');
+  assert.equal(numbers.restore('<number 2: 10 digits>'), '7987654321');
+  assert.equal(numbers.hide('ಮನೆ 12345, ಏಳು ಬೇಗ'), 'ಮನೆ <number 3: 6 digits> ಬೇಗ'); // "get up" beside a house number hides it too
   assert.equal(digitsHeard('ಆರು ಏಳು'), '67');
-  assert.equal(digitsHeard('ಏಳು ಎಂಟು'), '78');
-  assert.equal(digitsHeard('98 ಏಳು 65'), '98765');
 });
 
 test('an English tens word does not pair with a Roman Kannada unit, nor across a sentence end', () => {
