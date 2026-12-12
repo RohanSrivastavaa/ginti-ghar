@@ -1,0 +1,612 @@
+{
+ "brief": {
+  "region": "a joint family in a Haryana village near Rohtak; Haryanvi-flavoured Hindi",
+  "size": 5,
+  "hard": [
+   "someone gives their occupation vaguely and is asked a follow-up",
+   "a family member corrects an earlier answer (\"nahi nahi, 45 nahi, 54\")",
+   "an age is given approximately (\"pachas-pachpan ke aas-paas\")",
+   "two members have similar names (Ramesh and Rakesh)"
+  ],
+  "covers": "most of the 40 questions, including migration, children and ID numbers"
+ },
+ "enumerator": {
+  "name": "Pooja Malik",
+  "sex": "female"
+ },
+ "people": [
+  {
+   "name": "Ramesh",
+   "member": true,
+   "sex": "male",
+   "age": 54
+  },
+  {
+   "name": "Santosh",
+   "member": true,
+   "sex": "female",
+   "age": 52
+  },
+  {
+   "name": "Rakesh",
+   "member": true,
+   "sex": "male",
+   "age": 47
+  },
+  {
+   "name": "Mohit",
+   "member": true,
+   "sex": "male",
+   "age": 19
+  }
+ ],
+ "lines": [
+  {
+   "speaker": "enumerator",
+   "text": "मैं जनगणना प्रगणक हूँ, मेरा नाम पूजा मलिक है, और मैं इस परिवार से बात करूँगी।",
+   "overlap": false
+  },
+  {
+   "speaker": "Ramesh",
+   "text": "आओ बेटी, बैठो। खाट पे बैठ जा। चाय लेगी?",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "ना ताऊ जी, बस थोड़ा टाइम लगेगा। घर में कुल कितने लोग रहवें, अर मुखिया कौन है?",
+   "overlap": false
+  },
+  {
+   "speaker": "Ramesh",
+   "text": "मुखिया मैं हूँ, रमेश कुमार। कुल पाँच जणे — मैं, मेरी घरवाली संतोष, छोटा भाई राकेश, उसकी घरवाली सुनीता, अर उनका छोरा मोहित।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "रमेश अर राकेश, दोनों नाम मिलते-जुलते हैं, ध्यान से लिख रही हूँ। ताऊ जी, आपकी उम्र?",
+   "overlap": false
+  },
+  {
+   "speaker": "Santosh",
+   "text": "इनकी पैंतालीस साल।",
+   "overlap": false
+  },
+  {
+   "speaker": "Rakesh",
+   "text": "ना ना भाभी, पैंतालीस ना, चौवन! पैंतालीस का तो मैं भी ना, मैं सैंतालीस का हूँ।",
+   "overlap": true
+  },
+  {
+   "speaker": "Ramesh",
+   "text": "हाँ, चौवन। राकेश मेरे तै सात साल छोटा है।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "अर ताई जी, आपकी उम्र?",
+   "overlap": false
+  },
+  {
+   "speaker": "Santosh",
+   "text": "मेरी तो बेटी पचास-पचपन के आस-पास होगी, पक्की ना बेरा।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "आधार में कुछ लिखी होगी?",
+   "overlap": false
+  },
+  {
+   "speaker": "Mohit",
+   "text": "ताई, आधार में उन्नीस सौ पिचहत्तर है। तो बावन साल बणै।",
+   "overlap": false
+  },
+  {
+   "speaker": "TV",
+   "text": "ठाकुर साहब, ये हवेली अब हमारी है!",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "ठीक है। सुनीता जी कित हैं?",
+   "overlap": false
+  },
+  {
+   "speaker": "Rakesh",
+   "text": "वो खेत में गई। तैंतालीस की है। झज्जर तै ब्याह के आई थी, बीस साल हो गए।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "अर काम-धंधा? ताऊ जी आप?",
+   "overlap": false
+  },
+  {
+   "speaker": "Ramesh",
+   "text": "खेती। अपणी सात किल्ले जमीन है।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "राकेश जी, आप?",
+   "overlap": false
+  },
+  {
+   "speaker": "Rakesh",
+   "text": "मैं तो बस इधर-उधर का काम कर लूँ।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "इधर-उधर मतलब? नौकरी, अपणा धंधा, या दिहाड़ी?",
+   "overlap": false
+  },
+  {
+   "speaker": "Rakesh",
+   "text": "अपणा टेम्पो है, रोहतक मंडी में सब्जी ढोऊँ। साल भर यो ही काम।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "मोहित, तुम?",
+   "overlap": false
+  },
+  {
+   "speaker": "Mohit",
+   "text": "उन्नीस साल, B.A. second year, MDU रोहतक। पिछले साल दिल्ली में मामा के रहा था coaching खातर, फेर वापस आ गया।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "ताई जी, आपके कितने बच्चे पैदा होए, अर कितने जीवित हैं?",
+   "overlap": false
+  },
+  {
+   "speaker": "Santosh",
+   "text": "तीन होए थे। दो छोरी ब्याह दी, एक छोरा छोटा ही गुजर गया।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "दुख हुआ सुणके। सुनीता जी के?",
+   "overlap": false
+  },
+  {
+   "speaker": "Rakesh",
+   "text": "बस एक, मोहित ही।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "अब मुखिया का आधार अर मोबाइल नंबर।",
+   "overlap": false
+  },
+  {
+   "speaker": "Ramesh",
+   "text": "मोहित, बोल दे तू, मन्नै याद ना रहता।",
+   "overlap": false
+  },
+  {
+   "speaker": "Mohit",
+   "text": "आधार एक दो तीन चार, पाँच छह सात आठ, नौ जीरो एक दो। मोबाइल 98765 01234।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "मकान अपणा है? पक्का? पाणी, बिजली, शौचालय?",
+   "overlap": false
+  },
+  {
+   "speaker": "Ramesh",
+   "text": "अपणा पक्का मकान, चार कमरे। नल घर में, बिजली है, शौचालय भी अंदर। रोटी गैस सिलेंडर पे बणै।",
+   "overlap": false
+  },
+  {
+   "speaker": "Santosh",
+   "text": "अर भैंस भी दो सैं, वो भी लिख ले बेटी!",
+   "overlap": true
+  },
+  {
+   "speaker": "enumerator",
+   "text": "हाहा, ताई वो इस फार्म में ना आती। बस, धर्म अर जाति?",
+   "overlap": false
+  },
+  {
+   "speaker": "Ramesh",
+   "text": "हिंदू, जाट। SC-ST ना हैं।",
+   "overlap": false
+  },
+  {
+   "speaker": "enumerator",
+   "text": "ठीक ताऊ जी, सब हो गया। धन्यवाद।",
+   "overlap": false
+  },
+  {
+   "speaker": "Rakesh",
+   "text": "चाय तो पी के जाइयो!",
+   "overlap": false
+  }
+ ],
+ "key": [
+  {
+   "name": "Ramesh Kumar",
+   "answers": [
+    {
+     "field": "name",
+     "value": "Ramesh Kumar",
+     "unclear": false
+    },
+    {
+     "field": "relation",
+     "value": "head",
+     "unclear": false
+    },
+    {
+     "field": "sex",
+     "value": "male",
+     "unclear": false
+    },
+    {
+     "field": "age",
+     "value": "54",
+     "unclear": false
+    },
+    {
+     "field": "marital_status",
+     "value": "currently married",
+     "unclear": false
+    },
+    {
+     "field": "spouse_name",
+     "value": "Santosh",
+     "unclear": false
+    },
+    {
+     "field": "religion",
+     "value": "Hindu",
+     "unclear": false
+    },
+    {
+     "field": "sc_st",
+     "value": "neither",
+     "unclear": false
+    },
+    {
+     "field": "caste",
+     "value": "Jat",
+     "unclear": false
+    },
+    {
+     "field": "work_category",
+     "value": "cultivator",
+     "unclear": false
+    },
+    {
+     "field": "occupation",
+     "value": "Farmer",
+     "unclear": false
+    },
+    {
+     "field": "aadhaar",
+     "value": "123456789012",
+     "unclear": false
+    },
+    {
+     "field": "mobile",
+     "value": "9876501234",
+     "unclear": false
+    }
+   ]
+  },
+  {
+   "name": "Santosh",
+   "answers": [
+    {
+     "field": "name",
+     "value": "Santosh",
+     "unclear": false
+    },
+    {
+     "field": "relation",
+     "value": "wife",
+     "unclear": false
+    },
+    {
+     "field": "sex",
+     "value": "female",
+     "unclear": false
+    },
+    {
+     "field": "age",
+     "value": "52",
+     "unclear": false
+    },
+    {
+     "field": "dob",
+     "value": "1975",
+     "unclear": false
+    },
+    {
+     "field": "marital_status",
+     "value": "currently married",
+     "unclear": false
+    },
+    {
+     "field": "spouse_name",
+     "value": "Ramesh Kumar",
+     "unclear": false
+    },
+    {
+     "field": "religion",
+     "value": "Hindu",
+     "unclear": false
+    },
+    {
+     "field": "sc_st",
+     "value": "neither",
+     "unclear": false
+    },
+    {
+     "field": "caste",
+     "value": "Jat",
+     "unclear": false
+    },
+    {
+     "field": "children_born",
+     "value": "3",
+     "unclear": false
+    },
+    {
+     "field": "children_surviving",
+     "value": "2",
+     "unclear": false
+    }
+   ]
+  },
+  {
+   "name": "Rakesh",
+   "answers": [
+    {
+     "field": "name",
+     "value": "Rakesh",
+     "unclear": false
+    },
+    {
+     "field": "relation",
+     "value": "brother",
+     "unclear": false
+    },
+    {
+     "field": "sex",
+     "value": "male",
+     "unclear": false
+    },
+    {
+     "field": "age",
+     "value": "47",
+     "unclear": false
+    },
+    {
+     "field": "marital_status",
+     "value": "currently married",
+     "unclear": false
+    },
+    {
+     "field": "spouse_name",
+     "value": "Sunita",
+     "unclear": false
+    },
+    {
+     "field": "religion",
+     "value": "Hindu",
+     "unclear": false
+    },
+    {
+     "field": "sc_st",
+     "value": "neither",
+     "unclear": false
+    },
+    {
+     "field": "caste",
+     "value": "Jat",
+     "unclear": false
+    },
+    {
+     "field": "work_status",
+     "value": "main worker",
+     "unclear": false
+    },
+    {
+     "field": "work_category",
+     "value": "other worker",
+     "unclear": false
+    },
+    {
+     "field": "occupation",
+     "value": "Tempo driver",
+     "unclear": false
+    },
+    {
+     "field": "industry",
+     "value": "Vegetable transport to Rohtak mandi",
+     "unclear": false
+    },
+    {
+     "field": "worker_class",
+     "value": "own-account worker",
+     "unclear": false
+    }
+   ]
+  },
+  {
+   "name": "Sunita",
+   "answers": [
+    {
+     "field": "name",
+     "value": "Sunita",
+     "unclear": false
+    },
+    {
+     "field": "relation",
+     "value": "sister-in-law",
+     "unclear": false
+    },
+    {
+     "field": "sex",
+     "value": "female",
+     "unclear": false
+    },
+    {
+     "field": "age",
+     "value": "43",
+     "unclear": false
+    },
+    {
+     "field": "marital_status",
+     "value": "currently married",
+     "unclear": false
+    },
+    {
+     "field": "age_at_marriage",
+     "value": "23",
+     "unclear": false
+    },
+    {
+     "field": "spouse_name",
+     "value": "Rakesh",
+     "unclear": false
+    },
+    {
+     "field": "religion",
+     "value": "Hindu",
+     "unclear": false
+    },
+    {
+     "field": "sc_st",
+     "value": "neither",
+     "unclear": false
+    },
+    {
+     "field": "caste",
+     "value": "Jat",
+     "unclear": false
+    },
+    {
+     "field": "last_residence",
+     "value": "Jhajjar",
+     "unclear": false
+    },
+    {
+     "field": "migration_reason",
+     "value": "marriage",
+     "unclear": false
+    },
+    {
+     "field": "years_here",
+     "value": "20",
+     "unclear": false
+    },
+    {
+     "field": "children_born",
+     "value": "1",
+     "unclear": false
+    },
+    {
+     "field": "children_surviving",
+     "value": "1",
+     "unclear": false
+    }
+   ]
+  },
+  {
+   "name": "Mohit",
+   "answers": [
+    {
+     "field": "name",
+     "value": "Mohit",
+     "unclear": false
+    },
+    {
+     "field": "relation",
+     "value": "nephew",
+     "unclear": false
+    },
+    {
+     "field": "sex",
+     "value": "male",
+     "unclear": false
+    },
+    {
+     "field": "age",
+     "value": "19",
+     "unclear": false
+    },
+    {
+     "field": "father_name",
+     "value": "Rakesh",
+     "unclear": false
+    },
+    {
+     "field": "mother_name",
+     "value": "Sunita",
+     "unclear": false
+    },
+    {
+     "field": "religion",
+     "value": "Hindu",
+     "unclear": false
+    },
+    {
+     "field": "sc_st",
+     "value": "neither",
+     "unclear": false
+    },
+    {
+     "field": "caste",
+     "value": "Jat",
+     "unclear": false
+    },
+    {
+     "field": "literate",
+     "value": "yes",
+     "unclear": false
+    },
+    {
+     "field": "attending",
+     "value": "attending",
+     "unclear": false
+    },
+    {
+     "field": "education_level",
+     "value": "B.A. second year",
+     "unclear": false
+    },
+    {
+     "field": "education_stream",
+     "value": "Arts",
+     "unclear": false
+    },
+    {
+     "field": "non_work_activity",
+     "value": "student",
+     "unclear": false
+    },
+    {
+     "field": "last_residence",
+     "value": "Delhi",
+     "unclear": false
+    },
+    {
+     "field": "last_residence_type",
+     "value": "urban",
+     "unclear": false
+    },
+    {
+     "field": "migration_reason",
+     "value": "education",
+     "unclear": false
+    }
+   ]
+  }
+ ]
+}

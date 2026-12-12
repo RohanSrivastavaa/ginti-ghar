@@ -4,3 +4,5 @@ node_modules/
 models/
 keys.env
 *.env
+lab/runs/
+lab/agent/
