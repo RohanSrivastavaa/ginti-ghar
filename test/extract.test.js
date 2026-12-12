@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkReply } from '../src/extract.js';
-import { numberHider } from '../public/schema.js';
+import Anthropic from '@anthropic-ai/sdk';
+import { checkReply, extractChanges } from '../src/extract.js';
+import { KEYS, missingFor, numberHider } from '../public/schema.js';
+
+// Nothing may reach Claude from a test, even if a stub below were missed.
+process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9';
 
 // The stretch is hidden the way extractChanges hides it before the call, and `set` is the
 // answers a hand-written reply gives for one person. Claude is never called.
@@ -74,4 +78,63 @@ test('a hidden number comes back as digits in the value and as the spoken words 
   assert.equal(person.quotes.mobile, 'मोबाइल है नौ आठ सात छह पाँच, चार तीन दो एक शून्य');
   assert.deepEqual(person.unsure, []);
   assert.deepEqual(person.checks.mobile, { sure: true, quoted: true, heard: true, length: true });
+});
+
+// The requests extractChanges sends, caught by a stub in place of the library's parse, the
+// way lab/claude.js catches them. Claude is never called.
+const emptyReply = { stop_reason: 'end_turn', parsed_output: { enumerator_name: null, turns: [], speakers: [], updates: [], remove_ids: [] } };
+const head = { id: 'p1', name: 'Ravi Verma', relation: 'head', shown: { name: 'रवि वर्मा' }, approved: true };
+const firstStretch = { persons: [], context: '', utterance: '[enumerator] Main praganak hoon, mera naam Asha Singh hai.', enumerator: '' };
+const laterStretch = { persons: [head], context: 'Main praganak hoon, mera naam Asha Singh hai.', utterance: '[family] Mera naam Ravi Verma hai.', enumerator: 'Asha Singh' };
+
+test('the instructions are one block kept by Claude for an hour, the same at every stretch of a visit', async (t) => {
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => emptyReply);
+  await extractChanges(firstStretch);
+  await extractChanges(laterStretch);
+  const [first, later] = parse.mock.calls.map((call) => call.arguments[0]);
+  for (const body of [first, later]) {
+    assert.equal(body.tools, undefined);
+    assert.equal(body.system.length, 1);
+    assert.deepEqual(body.system[0].cache_control, { type: 'ephemeral', ttl: '1h' });
+    assert.equal(typeof body.messages[0].content, 'string'); // so the only cache mark is the one on the instructions
+  }
+  assert.equal(later.system[0].text, first.system[0].text);
+  assert.equal(JSON.stringify(later.output_config), JSON.stringify(first.output_config)); // as sent, without the library's own parse function
+  assert.equal(later.model, first.model);
+  assert.equal(later.speed, first.speed);
+});
+
+test('apart from the cache mark, the request is the one the lab measured', async (t) => {
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => emptyReply);
+  await extractChanges(laterStretch);
+  const body = parse.mock.calls[0].arguments[0];
+  assert.deepEqual(Object.keys(body), ['model', 'max_tokens', 'system', 'output_config', 'messages', 'speed']);
+  assert.equal(body.model, process.env.CLAUDE_MODEL || 'claude-fable-5-2');
+  assert.equal(body.max_tokens, 16000);
+  assert.equal(body.speed, 'fast');
+  assert.equal(body.output_config.effort, 'low');
+  // What Claude is asked to return.
+  const { schema } = body.output_config.format;
+  const answer = schema.properties.updates.items.properties.set.items;
+  assert.deepEqual(Object.keys(schema.properties), ['enumerator_name', 'turns', 'speakers', 'updates', 'remove_ids']);
+  assert.deepEqual(Object.keys(schema.properties.turns.items.properties), ['who', 'voice', 'text']);
+  assert.deepEqual(Object.keys(answer.properties), ['field', 'quote', 'value', 'shown', 'sure']);
+  assert.deepEqual(answer.properties.field.enum, KEYS);
+  // What is screen-only stays out of the message, and each person carries their missing fields.
+  const household = [{ id: 'p1', name: 'Ravi Verma', relation: 'head', missing: missingFor(head).map((f) => f.key) }];
+  assert.deepEqual(body.messages, [{ role: 'user', content: JSON.stringify({ enumerator: 'Asha Singh', household, earlier: laterStretch.context, show_in: '', voice_labels: 'stretch', new: laterStretch.utterance }) }]);
+});
+
+test('when fast mode is turned away, the same request goes again at standard speed with the same cache mark', async (t) => {
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async (body) => {
+    if (body.speed === 'fast') throw new Anthropic.APIError(429, undefined, 'fast mode is busy', new Headers());
+    return emptyReply;
+  });
+  const result = await extractChanges(laterStretch);
+  assert.equal(parse.mock.callCount(), 2);
+  const [fast, standard] = parse.mock.calls.map((call) => call.arguments[0]);
+  const { speed, ...rest } = fast;
+  assert.equal(speed, 'fast');
+  assert.deepEqual(standard, rest);
+  assert.equal(result.sent, laterStretch.utterance);
 });
