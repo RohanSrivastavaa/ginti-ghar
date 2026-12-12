@@ -405,12 +405,12 @@ export function reviewKeys(person) {
 
 export function setReview(person, key, on) {
   const rest = (person.review || []).filter((k) => k !== key);
-  if (on && !isConfirmed(person, key)) rest.push(key);
+  if (on) rest.push(key);
   if (rest.length) person.review = rest;
   else delete person.review;
 }
 
-// A person's confirmation applies to the value they saw, through later stretches of talk.
+// A confirmation clears the current review and suppresses model warnings for this value.
 export function confirmValue(person, key) {
   if (filled(person[key])) person.confirmed = { ...person.confirmed, [key]: person[key] };
   setReview(person, key, false);
@@ -512,13 +512,7 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
       // `unsure` names the answers in this update that need checking. An answer said
       // again without doubt is no longer in question.
       const same = target[key] === value;
-      const doubted = Boolean(u.unsure?.includes(key)) && !(same && isConfirmed(target, key));
-      // Once an extraction also doubts a clash-marked value, that doubt survives
-      // the clash going away.
-      const clash = target.clash?.[key];
-      if (same && doubted && clash?.added) {
-        target.clash = { ...target.clash, [key]: { ...clash, added: false } };
-      }
+      const doubted = Boolean(u.unsure?.includes(key));
       if (same && doubted === hasBaselineReview(target, key)) continue;
       if (!same) forgetReviewState(target, key);
       target[key] = value;
@@ -731,7 +725,6 @@ export function markClashes(persons, today = new Date()) {
     for (const f of mine) {
       if (clash[f.key]) continue; // one reason an answer is enough
       clash[f.key] = { rule: f.rule, args: f.args, sig: f.sig, value: p[f.key], added: !hasBaselineReview(p, f.key) };
-      if (isConfirmed(p, f.key)) clash[f.key].ok = true;
       setReview(p, f.key, true);
     }
     if (Object.keys(clash).length) p.clash = clash;

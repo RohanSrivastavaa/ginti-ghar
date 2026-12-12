@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import Anthropic from '@anthropic-ai/sdk';
 import { answerFeatures, risk, markRisky, riskyOf, reasonOf, usable } from '../public/risk.js';
-import { applyUpdates, confirmValue, decodeShare, encodeShare, needsReview, reviewKeys, scoredRiskOf, setReview } from '../public/schema.js';
+import { applyUpdates, clashOf, confirmValue, decodeShare, encodeShare, markClashes, needsReview, reviewKeys, scoredRiskOf, setReview } from '../public/schema.js';
 import { showcaseVisit } from '../public/showcase.js';
 import { extractChanges } from '../src/extract.js';
 import { exampleFeatures, fit, predict, sparse } from '../lab/risk.js';
@@ -145,7 +145,7 @@ test('a sure repeat can clear baseline doubt while the learned warning still hol
   assert.ok(needsReview(persons[0], 'education_level'));
 });
 
-test('a confirmed value survives both kinds of repeat and loses confirmation when it changes', () => {
+test('an unsure repeat restores baseline review on a confirmed value while its model warning stays off', () => {
   let { persons } = score(pupil());
   persons = update(persons, { education_level: 'Class 6', unsure: ['education_level'] });
   confirmValue(persons[0], 'education_level');
@@ -153,13 +153,41 @@ test('a confirmed value survives both kinds of repeat and loses confirmation whe
   assert.equal(scoredRiskOf(persons[0], 'education_level').fact, 'edu_plain_studying');
   for (const unsure of [['education_level'], [], ['education_level']]) {
     persons = score(update(persons, { education_level: 'Class 6', unsure })).persons;
-    assert.ok(!needsReview(persons[0], 'education_level'));
+    assert.equal(needsReview(persons[0], 'education_level'), Boolean(unsure.length));
+    assert.equal(riskyOf(persons[0], 'education_level'), null);
   }
-  persons = update(persons, { education_level: 'Class 7', unsure: ['education_level'] });
-  assert.ok(needsReview(persons[0], 'education_level'));
-  persons = score(update(persons, { education_level: 'Class 6', unsure: ['education_level'] })).persons;
-  assert.ok(needsReview(persons[0], 'education_level'));
+  persons = update(persons, { education_level: 'Class 7' });
+  persons = score(update(persons, { education_level: 'Class 6' })).persons;
+  assert.ok(riskyOf(persons[0], 'education_level'));
   assert.equal(persons[0].confirmed, undefined);
+});
+
+test('typing an age of 130 by hand turns it red with or without weights', () => {
+  for (const weights of [model, null]) {
+    const persons = pupil();
+    persons[0].age = '130';
+    confirmValue(persons[0], 'age');
+    const checked = score(markClashes(persons), { model: weights, sourceOf: () => ({ byHand: true }) }).persons[0];
+    assert.ok(needsReview(checked, 'age'));
+    assert.equal(clashOf(checked, 'age').rule, 'ageHigh');
+  }
+});
+
+test('a confirmed answer turns red when a new consistency warning appears', () => {
+  let persons = [{ id: 'p1', name: 'Mohan Lal', age: '50', years_here: '40' }];
+  confirmValue(persons[0], 'years_here');
+  persons = markClashes(update(persons, { age: '30' }));
+  assert.ok(needsReview(persons[0], 'years_here'));
+  assert.equal(clashOf(persons[0], 'years_here').rule, 'livedLonger');
+});
+
+test('an unsure repeat on a clash-marked answer clears when the clash goes away', () => {
+  let persons = markClashes([{ id: 'p1', name: 'Mohan Lal', age: '30', years_here: '40' }]);
+  assert.equal(clashOf(persons[0], 'years_here').rule, 'livedLonger');
+  persons = markClashes(update(persons, { years_here: '40', unsure: ['years_here'] }));
+  assert.ok(needsReview(persons[0], 'years_here'));
+  persons = markClashes(update(persons, { age: '50' }));
+  assert.equal(needsReview(persons[0], 'years_here'), false);
 });
 
 test('Claude receives baseline doubt and the answers, with model results and confirmations omitted', async (t) => {
