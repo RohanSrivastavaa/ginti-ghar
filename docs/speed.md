@@ -13,7 +13,7 @@ When someone in the family answers, how long until the answer is on the sheet, w
 - From the end of a sentence to its first answer on the sheet: about **4.5 seconds** for a short answer and **7 seconds** for a long one before, about **4 and 5.3 seconds** with streaming (estimates, good network).
 - What is left is mostly Claude's start-up (1.6 to 2.1 seconds, about 1 second of it for the answer format), speech to text (0.4 to 2 seconds), the clip going up twice, and the half-second pause that ends a clip. None of these could be cut without changing what Claude is asked or how the phone records, so each is listed under "Not done" for a decision.
 - **Round 2, the same evening:**
-  - A clip now goes up once, not twice.
+  - A clip that is one turn of 3 seconds or more (most clips) now goes up once, not twice.
   - The server opens its connections and gets Claude ready as the mic starts.
   - Those connections now stay open between requests.
 
@@ -164,19 +164,27 @@ Asked for by the owner on the evening of 12 December, for the finale, with the `
 
 ### What changed
 
-**One upload: `/api/voiceprint?words=1`.** Before, the phone sent a clip to `/api/voiceprint`, waited for the turns, then sent the same audio again, turn by turn, to `/api/transcribe`. Now the server cuts the turns and sends each one to Sarvam itself, all at once. It returns the words (`text`) and the language Sarvam heard (`language`) with each turn's voiceprint.
+**One upload: `/api/voiceprint?words=1`.** Before, the phone sent a clip to `/api/voiceprint`, waited for the turns, then sent the same audio again to `/api/transcribe`. Now, for a clip that is one turn of 3 seconds or more, the server sends that turn to Sarvam itself and returns its words (`text`) and the language Sarvam heard (`language`) with its voiceprint.
 - `/api/config` says `voiceWords: true` when the server can do this: Sarvam key set, speech budget left, voice models installed. Only then does the phone ask for it.
-- Each turn goes to Sarvam as the same WAV file, sample for sample, that the phone would have sent for it: the same 0.15-second padding, the same header, no language named (`piecesOf` in `src/voiceprint.js`). A test compares the bytes. A turn wholly inside the one before it is not sent, as before.
+- The turn goes to Sarvam as the same WAV file, sample for sample, that the phone would have sent for it: the same 0.15-second padding, the same header, no language named (`piecesOf` in `src/voiceprint.js`). A test compares the bytes.
+- **Only where the phone is sure to use the words as they are** (`piecesForWords`). The clip must be one turn, apart from turns inside it, of 3 seconds or more. Whoever's voice it is, the phone then sends exactly that turn and names no language. Anything else is left to the phone, which goes the old way:
+  - A clip of several turns is left because the phone may join turns of one voice into one WAV file, gaps and all.
+  - A short turn is left because the phone names its voice's language for it.
+
+  So Sarvam is never paid for words the phone then fetches again. 11 of the 15 demo clips are such a turn; the other 4 (two short turns and two clips of two voices) go the old way.
+- On the phone, the server's words stand only where they are exactly what the old way would have fetched (`wordsHeard` in `public/voiceprints.js`). Its turn must be that one turn, and not a short turn of a voice whose language is known. The phone learns the voice's language as the old way did.
 - In every live run the words came back the same as by the old way.
-- The phone still decides whose voice each turn is, and joins turns by one voice. The server's words stand only where they are exactly what the old way would have fetched (`wordsHeard` in `public/voiceprints.js`). Anywhere else, the phone sends that turn to `/api/transcribe` itself, exactly as before:
-  - The phone's turn must be one turn as the server cut it. Turns of one voice that the phone joins go up as one WAV file, gaps and all, so it does not stitch together words fetched turn by turn. Those could miss speech between the turns, or repeat a word their padding shares.
-  - It must not be a short turn (under 3 seconds) of a voice whose language is already known. The phone sends those naming the language; the server's words came without one.
-  - The phone learns a voice's language from the server's words only where the old way would have: from a long turn, and every turn of a clip goes with what was known before that clip.
-- Turns go to Sarvam at most four at a time. Each is sent once at most, and counted before it goes. A turn goes only if all of it fits in the speech budget and the visitor is under the speed limit for `/api/transcribe`, as if the phone had sent it (`speechRoom` in `src/limits.js`).
+- The turn goes only if all of it fits in the speech budget and the visitor is under the speed limit for `/api/transcribe`, as if the phone had sent it. It is counted before it goes (`speechRoom` in `src/limits.js`).
 - A turn Sarvam fails on, or one with no room, comes back without words. So does one whose reply said it worked but had no transcript. The phone then sends that turn to `/api/transcribe`, which still sends it again, keeps the clip or says the budget is used up.
-- If the combined request fails or runs out of time, the phone sends the clip to the plain `/api/voiceprint` and each turn to `/api/transcribe`, the old way. It does not fall back to the whole clip without voices.
-- A transcript reply that says it worked but has no transcript is now a failure everywhere, so the clip is kept to send again. It used to count as nothing said, and a clip held on the phone was then deleted. `/api/transcribe` answers it with `502 stt_unreachable`, and the phone treats such a reply as one to send again later.
-- `/api/transcribe` and the two-step path are otherwise unchanged. They are the fallback, and what an older server or one without Sarvam gets.
+- **Fallback.** If the combined request fails, runs out of time, or its reply is not a list of turns that can be read (`turnsIn`), the phone sends the clip to the plain `/api/voiceprint` and each turn to `/api/transcribe`, the old way, keeping the voices. Before each of those sendings it checks the visit is still the one the clip came from. If not, nothing more is sent, and the clip is not taken as heard, so a clip waiting on the phone stays there.
+
+**Blank words.** Every clip the phone sends had speech in it, so words that come back blank are not taken at once. The clip, or the turn, goes to Sarvam once more about a second later, if all of it still fits in the speech budget. Only blank twice means nothing was said, and then a clip waiting on the phone is removed. A cough therefore holds up the clips after it for about two seconds, not until the next try 20 seconds later. A blank answer followed by a failure keeps the clip to send again.
+
+**Full clips against the budget.** `/api/transcribe` now sends a clip to Sarvam only if all of it fits in what is left of the speech budget, the first sending too. Before, the first sending only needed some budget left. A clip that does not fit goes to the server's own model where it is installed, and is otherwise turned away as over the limit.
+
+**Unusable replies.** A transcript reply that says it worked but has no transcript is now a failure everywhere, so the clip is kept to send again. It used to count as nothing said, and a clip held on the phone was then deleted. `/api/transcribe` answers it with `502 stt_unreachable`, and the phone treats such a reply as one to send again later.
+
+`/api/transcribe` and the two-step path are otherwise unchanged. They are the fallback, and what an older server or one without Sarvam gets.
 
 **Warm-up: `POST /api/warm`.** When the mic starts for a visit (consent given, mic tapped, or Try it), the phone sends this once and does not wait for it. The server answers at once. It goes ahead at most once a minute for each visitor, whatever the phone sends, and the hourly usage line counts warm-ups. When it goes ahead, the server:
 - sends Sarvam a request with no audio. This opens the connection; Sarvam turns the request away and charges nothing.
@@ -289,3 +297,10 @@ After the review fixes, on main with the lean format, one smoke visit through th
 | 5 | Sarvam | The visit's turns: 44 seconds of audio | about ₹0.37 |
 
 Round 2 with the fixes: **about $4.15 of Claude** and **about ₹3.37 of Sarvam**.
+
+After the last review round, which made the server fetch words only for a clip that is one turn of 3 seconds or more and added the retry of blank words, one more smoke visit:
+- First answers: short (cold) 2.05 s, long 1.41 s, number 2.42 s, two voices 3.75 s.
+- The two-voice clip went the old way, two turns sent by the phone, and no turn was paid for twice.
+- It cost 4 stretches and a warm-up (about $0.25) and 44 seconds of audio (about ₹0.37).
+
+Round 2 in all: **about $4.40 of Claude** and **about ₹3.74 of Sarvam**.

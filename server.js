@@ -6,10 +6,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { extractChanges, describeError, hasKey, warmUp } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
-import { hasVoiceprints, turnsOf, piecesOf } from './src/voiceprint.js';
+import { hasVoiceprints, turnsOf, piecesForWords } from './src/voiceprint.js';
 import { createLimits, capsFromEnv, clipSeconds, createRate, createTally, speechRoom } from './src/limits.js';
 import { hasLocalSpeech, transcribeLocally } from './src/speech.js';
-import { toSarvam, openSarvam, addWords, usable } from './src/sarvam.js';
+import { toSarvam, openSarvam, addWords, usable, blank, BLANK_AGAIN_MS } from './src/sarvam.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
@@ -72,14 +72,14 @@ function chargeSpeech(visitor, seconds) {
 
 // A clip in; its turns, each with a voiceprint, out. Open models on this
 // server do it, so it needs no key and the audio goes nowhere else.
-// With ?words=1, each turn also goes to Sarvam from here, a few at a time, and comes back with
-// its words as `text` and the language Sarvam heard as `language`. The phone then uploads a
-// clip once instead of twice: before, it waited for the turns and sent the same audio again,
-// turn by turn, to /api/transcribe. Each turn counts as one request to /api/transcribe against
-// the visitor's speed limit, and goes only if all of it fits in the speech budget, which it is
-// counted against before it goes. A turn whose words could not be fetched (Sarvam failing, no
-// room left) comes back without them, and the phone sends it to /api/transcribe, which sends
-// again, keeps the clip or says the budget is used up, as before.
+// With ?words=1, a clip that is one turn of 3 seconds or more also goes to Sarvam from here,
+// and the turn comes back with its words as `text` and the language Sarvam heard as `language`
+// (piecesForWords: only where the phone is sure to use them). The phone then uploads that clip
+// once instead of twice: before, it waited for the turns and sent the same audio again to
+// /api/transcribe. The turn counts as one request to /api/transcribe against the visitor's
+// speed limit, and goes only if all of it fits in the speech budget, which it is counted
+// against before it goes. A turn whose words could not be fetched (Sarvam failing, no room
+// left) comes back without them, and the phone sends it to /api/transcribe, as before.
 app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
   if (!hasVoiceprints()) return res.status(503).json({ error: 'no_voiceprints', message: 'The voiceprint models are not installed.' });
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
@@ -92,7 +92,7 @@ app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*
   }
   if (req.query.words === '1' && SARVAM_KEY) {
     const room = speechRoom({ limits, rate: rate.transcribe, visitor: req.ip, charge: (seconds) => chargeSpeech(req.ip, seconds) });
-    await addWords(turns, piecesOf(req.body, turns), SARVAM_KEY, room);
+    await addWords(turns, piecesForWords(req.body, turns), SARVAM_KEY, room);
   }
   res.json({ turns });
 });
@@ -122,10 +122,12 @@ const sarvamBusy = (reply, data) => [429, 500, 502, 503].includes(reply.status) 
 const SARVAM_MAX_WAIT_MS = 3000; // a longer wait asked for is left to the app, which keeps the clip
 
 // Audio in, transcript out: through Sarvam speech-to-text, or through this server's own
-// model when there is no Sarvam key or its budget is used up.
+// model when there is no Sarvam key or the clip does not fit in what is left of its budget.
 app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
-  if (!SARVAM_KEY || !limits.allows('speech', req.ip)) {
+  const seconds = clipSeconds(req.body, req.get('content-type'));
+  // Like every sending to Sarvam, the first goes only if all of the clip fits in the budget.
+  if (!SARVAM_KEY || !limits.fits('speech', req.ip, seconds)) {
     // Telling voices apart from an introduction is Sarvam's, so that request is turned away here too.
     if (!hasLocalSpeech() || Number(req.query.intro) > 0) {
       if (SARVAM_KEY) tally.add('overBudget', req.ip);
@@ -142,7 +144,6 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
         : res.status(502).json({ error: 'stt_failed', message: 'Speech recognition failed.' });
     }
   }
-  const seconds = clipSeconds(req.body, req.get('content-type'));
   const charge = () => chargeSpeech(req.ip, seconds);
   charge();
 
@@ -171,6 +172,14 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
     if (sarvamBusy(reply, data) && wait <= SARVAM_MAX_WAIT_MS) {
       await delay(wait);
       // Only if the whole clip still fits in the speech budget: a clip sent again counts like any other.
+      if (limits.fits('speech', req.ip, seconds)) {
+        charge();
+        ({ reply, data } = await send());
+      }
+    }
+    // Words that come back blank get one more try a second later (see `blank` in src/sarvam.js).
+    if (usable(reply, data) && blank(data)) {
+      await delay(BLANK_AGAIN_MS);
       if (limits.fits('speech', req.ip, seconds)) {
         charge();
         ({ reply, data } = await send());

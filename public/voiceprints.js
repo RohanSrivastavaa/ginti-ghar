@@ -133,6 +133,18 @@ export function wordsHeard(heard, known, short) {
   return { text, language: seconds < short ? null : language || null };
 }
 
+// The turns in a reply from /api/voiceprint, or null when it is not a reply that can be used:
+// a list of turns (perhaps empty), each with its start, end and length in seconds and a
+// voiceprint (a list of numbers, or null), and, where the server sent them, its words as text
+// and the language Sarvam heard.
+export function turnsIn(data) {
+  const fine = (turn) => Number.isFinite(turn?.start) && Number.isFinite(turn.end) && turn.end > turn.start && Number.isFinite(turn.seconds)
+    && (turn.print === null || (Array.isArray(turn.print) && turn.print.every(Number.isFinite)))
+    && (!('text' in turn) || typeof turn.text === 'string')
+    && (!('language' in turn) || turn.language === null || typeof turn.language === 'string');
+  return Array.isArray(data?.turns) && data.turns.every(fine) ? data.turns : null;
+}
+
 // The words in a reply from /api/transcribe, or null when the reply cannot be used. A reply
 // that says it worked but carries no transcript is a failure, so its clip is kept, not dropped.
 export const transcriptOf = (reply, data) => (reply.ok && typeof data?.transcript === 'string' ? data.transcript : null);

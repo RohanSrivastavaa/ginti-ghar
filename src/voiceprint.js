@@ -100,6 +100,7 @@ export function turnsOf(wav) {
 }
 
 const PAD_SECONDS = 0.15; // a little sound either side of a turn, so no word is clipped
+const SHORT_SECONDS = 3;  // the phone sends a turn shorter than this naming its voice's language (public/app.js)
 
 // The turns of a clip (from turnsOf) that are sent for their words, each as a WAV file of its
 // own: the same samples, padded the same way, with the same header, that the phone sends for
@@ -132,4 +133,16 @@ export function piecesOf(wav, turns) {
     pieces.push({ index, wav: Buffer.concat([header, sound]) });
   });
   return pieces;
+}
+
+// The pieces whose words the server fetches itself (/api/voiceprint?words=1): only those the
+// phone is sure to use as they are. That is a clip that is one turn, apart from turns inside
+// it, of SHORT_SECONDS or more. Whoever's voice it is, the phone then sends that one turn as it
+// is, naming no language, which is exactly what the server sent. A clip of several turns, or a
+// short one, is left to the phone, which may join turns by voice or name a language.
+export function piecesForWords(wav, turns) {
+  const pieces = piecesOf(wav, turns);
+  if (pieces.length !== 1) return [];
+  const turn = turns[pieces[0].index];
+  return turn.end - turn.start >= SHORT_SECONDS ? pieces : [];
 }

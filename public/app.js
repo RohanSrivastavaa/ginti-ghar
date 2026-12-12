@@ -3,7 +3,7 @@ import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
-import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcriptOf, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcriptOf, turnsIn, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
 import { addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from './quick.js';
@@ -1493,6 +1493,10 @@ function listenWithBrowser() {
 const PAD_SECONDS = 0.15; // a little sound either side of a turn, so no word is clipped
 const SHORT_SECONDS = 3;  // a turn shorter than this is sent with the language its voice spoke before
 
+// A clip of a visit that has changed since it was recorded: nothing more of it is sent, and it
+// is not taken as heard either, so a clip waiting on the phone stays there.
+const visitChanged = () => Object.assign(new Error(t('noServer')), { later: true });
+
 // A clip as turns, each with the words (from Sarvam) and whose voice it is (from the
 // voiceprints kept for this visit). Gives null when the voices could not be read, or no
 // turn was found in the clip, and fails like transcribe() when the words could not be fetched.
@@ -1507,22 +1511,23 @@ async function byVoiceprint(clip) {
   const turnsOf = async (path) => {
     try {
       const reply = await fetch(path, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: timeout(SPEECH_MS) });
-      return reply.ok ? await reply.json() : null;
+      return reply.ok ? turnsIn(await reply.json()) : null;
     } catch {
       return null;
     }
   };
   // Where the server offers it, the words of each turn come back with the turns, so the clip
-  // goes up once. If that fails or takes too long, the clip goes up for its turns alone and
-  // each turn for its words, as before.
-  const cut = (state.config.voiceWords && (await turnsOf('/api/voiceprint?words=1'))) || (await turnsOf('/api/voiceprint'));
-  if (!cut) return null;
-  if (run !== visitRun) return []; // the visit changed meanwhile: its voices must not join the next visit's
+  // goes up once. If that fails, takes too long or cannot be read, the clip goes up for its
+  // turns alone and each turn for its words, as before.
+  let cut = state.config.voiceWords ? await turnsOf('/api/voiceprint?words=1') : null;
+  if (run !== visitRun) throw visitChanged(); // its voices must not join the next visit's either
+  cut ||= await turnsOf('/api/voiceprint');
+  if (run !== visitRun) throw visitChanged();
   // The turn cutter found nobody, as it can in a cough or in soft talk: the clip is heard whole instead.
-  if (!cut.turns?.length) return null;
-  const who = cut.turns.map((turn) => recognise(state.voices, turn));
+  if (!cut?.length) return null;
+  const who = cut.map((turn) => recognise(state.voices, turn));
   // Turns by the same person that follow one another are sent for their words as one.
-  const turns = joinTurns(cut.turns, who);
+  const turns = joinTurns(cut, who);
   // Each turn goes with the language its voice was known to speak before this clip.
   const known = turns.map((turn) => state.voices[turn.voice]?.language);
   const words = await Promise.all(turns.map(async (turn, i) => {
@@ -1541,6 +1546,7 @@ async function byVoiceprint(clip) {
     const to = Math.min(samples.length, Math.round((turn.end + PAD_SECONDS) * RATE));
     let reply;
     let data;
+    if (run !== visitRun) throw visitChanged();
     try {
       reply = await fetch('/api/transcribe' + hint, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples.subarray(from, to)]), signal: timeout(SPEECH_MS) });
       data = await reply.json();
@@ -1562,12 +1568,14 @@ async function byVoiceprint(clip) {
 // true when there was no connection to do it with (try again another time), and
 // false when the speech service would not take the clip (it never will).
 async function transcribe(clip, first) {
+  const run = visitRun;
   if (first) state.firstClip = clip;
   if (!state.filling) setStage('heard');
   // Where the server can tell voices apart by itself, it cuts the clip into turns and each
   // person keeps one voice for the whole visit. If that step fails, the older way below runs.
   const pieces = state.config.voice ? await byVoiceprint(clip) : null;
   if (pieces) return pieces;
+  if (run !== visitRun) throw visitChanged();
   // Telling voices apart goes through Sarvam's slow batch service (about 6 seconds),
   // so it runs alongside the quick transcript instead of before it. The sheet fills
   // from the quick one; the voices arrive later and confirm who said what.

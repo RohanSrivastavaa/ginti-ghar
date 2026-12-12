@@ -369,8 +369,60 @@ test('When Sarvam asks for a wait of more than a few seconds, the app is told to
 // Half a second of speech counts as 0.5 s against the speech budget, and a cap is given in minutes.
 test('When Sarvam is busy and the speech budget has no room for the clip again, it is not sent again.', async (t) => {
   const sarvam = await startSarvam(t, [{ status: 503, body: sarvamError('internal_server_error') }, heardWords]);
-  const request = await startServer(t, '0', null, sarvam.url, { VISITOR_SPEECH_MINUTES: String(0.3 / 60) });
+  // 0.6 s: room for the 0.5 s clip once, not twice.
+  const request = await startServer(t, '0', null, sarvam.url, { VISITOR_SPEECH_MINUTES: String(0.6 / 60) });
   await assertError(await request('/api/transcribe', clip), 503, 'stt_unreachable');
+  assert.equal(sarvam.requests.length, 1);
+});
+
+test('A clip that does not wholly fit in what is left of the speech budget is not sent to Sarvam at all.', async (t) => {
+  const sarvam = await startSarvam(t, [heardWords]);
+  // 0.4 s left, a 0.5 s clip.
+  const request = await startServer(t, '0', null, sarvam.url, { VISITOR_SPEECH_MINUTES: String(0.4 / 60) });
+  const response = await request('/api/transcribe', clip);
+  await response.body?.cancel();
+  // Turned away, or read by this server's own model where it is installed: never Sarvam.
+  assert.ok([200, 429].includes(response.status));
+  assert.equal(sarvam.requests.length, 0);
+});
+
+const blankWords = { status: 200, body: { transcript: ' ', language_code: 'hi-IN' } };
+
+test('Words that come back blank are fetched once more about a second later, and the second answer stands.', async (t) => {
+  const sarvam = await startSarvam(t, [blankWords, heardWords]);
+  const request = await startServer(t, '0', null, sarvam.url);
+  const response = await request('/api/transcribe', clip);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).transcript, heardWords.body.transcript);
+  assert.equal(sarvam.requests.length, 2);
+  assert.ok(sarvam.requests[1] - sarvam.requests[0] >= 950);
+});
+
+test('Words blank twice mean nothing was said, so a blank clip holds up the clips after it for about two seconds at most.', async (t) => {
+  const sarvam = await startSarvam(t, [blankWords, blankWords, heardWords]);
+  const request = await startServer(t, '0', null, sarvam.url);
+  const started = Date.now();
+  const response = await request('/api/transcribe', clip);
+  const took = Date.now() - started;
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).transcript, ' ');
+  assert.equal(sarvam.requests.length, 2); // never a third time
+  assert.ok(took >= 950 && took < 2500, `took ${took} ms`);
+});
+
+test('Words blank once and then a failure keep the clip on the phone to send again later.', async (t) => {
+  const sarvam = await startSarvam(t, [blankWords, { status: 503, body: sarvamError('internal_server_error') }]);
+  const request = await startServer(t, '0', null, sarvam.url);
+  await assertError(await request('/api/transcribe', clip), 503, 'stt_unreachable');
+  assert.equal(sarvam.requests.length, 2);
+});
+
+test('Blank words are not fetched again when the speech budget has no room for the clip a second time.', async (t) => {
+  const sarvam = await startSarvam(t, [blankWords, heardWords]);
+  const request = await startServer(t, '0', null, sarvam.url, { VISITOR_SPEECH_MINUTES: String(0.6 / 60) });
+  const response = await request('/api/transcribe', clip);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).transcript, ' ');
   assert.equal(sarvam.requests.length, 1);
 });
 
@@ -478,7 +530,7 @@ const claudeMessage = (text) => ({ id: 'msg_made_up', type: 'message', role: 'as
 test('Requests to Claude and to Sarvam more than four seconds apart go over the connection already open.', async (t) => {
   // Node's own fetch closes a connection that has been idle for 4 seconds.
   const claude = await startCounting(t, claudeMessage(JSON.stringify({ updates: [], enumerator_name: null, turns: [], speakers: [], remove_ids: [] })));
-  const sarvam = await startCounting(t, { transcript: '', language_code: 'hi-IN' });
+  const sarvam = await startCounting(t, { transcript: 'हाँ', language_code: 'hi-IN' });
   const request = await startServer(t, '0', claude.url, sarvam.url);
   await request('/api/warm', warm);
   await until(() => claude.requests === 1 && sarvam.requests === 1, 'the warm-up did not reach Claude and Sarvam');

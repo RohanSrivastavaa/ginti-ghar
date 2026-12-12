@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { piecesOf } from '../src/voiceprint.js';
+import vm from 'node:vm';
+import { piecesOf, piecesForWords } from '../src/voiceprint.js';
 import { addWords } from '../src/sarvam.js';
-import { joinTurns, wordsHeard, transcriptOf } from '../public/voiceprints.js';
+import { recognise, labelOf, joinTurns, wordsHeard, transcriptOf, turnsIn } from '../public/voiceprints.js';
 
 const RATE = 16000;
 const PAD_SECONDS = 0.15;
@@ -204,4 +206,115 @@ test('A transcript reply that says it worked but carries no transcript is a fail
   assert.equal(transcriptOf({ ok: true }, { transcript: 42 }), null);
   assert.equal(transcriptOf({ ok: true }, null), null);
   assert.equal(transcriptOf({ ok: false }, { transcript: 'मेरा नाम रवि है' }), null);
+});
+
+test('The server fetches words itself only for a clip that is one turn of three seconds or more, which the phone always uses as it is.', () => {
+  const sound = phoneWav(Float32Array.from({ length: 8 * RATE }, (_, i) => Math.sin(i / 9) / 2));
+  assert.deepEqual(piecesForWords(sound, [{ start: 0.1, end: 3.5 }]).map((piece) => piece.index), [0]);
+  assert.deepEqual(piecesForWords(sound, [{ start: 0.1, end: 5 }, { start: 1, end: 2 }]).map((piece) => piece.index), [0]); // a turn inside it changes nothing
+  assert.deepEqual(piecesForWords(sound, [{ start: 0.1, end: 2.9 }]), []); // short: the phone may name its voice's language
+  assert.deepEqual(piecesForWords(sound, [{ start: 0.1, end: 3.5 }, { start: 4, end: 7.5 }]), []); // two turns: the phone may join them
+});
+
+test('A turn whose words come back blank is fetched once more about a second later, and blank twice means nothing was said.', async (t) => {
+  const one = [{ start: 0.1, end: 3.5 }];
+  const pieces = piecesOf(phoneWav(Float32Array.from({ length: 4 * RATE }, (_, i) => Math.sin(i / 9) / 2)), one);
+  let answers = [{ transcript: '', language_code: 'hi-IN' }, { transcript: 'हाँ जी', language_code: 'hi-IN' }];
+  const sarvam = standIn(t, () => ({ status: 200, body: answers.shift() }));
+  const times = [];
+  const room = () => times.push(Date.now()) > 0;
+  assert.deepEqual(await addWords(structuredClone(one), pieces, 'made-up-key', room), [{ ...one[0], text: 'हाँ जी', language: 'hi-IN' }]);
+  assert.equal(sarvam.sent.length, 2);
+  assert.ok(times[1] - times[0] >= 950); // counted again before the second sending
+
+  answers = [{ transcript: ' ', language_code: null }, { transcript: '', language_code: null }, { transcript: 'never sent' }];
+  assert.deepEqual(await addWords(structuredClone(one), pieces, 'made-up-key', () => true), [{ ...one[0], text: '', language: null }]);
+  assert.equal(sarvam.sent.length, 4);
+
+  // No room for the second sending: the turn is left for the phone.
+  answers = [{ transcript: '', language_code: null }];
+  let tries = 0;
+  assert.deepEqual(await addWords(structuredClone(one), pieces, 'made-up-key', () => (tries += 1) === 1), one);
+  assert.equal(sarvam.sent.length, 5);
+});
+
+test('A reply from /api/voiceprint is used only when it is a list of turns with times, lengths, voiceprints and, if any, words as text.', () => {
+  const turn = { start: 0.05, end: 4.5, seconds: 4.45, print: [0.1, 0.2] };
+  assert.deepEqual(turnsIn({ turns: [turn] }), [turn]);
+  assert.deepEqual(turnsIn({ turns: [{ ...turn, print: null, text: 'haan', language: null }] }), [{ ...turn, print: null, text: 'haan', language: null }]);
+  assert.deepEqual(turnsIn({ turns: [] }), []); // nobody found is a reply too
+  for (const bad of [null, {}, { turns: 'nonsense' }, { turns: [null] }, { turns: [{ ...turn, start: '0' }] }, { turns: [{ ...turn, end: 0 }] },
+    { turns: [{ ...turn, seconds: undefined }] }, { turns: [{ ...turn, print: 'x' }] }, { turns: [{ ...turn, print: [NaN] }] }, { turns: [{ ...turn, text: 7 }] }, { turns: [{ ...turn, language: 3 }] }]) {
+    assert.equal(turnsIn(bad), null, JSON.stringify(bad));
+  }
+});
+
+// The clip path of public/app.js (byVoiceprint and transcribe), run with a stand-in for fetch.
+// `answer(path)` gives each request's reply, as { status, body }, or throws as a network failure
+// would. `during(path)` runs while a request is out, so a test can change the visit then.
+function clipPath({ answer, during = () => {}, voiceWords = true }) {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf('const PAD_SECONDS = 0.15;'), src.indexOf('// A clip that has just been recorded.'));
+  const sent = [];
+  const ctx = {
+    visitRun: 1,
+    state: { config: { voice: true, voiceWords, stt: true }, voices: [], filling: true },
+    RATE,
+    SPEECH_MS: 60000,
+    timeout: () => undefined,
+    toSamples: async () => new Float32Array(5 * RATE),
+    toWav: () => 'a WAV file',
+    setStage: () => {},
+    t: (key) => key,
+    transcribeWithVoices: async () => null,
+    recognise, labelOf, joinTurns, wordsHeard, transcriptOf, turnsIn,
+    fetch: async (path) => {
+      sent.push(path);
+      await during(path);
+      const { status, body } = answer(path);
+      return { ok: status < 300, status, json: async () => body };
+    },
+  };
+  vm.runInNewContext(`${code}\nthis.transcribe = transcribe;`, ctx);
+  return { ctx, sent, transcribe: () => ctx.transcribe(new Blob(['a recorded clip'], { type: 'audio/webm' }), false) };
+}
+const oneTurn = { start: 0.05, end: 4.5, seconds: 4.45, print: [1, 0, 0] };
+const heardAgain = { status: 200, body: { transcript: 'मेरा नाम रवि है', language: 'hi-IN' } };
+
+test('Words that came back with the turns are used, and nothing more is sent.', async () => {
+  const path = clipPath({ answer: () => ({ status: 200, body: { turns: [{ ...oneTurn, text: 'मेरा नाम रवि है', language: 'hi-IN' }] } }) });
+  const said = await path.transcribe();
+  assert.deepEqual(path.sent, ['/api/voiceprint?words=1']);
+  assert.equal(said[0].text, 'मेरा नाम रवि है');
+});
+
+for (const [why, combined] of [
+  ['cannot be read', () => ({ status: 200, body: { turns: [{ start: 'soon' }] } })],
+  ['fails', () => ({ status: 500, body: { error: 'made-up' } })],
+  ['runs out of time', () => { throw new DOMException('The operation timed out.', 'TimeoutError'); }],
+]) {
+  test(`When the combined reply ${why}, the clip goes up for its turns alone and each turn for its words, keeping the voices.`, async () => {
+    const path = clipPath({ answer: (p) => (p === '/api/voiceprint?words=1' ? combined() : p === '/api/voiceprint' ? { status: 200, body: { turns: [oneTurn] } } : heardAgain) });
+    const said = await path.transcribe();
+    assert.deepEqual(path.sent, ['/api/voiceprint?words=1', '/api/voiceprint', '/api/transcribe']);
+    assert.equal(said[0].text, 'मेरा नाम रवि है');
+    assert.equal(said[0].speaker, 0); // heard in a voice, not as a whole clip without voices
+  });
+}
+
+for (const [when, changing] of [['combined request', '/api/voiceprint?words=1'], ['request for the turns alone', '/api/voiceprint']]) {
+  test(`A clip whose visit changed during the ${when} sends nothing more and stays held, not taken as heard.`, async () => {
+    const path = clipPath({
+      answer: (p) => (p === '/api/voiceprint?words=1' ? { status: 500, body: {} } : p === '/api/voiceprint' ? { status: 500, body: {} } : heardAgain),
+      during: (p) => { if (p === changing) path.ctx.visitRun += 1; },
+    });
+    await assert.rejects(path.transcribe(), (error) => error.later === true);
+    assert.deepEqual(path.sent, changing === '/api/voiceprint' ? ['/api/voiceprint?words=1', '/api/voiceprint'] : ['/api/voiceprint?words=1']);
+  });
+}
+
+test('A transcript reply that says it worked but has no transcript fails as one to send again later, so a held clip is kept.', async () => {
+  const path = clipPath({ voiceWords: false, answer: (p) => (p === '/api/voiceprint' ? { status: 200, body: { turns: [oneTurn] } } : { status: 200, body: {} }) });
+  await assert.rejects(path.transcribe(), (error) => error.later === true);
+  assert.deepEqual(path.sent, ['/api/voiceprint', '/api/transcribe']);
 });
