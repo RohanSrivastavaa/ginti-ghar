@@ -32,6 +32,12 @@ const RUN_MS = { quick: 20000, live: 45000 };
 const REQUEST_MS = 5000;
 const CLAUDE_MS = 30000; // most calls take under 5 s; the slowest in the lab took 39 s
 const SPEECH_MS = 20000; // the server gives Sarvam 25 s
+// Where --live times the trip from this laptop to each provider. Only the tests point these
+// elsewhere, at stand-ins on this machine, so that no test reaches the internet.
+const PROVIDERS = [
+  ['Claude\'s API', process.env.PREFLIGHT_CLAUDE_API || 'https://api.anthropic.com/'],
+  ['Sarvam\'s API', process.env.PREFLIGHT_SARVAM_API || 'https://api.sarvam.ai/'],
+];
 
 // What the main page imports before it can show anything.
 const PAGE_FILES = ['app.js', 'schema.js', 'i18n.js', 'demo.js', 'voiceprints.js', 'style.css', 'vendor/qrcode.mjs'];
@@ -254,7 +260,8 @@ const CLAUDE_TROUBLE = {
   '429 too_fast': ['too many requests from this laptop this minute', AGAIN],
   '401 extract_failed': ['the Claude key was turned down', `Check the key is the current one. ${RESTART}`],
   '429 extract_failed': ['Claude is busy', AGAIN],
-  '504 extract_failed': ['the server could not reach Claude', 'Check the server\'s internet connection, then run this again.'],
+  // Either the server could not reach Claude, or Claude took too long: both are 504.
+  '504 extract_failed': ['Claude did not answer in time', `${AGAIN} If it repeats, check the server's internet connection.`],
   '502 extract_failed': ['Claude answered with an error', `${AGAIN} If it repeats, check CLAUDE_MODEL in .env.`],
 };
 const SPEECH_TROUBLE = {
@@ -263,6 +270,8 @@ const SPEECH_TROUBLE = {
   '429 too_fast': ['too many requests from this laptop this minute', AGAIN],
   '502 stt_failed': ['Sarvam turned the clip down', `Check the Sarvam key is the current one. ${RESTART}`],
   '502 stt_unreachable': ['the server could not reach Sarvam', 'Check the server\'s internet connection, then run this again.'],
+  // Sarvam was busy or failing, and the server's second try failed too.
+  '503 stt_unreachable': ['Sarvam is busy, and turned the clip away twice', AGAIN],
 };
 function failedCall(name, reply, table) {
   const known = table[`${reply.status} ${parsed(reply)?.error}`];
@@ -319,7 +328,7 @@ if (page.up) {
   show(await checkServerTrip());
   if (live) {
     // Side by side, so the slowest sets the time; each is shown once those above it are.
-    const checks = [checkClaude(config), checkSpeech(config), checkProviderTrip('Claude\'s API', 'https://api.anthropic.com/'), checkProviderTrip('Sarvam\'s API', 'https://api.sarvam.ai/')];
+    const checks = [checkClaude(config), checkSpeech(config), ...PROVIDERS.map(([name, url]) => checkProviderTrip(name, url))];
     for (const check of checks) show(await check);
   }
   // The server keeps its budgets to itself; /api/config only names a key whose budget is used up (above).
