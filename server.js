@@ -266,8 +266,9 @@ async function streamChanges(stretch, res, gone) {
 // against the speech budgets and passed on to Sarvam's real-time speech to text, so the key stays
 // here. What Sarvam hears comes back as { event: 'partial', utterance, text } while someone talks
 // and { event: 'final', utterance, text, language, start, end } once they stop, `start` and `end`
-// being where in this socket's audio the final lies, in seconds. The phone ends with { event: 'end' }:
-// the last words come, then the socket closes. A failure is { event: 'error', error, message,
+// being where in this socket's audio the final lies, in seconds. The phone says where a sentence ends
+// with { event: 'flush' }, at the pauses it hears itself (see `endpointing` below). It ends with
+// { event: 'end' }: the last words come, then the socket closes. A failure is { event: 'error', error, message,
 // retry } before the close; `retry` false means opening the socket again cannot help.
 // Nothing said is kept or logged.
 const LIVE_URL = 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
@@ -404,14 +405,17 @@ function liveWords(phone, visitor, language) {
   liveOpen.set(visitor, (liveOpen.get(visitor) || 0) + 1);
 
   // As the clip path asks: words in the script they were said in, English words in English.
-  // Partials come sooner with `fast` than `balanced`, and a final comes after half a second of
-  // quiet, the pause that ends a clip in app.js, not Sarvam's usual second (see docs/live.md).
+  // Partials come sooner with `fast` than `balanced`. Where a sentence ends is the phone's to say,
+  // at the same pauses that end its clips (docs/live.md): Sarvam's own ear did not end a long reply
+  // at its short pauses, so every answer in it waited for the end, and its `flush` works only with
+  // endpointing=manual. The server opens a turn at the start, ends it and opens the next at each
+  // flush, and ends the last at the end.
   const query = new URLSearchParams({
     language_code: LIVE_LANGUAGES.has(language) ? language : 'auto',
     model: 'saaras:v4',
     mode: 'codemix',
     stream_type: 'fast',
-    silence_duration_ms: '500',
+    endpointing: 'manual',
     return_timestamps: 'true', // gives `end`, so the phone knows which of its audio a final covers
     sample_rate: '16000',
     encoding: 'linear16',
@@ -431,8 +435,13 @@ function liveWords(phone, visitor, language) {
       waitForAudio(); // held back, it is not idle
     }
   }, LIVE_WATCH_MS);
+  const toSarvam = (...events) => { for (const event of events) sarvam.send(JSON.stringify({ event })); };
+  // A flush ends a sentence only when audio came since the last: the phone's marks stand as it
+  // sends them, a burst of them sent again on a new socket included, and an empty one is let pass.
+  let sinceFlush = 0;
   sarvam.addEventListener('open', () => {
     clearTimeout(opening);
+    toSarvam('speech_start');
     tell({ event: 'ready' });
   });
   sarvam.addEventListener('message', ({ data }) => {
@@ -460,10 +469,15 @@ function liveWords(phone, visitor, language) {
       } catch {
         return;
       }
-      if (said?.event !== 'end' || ending) return;
+      if (ending) return;
+      if (sarvam.readyState !== WebSocket.OPEN) return said?.event === 'end' && finish();
+      if (said?.event === 'flush' && sinceFlush > 0) {
+        sinceFlush = 0;
+        toSarvam('flush', 'speech_start');
+      }
+      if (said?.event !== 'end') return;
       ending = true;
-      if (sarvam.readyState !== WebSocket.OPEN) return finish();
-      sarvam.send(JSON.stringify({ event: 'end' }));
+      toSarvam('speech_end', 'end');
       clearTimeout(idle);
       idle = setTimeout(() => finish(), LIVE_END_MS);
       return;
@@ -479,6 +493,7 @@ function liveWords(phone, visitor, language) {
     liveLimits.spend('speech', visitor, seconds);
     sarvam.send(JSON.stringify({ event: 'audio_input', audio: data.toString('base64') }));
     sent += seconds;
+    sinceFlush += data.length;
     if (sarvam.bufferedAmount > LIVE_QUEUE_BYTES) phone.pause();
     waitForAudio();
   });

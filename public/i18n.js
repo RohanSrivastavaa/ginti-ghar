@@ -206,6 +206,7 @@ const UI = {
   micTapAgain: 'The phone could not start listening. Tap the mic again.',
   typeNumber: 'Type the age as a number, such as 30.',
   clipLeftOut: 'Part of the conversation could not be turned into text in time and was left out.',
+  liveStopped: 'Live words stopped. The words now come after each pause, as usual, and nothing said is lost.',
   noServer: 'Could not reach the server.',
   slowNet: 'The connection is slow. Still working on it.',
   badLink: 'This shared link is damaged. Ask for the code again.',
