@@ -386,15 +386,44 @@ export function setShown(person, key, lang, text) {
   else delete person.shown;
 }
 
-// Answers the app was not sure of are listed by field in person.review, and show
-// in red until the enumerator has checked them.
-export const needsReview = (person, key) => Boolean(person.review?.includes(key));
+// The extraction and consistency checks share person.review. The learned check keeps
+// its own result so that either warning can come off independently.
+export const hasBaselineReview = (person, key) => Boolean(person.review?.includes(key));
+export const isConfirmed = (person, key) => filled(person[key]) && person.confirmed?.[key] === person[key];
+export const scoredRiskOf = (person, key) => {
+  const score = person.risky?.[key];
+  return score?.value === person[key] ? score : undefined;
+};
+export const needsReview = (person, key) => hasBaselineReview(person, key)
+  || Boolean(scoredRiskOf(person, key)?.fact && !isConfirmed(person, key));
+
+export function reviewKeys(person) {
+  const keys = new Set(person.review);
+  for (const key of Object.keys(person.risky || {})) if (needsReview(person, key)) keys.add(key);
+  return [...keys];
+}
 
 export function setReview(person, key, on) {
   const rest = (person.review || []).filter((k) => k !== key);
-  if (on) rest.push(key);
+  if (on && !isConfirmed(person, key)) rest.push(key);
   if (rest.length) person.review = rest;
   else delete person.review;
+}
+
+// A person's confirmation applies to the value they saw, through later stretches of talk.
+export function confirmValue(person, key) {
+  if (filled(person[key])) person.confirmed = { ...person.confirmed, [key]: person[key] };
+  setReview(person, key, false);
+}
+
+export function forgetReviewState(person, key) {
+  for (const property of ['confirmed', 'risky']) {
+    if (!Object.hasOwn(person[property] || {}, key)) continue;
+    const rest = { ...person[property] };
+    delete rest[key];
+    if (Object.keys(rest).length) person[property] = rest;
+    else delete person[property];
+  }
 }
 
 // Every saved household as one spreadsheet file: a row per person, a column per answer.
@@ -482,8 +511,16 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
       const value = String(u[key]).trim();
       // `unsure` names the answers in this update that need checking. An answer said
       // again without doubt is no longer in question.
-      const doubted = Boolean(u.unsure?.includes(key));
-      if (target[key] === value && doubted === needsReview(target, key)) continue;
+      const same = target[key] === value;
+      const doubted = Boolean(u.unsure?.includes(key)) && !(same && isConfirmed(target, key));
+      // Once an extraction also doubts a clash-marked value, that doubt survives
+      // the clash going away.
+      const clash = target.clash?.[key];
+      if (same && doubted && clash?.added) {
+        target.clash = { ...target.clash, [key]: { ...clash, added: false } };
+      }
+      if (same && doubted === hasBaselineReview(target, key)) continue;
+      if (!same) forgetReviewState(target, key);
       target[key] = value;
       setReview(target, key, doubted);
       setShown(target, key, u.lang, u.shown?.[key]);
@@ -498,7 +535,7 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
 // An approval covers the answers the enumerator saw. A member whose answers or red marks
 // have changed since, from new talk or from a family link, needs approving again.
 export function keepApprovals(before, after) {
-  const answers = (p) => JSON.stringify([KEYS.map((key) => p[key] ?? ''), [...(p.review || [])].sort()]);
+  const answers = (p) => JSON.stringify([KEYS.map((key) => p[key] ?? ''), reviewKeys(p).sort()]);
   const seen = new Map(before.map((p) => [p.id, answers(p)]));
   for (const p of after) if (p.approved && seen.get(p.id) !== answers(p)) delete p.approved;
   return after;
@@ -514,7 +551,7 @@ export function linkFamily(persons) {
   const next = persons.map((p) => ({ ...p }));
   for (const p of next) {
     for (const [key, value] of Object.entries(p.linked || {})) {
-      const checked = value.red && !needsReview(p, key);
+      const checked = value.red && !hasBaselineReview(p, key);
       if (p[key] !== value.value || checked) continue;
       delete p[key];
       if (value.red) setReview(p, key, false);
@@ -537,8 +574,8 @@ export function linkFamily(persons) {
   if (spouse) {
     link(spouse, 'marital_status', 'currently married', false);
     link(head, 'marital_status', 'currently married', false);
-    link(spouse, 'spouse_name', nameOf(head), needsReview(head, 'name'));
-    link(head, 'spouse_name', nameOf(spouse), needsReview(spouse, 'name'));
+    link(spouse, 'spouse_name', nameOf(head), hasBaselineReview(head, 'name'));
+    link(head, 'spouse_name', nameOf(spouse), hasBaselineReview(spouse, 'name'));
   }
   const father = [head, spouse].find((p) => p?.sex === 'male');
   const mother = [head, spouse].find((p) => p?.sex === 'female');
@@ -682,17 +719,19 @@ export function markClashes(persons, today = new Date()) {
   const next = persons.map((p) => ({ ...p }));
   const found = crossChecks(next, today);
   for (const p of next) {
+    for (const key of Object.keys(p.confirmed || {})) if (!isConfirmed(p, key)) forgetReviewState(p, key);
     const mine = found.filter((f) => f.id === p.id);
     const clash = {};
     for (const [key, was] of Object.entries(p.clash || {})) {
       const still = mine.find((f) => f.key === key && f.rule === was.rule && f.sig === was.sig);
-      if (still) clash[key] = { ...was, ok: was.ok || !needsReview(p, key) };
+      if (still) clash[key] = { ...was, ok: was.ok || !hasBaselineReview(p, key) };
       // The answers agree now. If the red answer itself was said again, its own doubt already stands.
       else if (was.added && !was.ok && p[key] === was.value) setReview(p, key, false);
     }
     for (const f of mine) {
       if (clash[f.key]) continue; // one reason an answer is enough
-      clash[f.key] = { rule: f.rule, args: f.args, sig: f.sig, value: p[f.key], added: !needsReview(p, f.key) };
+      clash[f.key] = { rule: f.rule, args: f.args, sig: f.sig, value: p[f.key], added: !hasBaselineReview(p, f.key) };
+      if (isConfirmed(p, f.key)) clash[f.key].ok = true;
       setReview(p, f.key, true);
     }
     if (Object.keys(clash).length) p.clash = clash;
@@ -702,7 +741,7 @@ export function markClashes(persons, today = new Date()) {
 }
 
 // Why an answer is red for not agreeing with another, as { rule, args }, or null.
-export const clashOf = (person, key) => (needsReview(person, key) && person.clash?.[key] && !person.clash[key].ok ? person.clash[key] : null);
+export const clashOf = (person, key) => (hasBaselineReview(person, key) && person.clash?.[key] && !person.clash[key].ok ? person.clash[key] : null);
 
 // Spoken to the family in Hindi so they can confirm who was counted.
 export function readback(persons) {
@@ -721,7 +760,7 @@ async function through(bytes, stream) {
 }
 
 export async function encodeShare(persons) {
-  const rows = persons.map((p) => [...KEYS.map((k) => (k === 'aadhaar' ? maskAadhaar(p[k]) : p[k] ?? '')), p.review || [], p.shown || 0]); // the answers to check, and what was written for the screen, travel with the sheet
+  const rows = persons.map((p) => [...KEYS.map((k) => (k === 'aadhaar' ? maskAadhaar(p[k]) : p[k] ?? '')), reviewKeys(p), p.shown || 0]); // the answers to check, and what was written for the screen, travel with the sheet
   const bytes = await through(new TextEncoder().encode(JSON.stringify(rows)), new CompressionStream('deflate-raw'));
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);

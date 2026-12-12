@@ -1,10 +1,10 @@
-import { tidyHomes, FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+import { tidyHomes, FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
 import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber } from './voiceprints.js';
-import { markRisky, riskyOf } from './risk.js';
+import { markRisky, riskyOf, usable } from './risk.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -332,7 +332,7 @@ function openAnswer(personId, field) {
   const clash = clashOf(person, field.key);
   if (clash) box.append(el('p', 'clashnote', t(`c.${clash.rule}`, clash.args)));
   // So does an answer the learned check turned red (markRisks).
-  const risky = riskyOf(person, field.key, source);
+  const risky = riskyOf(person, field.key);
   if (risky) box.append(el('p', 'clashnote', `${t('r.risky')} ${t(`r.${risky.fact}`)}`));
   if (value && source?.byHand) box.append(el('small', '', t('answerByHand')));
   else if (value && source?.turns?.length) {
@@ -394,7 +394,8 @@ function workingOf(person, field, source) {
   if ('checkDigit' in checks) row(checks.checkDigit, t('w.checkDigit'));
   if (source.faint) row(false, t('w.clear'));
   row(!clashOf(person, field.key), t('w.agrees'));
-  if (riskModel) row(!source.risk, t('w.risk'));
+  const score = scoredRiskOf(person, field.key);
+  if (score) row(!score.fact, t('w.risk'));
   box.append(list);
   return box;
 }
@@ -421,12 +422,15 @@ function setAnswer(value) {
       return;
     }
   }
-  if (person && clean) person[key] = clean;
-  else if (person) delete person[key];
+  if (person) {
+    forgetReviewState(person, key);
+    if (clean) person[key] = clean;
+    else delete person[key];
+    confirmValue(person, key);
+  }
   // An answer cleared by hand stays empty: a family link does not fill it again (keepClears).
   if (person) person.cleared = clean ? person.cleared?.filter((k) => k !== key) : [...new Set([...(person.cleared || []), key])];
   if (person && !person.cleared?.length) delete person.cleared;
-  if (person) setReview(person, key, false);
   if (person) setShown(person, key); // what was typed is what shows
   (state.sources[personId] ||= {})[key] = { byHand: true };
   closeAnswer();
@@ -437,7 +441,7 @@ function setAnswer(value) {
 // The enumerator has checked an answer the app was unsure of, and it is right.
 function confirmAnswer() {
   const person = state.persons.find((p) => p.id === state.answer.personId);
-  if (person) setReview(person, state.answer.key, false);
+  if (person) confirmValue(person, state.answer.key);
   closeAnswer();
   recheck();
   render();
@@ -455,21 +459,18 @@ function recheck() {
 // (public/risk.js, docs/risk.md). Its weights come with the app. If they cannot be loaded,
 // nothing is scored and the app works as it did without it.
 let riskModel = null;
-fetch('/risk-weights.json').then((reply) => (reply.ok ? reply.json() : null)).then((model) => { riskModel = model; }).catch(() => {});
+fetch('/risk-weights.json').then((reply) => (reply.ok ? reply.json() : null)).then((model) => {
+  if (usable(model)) riskModel = model;
+}).catch(() => {});
 
-// Scores every answer heard in this visit again, turns the risky ones red, and keeps what the
-// model found beside where each answer came from. The sample household is only looked at.
+// Refreshes scores for answers heard in this visit. The sample household is only looked at.
 // A member approved before a new red mark needs approving again.
 function markRisks() {
   if (!riskModel || state.household?.showcase) return;
   const how = { engine: state.config.localSpeech ? 'local' : 'scribe', labels: state.voices.some((voice) => voice.role !== 'enumerator') };
   const heard = state.lines.map((line) => line.text || '').join(' ');
-  const { persons, risks } = markRisky(state.persons, { model: riskModel, heard, how, sourceOf: (person, key) => state.sources[person.id]?.[key] });
-  state.persons = keepApprovals(state.persons, persons);
-  for (const { id, key, risk } of risks) {
-    if (risk) state.sources[id][key].risk = risk;
-    else delete state.sources[id][key].risk;
-  }
+  const { persons } = markRisky(state.persons, { model: riskModel, heard, how, sourceOf: (person, key) => state.sources[person.id]?.[key] });
+  if (persons !== state.persons) state.persons = keepApprovals(state.persons, persons);
 }
 
 // Takes back what a family link filled into an answer the enumerator cleared by hand
@@ -542,7 +543,8 @@ function personCard(person, editable) {
   who.append(el('strong', '', shown(person, 'name') || t('newMember')), el('span', '', [person.age && t('years', { n: person.age }), shown(person, 'relation')].filter(Boolean).join(' · ')));
   const counts = el('div', 'counts');
   counts.append(el('span', 'count' + (done === required.length ? ' full' : ''), t('ofCount', { a: done, b: required.length })));
-  if (person.review?.length) counts.append(el('span', 'count review', t('toCheck', { n: person.review.length })));
+  const toCheck = reviewKeys(person).length;
+  if (toCheck) counts.append(el('span', 'count review', t('toCheck', { n: toCheck })));
   if (person.approved) counts.append(el('span', 'count full', t('approved')));
   summary.append(el('span', 'avatar', [...(shown(person, 'name') || '?')][0].toUpperCase()), who, counts);
   // While the card is folded, what was just heard about this person still shows.
@@ -695,7 +697,7 @@ function drawHomes() {
       el('strong', '', [home.house && t('houseLabel', { n: home.house }), (head && shown(head, 'name')) || t('noHead')].filter(Boolean).join(' · ')),
       el('span', '', t('peopleFilled', { a: home.persons.length, b: done, c: total })),
     );
-    const toCheck = home.persons.reduce((sum, p) => sum + (p.review?.length || 0), 0);
+    const toCheck = home.persons.reduce((sum, p) => sum + reviewKeys(p).length, 0);
     if (toCheck) open.append(el('span', 'tocheck', t('toCheck', { n: toCheck })));
     if (state.held[home.id]) open.append(el('span', 'waiting', t('heldWaiting', { n: state.held[home.id] })));
     open.addEventListener('click', () => openHousehold(home.id));
@@ -921,7 +923,7 @@ async function fill() {
     const reply = await fetch('/api/extract', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ persons: state.persons.map(({ cleared, ...person }) => person), context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch', show: lang === 'en' ? '' : LANGS.find(([code]) => code === lang)[2] }),
+      body: JSON.stringify({ persons: state.persons.map(({ cleared, confirmed, risky, ...person }) => person), context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch', show: lang === 'en' ? '' : LANGS.find(([code]) => code === lang)[2] }),
       signal: request.signal,
     }).catch(lost);
     const data = await reply.json().catch((error) => (['TimeoutError', 'AbortError'].includes(error.name) ? lost() : {}));
