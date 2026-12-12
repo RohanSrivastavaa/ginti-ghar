@@ -58,6 +58,7 @@ const UI = {
   demo1: 'Play a demo visit',
   demoPause: 'Pause the demo visit',
   demoResume: 'Carry on with the demo visit',
+  showcase: 'See every check on a sample household',
   guideStart: 'Try it: the phone asks, you answer',
   guideStop: 'Stop the questions',
   guideType: 'You can type your answers in the box below instead.',
