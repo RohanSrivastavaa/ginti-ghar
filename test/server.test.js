@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-async function startServer(t, requestsPerMinute = '0') {
+// Loaded into the server before it starts: its requests to Sarvam go to a stand-in on this
+// machine instead, named by SARVAM_STAND_IN.
+const toSarvamStandIn = `data:text/javascript,${encodeURIComponent("const sent = globalThis.fetch; globalThis.fetch = (url, init) => sent(String(url).replace('https://api.sarvam.ai', process.env.SARVAM_STAND_IN), init);")}`;
+
+async function startServer(t, requestsPerMinute = '0', claude = null, sarvam = null) {
   const reservation = createServer();
   reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening');
@@ -22,8 +27,12 @@ async function startServer(t, requestsPerMinute = '0') {
   delete env.SARVAM_API_KEY;
   // An inherited Node option can load an env file before server.js runs.
   delete env.NODE_OPTIONS;
+  // A stand-in for Claude on this machine, with a made-up key, when a test gives one.
+  if (claude) Object.assign(env, { ANTHROPIC_API_KEY: 'made-up-key', ANTHROPIC_BASE_URL: claude, CLAUDE_MODEL: 'claude-fable-5-2' });
+  // The same for Sarvam.
+  if (sarvam) Object.assign(env, { SARVAM_API_KEY: 'made-up-key', SARVAM_STAND_IN: sarvam });
 
-  const child = spawn(process.execPath, ['server.js'], {
+  const child = spawn(process.execPath, [...(sarvam ? ['--import', toSarvamStandIn] : []), 'server.js'], {
     cwd: root,
     env,
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -50,11 +59,13 @@ async function startServer(t, requestsPerMinute = '0') {
     }),
   ]);
 
-  return (path, options) => fetch(`http://127.0.0.1:${port}${path}`, {
+  const request = (path, options) => fetch(`http://127.0.0.1:${port}${path}`, {
     ...options,
     redirect: 'manual',
     signal: AbortSignal.timeout(5000),
   });
+  request.origin = `http://127.0.0.1:${port}`;
+  return request;
 }
 
 const emptyAudio = { method: 'POST', headers: { 'Content-Type': 'audio/wav' } };
@@ -122,4 +133,192 @@ test('A limit of two requests per minute rejects the third request to the same e
   await assertError(await request('/api/transcribe', emptyAudio), 400, 'no_audio');
   await assertError(await request('/api/transcribe', emptyAudio), 400, 'no_audio');
   await assertError(await request('/api/transcribe', emptyAudio), 429, 'too_fast');
+});
+
+// A stand-in for Claude's messages endpoint. It gives `reply` as Claude would: in one
+// piece, or as a stream of small pieces when asked to stream. The stream stops after the
+// first answer until `release` is called, so a test can see that answer arrive on its own.
+// With `refuse` set it turns every request away, as Claude does a key it does not know.
+async function startClaude(t, reply) {
+  const claude = { refuse: false, requests: [] };
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  claude.release = release;
+  const text = JSON.stringify(reply);
+  const firstAnswer = text.indexOf('}', text.indexOf('"set":[')) + 1;
+  const server = createHttpServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    body = JSON.parse(body);
+    claude.requests.push(body);
+    if (claude.refuse) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }));
+    }
+    const message = { id: 'msg_made_up', type: 'message', role: 'assistant', model: body.model, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } };
+    if (!body.stream) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ...message, content: [{ type: 'text', text }], stop_reason: 'end_turn' }));
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const event = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+    event('message_start', { message: { ...message, content: [], stop_reason: null } });
+    event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+    for (let at = 0; at < text.length; at += 9) {
+      if (at >= firstAnswer && at - 9 < firstAnswer) await held;
+      event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: text.slice(at, at + 9) } });
+    }
+    event('content_block_stop', { index: 0 });
+    event('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 10 } });
+    event('message_stop', {});
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { release(); server.closeAllConnections(); server.close(); });
+  claude.url = `http://127.0.0.1:${server.address().port}`;
+  return claude;
+}
+
+const said = (field, value, quote, sure = true) => ({ field, quote, value, shown: null, sure });
+const stretch = { persons: [], context: '', utterance: '[family] मेरा नाम रवि वर्मा है। मैं खेती करता हूँ।', enumerator: 'Asha Singh' };
+const claudeReply = {
+  enumerator_name: null,
+  turns: [{ who: 'family', voice: 'family', text: 'मेरा नाम रवि वर्मा है। मैं खेती करता हूँ।' }],
+  speakers: [],
+  updates: [{ id: null, set: [said('name', 'Ravi Verma', 'मेरा नाम रवि वर्मा है'), said('occupation', 'farmer', 'मैं खेती करता हूँ'), said('sex', 'man', 'मेरा नाम')] }],
+  remove_ids: [],
+};
+const asJson = (body) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+test('With ?stream=1, each checked answer arrives on its own line before the rest, and the last line is the plain reply.', async (t) => {
+  const claude = await startClaude(t, claudeReply);
+  const request = await startServer(t, '0', claude.url);
+
+  const plain = await request('/api/extract', asJson(stretch));
+  assert.equal(plain.status, 200);
+  assert.match(plain.headers.get('content-type'), /^application\/json/);
+  const plainBody = await plain.text();
+  assert.deepEqual(Object.keys(JSON.parse(plainBody)), ['enumerator_name', 'turns', 'speakers', 'updates', 'remove_ids', 'sent']);
+
+  const response = await request('/api/extract?stream=1', asJson(stretch));
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^application\/x-ndjson/);
+  const lines = [];
+  let rest = '';
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    rest += chunk;
+    while (rest.includes('\n')) {
+      lines.push(rest.slice(0, rest.indexOf('\n')));
+      rest = rest.slice(rest.indexOf('\n') + 1);
+      // Claude is still holding back the rest of its reply, so this line can only be the first answer.
+      if (lines.length === 1) claude.release();
+    }
+  }
+  assert.equal(rest, '');
+  assert.deepEqual(JSON.parse(lines[0]), { answer: { person: 0, update: { id: null, name: 'Ravi Verma', unsure: [], quotes: { name: 'मेरा नाम रवि वर्मा है' }, shown: {}, checks: { name: { sure: true, quoted: true } } } } });
+  assert.deepEqual(JSON.parse(lines[1]).answer.update.occupation, 'farmer');
+  assert.equal(lines.length, 3); // the answer outside the fixed options was dropped, never streamed
+  assert.equal(lines[2], `{"done":${plainBody}}`);
+  const [plainRequest, streamRequest] = claude.requests;
+  assert.equal(plainRequest.stream, undefined);
+  assert.equal(streamRequest.stream, true);
+  const { stream, ...sameRequest } = streamRequest;
+  assert.deepEqual(sameRequest, plainRequest);
+});
+
+test('With ?stream=1, a request Claude turns away gets the same error reply as without it.', async (t) => {
+  const claude = await startClaude(t, claudeReply);
+  claude.refuse = true;
+  const request = await startServer(t, '0', claude.url);
+  const plain = await request('/api/extract', asJson(stretch));
+  const streamed = await request('/api/extract?stream=1', asJson(stretch));
+  assert.equal(plain.status, 401);
+  assert.equal(streamed.status, 401);
+  assert.equal(await streamed.text(), await plain.text());
+});
+
+test('With ?stream=1, a phone that goes away in the middle of a reply leaves the server running.', async (t) => {
+  const claude = await startClaude(t, claudeReply);
+  const request = await startServer(t, '0', claude.url);
+  const reply = await new Promise((resolve, reject) => {
+    const sending = httpRequest(`${request.origin}/api/extract?stream=1`, { method: 'POST', headers: { 'Content-Type': 'application/json' } }, resolve);
+    sending.on('error', reject);
+    sending.end(JSON.stringify(stretch));
+  });
+  await once(reply, 'data'); // the first answer, while Claude holds back the rest
+  reply.destroy(); // the connection is gone
+  claude.release(); // the rest of the reply now goes to a phone that is no longer there
+  await delay(300);
+  const after = await request('/api/config');
+  assert.equal(after.status, 200);
+});
+
+// A stand-in for Sarvam's speech to text. It gives the replies in `plan` in order, one to a
+// request, each as { status, body, headers }, and keeps when each request came.
+async function startSarvam(t, plan) {
+  const sarvam = { requests: [] };
+  const server = createHttpServer(async (req, res) => {
+    for await (const chunk of req); // the clip itself does not matter here
+    sarvam.requests.push(Date.now());
+    const { status, body, headers = {} } = plan[sarvam.requests.length - 1] ?? plan.at(-1);
+    res.writeHead(status, { 'content-type': 'application/json', ...headers });
+    res.end(JSON.stringify(body));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  sarvam.url = `http://127.0.0.1:${server.address().port}`;
+  return sarvam;
+}
+
+// Half a second of silence as the app sends it: 16-bit, one channel, 16 kHz.
+const silence = Buffer.alloc(44 + 16000);
+silence.write('RIFF', 0);
+silence.writeUInt32LE(36 + 16000, 4);
+silence.write('WAVEfmt ', 8);
+silence.writeUInt32LE(16, 16);
+silence.writeUInt16LE(1, 20);
+silence.writeUInt16LE(1, 22);
+silence.writeUInt32LE(16000, 24);
+silence.writeUInt32LE(32000, 28);
+silence.writeUInt16LE(2, 32);
+silence.writeUInt16LE(16, 34);
+silence.write('data', 36);
+silence.writeUInt32LE(16000, 40);
+const clip = { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: silence };
+const sarvamError = (code) => ({ error: { message: `made-up ${code}`, code, request_id: 'made-up' } });
+const heardWords = { status: 200, body: { transcript: 'मेरा नाम रवि है', language_code: 'hi-IN' } };
+
+test('When Sarvam is busy for a moment, the clip goes once more a second later and its words come back.', async (t) => {
+  const sarvam = await startSarvam(t, [{ status: 503, body: sarvamError('internal_server_error') }, heardWords]);
+  const request = await startServer(t, '0', null, sarvam.url);
+  const response = await request('/api/transcribe', clip);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { transcript: 'मेरा नाम रवि है', language: 'hi-IN' });
+  assert.equal(sarvam.requests.length, 2);
+  assert.ok(sarvam.requests[1] - sarvam.requests[0] >= 950);
+});
+
+for (const status of [429, 500, 502, 503]) {
+  test(`When Sarvam answers ${status} twice, the reply tells the app to keep the clip and send it again later.`, async (t) => {
+    const sarvam = await startSarvam(t, [{ status, body: sarvamError('rate_limit_exceeded_error') }]);
+    const request = await startServer(t, '0', null, sarvam.url);
+    await assertError(await request('/api/transcribe', clip), 503, 'stt_unreachable');
+    assert.equal(sarvam.requests.length, 2);
+  });
+}
+
+test('When the Sarvam budget is used up, the clip is not sent again and the failure is final.', async (t) => {
+  const sarvam = await startSarvam(t, [{ status: 429, body: sarvamError('seat_budget_exhausted_error') }]);
+  const request = await startServer(t, '0', null, sarvam.url);
+  await assertError(await request('/api/transcribe', clip), 502, 'stt_failed');
+  assert.equal(sarvam.requests.length, 1);
+});
+
+test('When Sarvam asks for a wait of more than a few seconds, the app is told to keep the clip at once.', async (t) => {
+  const sarvam = await startSarvam(t, [{ status: 503, body: sarvamError('internal_server_error'), headers: { 'retry-after': '30' } }]);
+  const request = await startServer(t, '0', null, sarvam.url);
+  await assertError(await request('/api/transcribe', clip), 503, 'stt_unreachable');
+  assert.equal(sarvam.requests.length, 1);
 });

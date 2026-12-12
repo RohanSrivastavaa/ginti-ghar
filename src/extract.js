@@ -7,13 +7,23 @@ import { ENUMS, FIELDS, KEYS, ALWAYS_HERE, missingFor, numberWasHeard, looksWron
 
 const MODEL = process.env.CLAUDE_MODEL || 'claude-fable-5-2';
 const ID_NUMBERS = ['mobile', 'aadhaar', 'voter_id', 'passport'];
+// On a crowded network a request can stall without failing. The library would wait ten
+// minutes, and only for the reply to start. Here one try is given up 30 seconds after it was
+// sent, wherever the reply has got to. A stretch is tried at most twice (fast, then
+// standard), so it is given up within a minute. The slowest stretch in 6,358 measured ones
+// took 39 seconds, at standard speed; fast mode takes about half as long.
+const TRY_MS = 30000;
+// What the same request at standard speed would meet again: a key that is not accepted, an
+// unknown model, a request too large or not understood. Anything else goes again.
+const SAME_AT_ANY_SPEED = [401, 404, 413, 422];
 
 // With 47 fields per person, Claude returns only the fields a stretch
 // establishes, as a short list, instead of every field with most left empty.
 // `quote` comes before `value`, so Claude finds the family's words first and reads the answer off them.
+const Answer = z.object({ field: z.enum(KEYS), quote: z.string(), value: z.string(), shown: z.string().nullable(), sure: z.boolean() });
 const PersonUpdate = z.object({
   id: z.string().nullable(),
-  set: z.array(z.object({ field: z.enum(KEYS), quote: z.string(), value: z.string(), shown: z.string().nullable(), sure: z.boolean() })),
+  set: z.array(Answer),
 });
 
 // `turns` comes first so Claude settles who said what before it fills anything.
@@ -132,11 +142,13 @@ let client;
 
 // Returns { enumerator_name, turns, speakers, updates, remove_ids }. The browser applies them to the sheet, so
 // anything the enumerator corrected by hand in the meantime is not lost.
-export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }) {
-  // On a crowded network a request can stall without failing. The library would wait ten
-  // minutes and try three times. Here a request is given up after a minute and sent once
-  // more: the slowest stretch in 6,358 measured ones took 39 seconds.
-  client ||= new Anthropic({ timeout: 60000, maxRetries: 1 });
+// With `onAnswer`, the reply is read as Claude writes it, and each answer is checked and
+// handed to `onAnswer` as { person, update } the moment it is complete: `person` is its
+// place in `updates`, and `update` is what checkReply makes of that one answer. The
+// returned changes are the same as without it, and they are what counts: an early answer
+// only lets the phone show it sooner.
+export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }, onAnswer) {
+  client ||= new Anthropic();
   // What is kept only for showing on the screen is not sent.
   // Long numbers never reach Claude: each is swapped for a marker here, and the markers in
   // the reply are swapped back below.
@@ -159,14 +171,31 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   };
   // Fast mode runs the same model at about twice the speed for twice the price: on a
   // replayed visit a stretch took about 1.5 seconds instead of 2.7. It has its own limits and
-  // is not open to every account or model, so when it is turned away the request goes
-  // again at standard speed, which gives the same answers more slowly.
+  // is not open to every account or model. So when it is turned away, busy, failing or too
+  // slow, the request goes again at once at standard speed, which gives the same answers
+  // more slowly. The library does not try again by itself, so nothing waits before that.
+  // The two speeds keep separate caches, so that request reads the instructions afresh.
+  // Once an early answer has gone to the phone, nothing is sent again: every early answer
+  // must come from the one reply that ends the stretch.
+  let handedOn = false;
+  const send = (body) => {
+    const options = { maxRetries: 0, timeout: TRY_MS, signal: AbortSignal.timeout(TRY_MS) };
+    if (!onAnswer) return client.messages.parse(body, options);
+    const stream = client.messages.stream(body, options);
+    stream.on('text', answersIn((person, id, answer) => {
+      const [update] = checkReply({ enumerator_name: null, turns: [], speakers: [], updates: [{ id, set: [answer] }], remove_ids: [] }, { numbers, context, utterance, show }).updates;
+      if (!update.checks[answer.field]) return; // a value the checks dropped is never shown
+      handedOn = true;
+      onAnswer({ person, update });
+    }));
+    return stream.finalMessage();
+  };
   let response;
   try {
-    response = await client.messages.parse({ ...request, speed: 'fast' });
+    response = await send({ ...request, speed: 'fast' });
   } catch (error) {
-    if (!(error instanceof Anthropic.APIError) || ![400, 403, 429].includes(error.status)) throw error;
-    response = await client.messages.parse(request);
+    if (!(error instanceof Anthropic.APIError) || SAME_AT_ANY_SPEED.includes(error.status) || handedOn) throw error;
+    response = await send(request);
   }
 
   if (response.stop_reason === 'refusal' || !response.parsed_output) return { enumerator_name: null, turns: [], speakers: [], updates: [], remove_ids: [] };
@@ -174,6 +203,61 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
     ...checkReply(response.parsed_output, { numbers, context, utterance, show }),
     sent: fresh, // the new stretch as Claude was given it, with long numbers hidden
   };
+}
+
+// Reads Claude's reply a piece at a time as it is written, and hands `found` each answer
+// (one item of a person's `set`) once its closing brace has come: the place of its person
+// in `updates`, that person's id, and the answer. The reply is plain JSON in the answer
+// format, so only strings need care, since a quote can hold brackets and commas. An answer
+// that cannot be read here is skipped, and a reply that cannot be followed gives no more
+// early answers: they all still come with the whole reply.
+function answersIn(found) {
+  let text = '';
+  let at = 0;
+  let quoted = false;  // inside a string
+  let escaped = false; // just after a backslash inside a string
+  let word = 0;        // where the last string began
+  let lost = false;
+  const open = [];     // each object or list not closed yet: { brace, start, under, place, key, items }
+  return (piece) => {
+    text += piece;
+    if (lost) return;
+    try {
+      read();
+    } catch {
+      lost = true;
+    }
+  };
+  function read() {
+    for (; at < text.length; at += 1) {
+      const c = text[at];
+      const top = open.at(-1);
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (c === '\\') escaped = true;
+        else if (c === '"') quoted = false;
+      } else if (c === '"') {
+        quoted = true;
+        word = at;
+      } else if (c === ':') {
+        top.key = JSON.parse(text.slice(word, at)); // the string before a colon is a key
+      } else if (c === '{' || c === '[') {
+        // `under` is the key it sits under in an object, `place` its place in a list.
+        open.push({ brace: c, start: at, under: top?.brace === '{' ? top.key : null, place: top?.brace === '[' ? top.items++ : null, key: null, items: 0 });
+      } else if (c === '}' || c === ']') {
+        open.pop();
+        // The reply, an update in its `updates`, that update's `set`: this was one answer in it.
+        if (c === '}' && open.length === 4 && open[1].under === 'updates' && open[3].under === 'set') {
+          try {
+            // `set` is the last key of an update, so closing it here gives the update so far.
+            const person = JSON.parse(`${text.slice(open[2].start, at + 1)}]}`);
+            const answer = Answer.safeParse(person.set.at(-1));
+            if (answer.success && (typeof person.id === 'string' || person.id === null)) found(open[2].place, person.id, answer.data);
+          } catch { /* left for the whole reply */ }
+        }
+      }
+    }
+  }
 }
 
 // Claude's reply, checked by code and turned into the changes the browser applies. It is
@@ -231,6 +315,7 @@ export function describeError(error) {
   if (error instanceof Anthropic.AuthenticationError) return { status: 401, message: 'The Claude key was rejected.' };
   if (error instanceof Anthropic.RateLimitError) return { status: 429, message: 'Claude is busy. Try again in a moment.' };
   if (error instanceof Anthropic.APIConnectionError) return { status: 504, message: 'Could not reach Claude. Check the connection.' };
+  if (error instanceof Anthropic.APIUserAbortError) return { status: 504, message: 'Claude took too long to answer. Try again in a moment.' };
   if (error instanceof Anthropic.APIError) return { status: 502, message: `Claude returned an error (${error.status}).` };
   return { status: 500, message: 'Something went wrong on the server.' };
 }

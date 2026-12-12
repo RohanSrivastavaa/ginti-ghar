@@ -2,6 +2,7 @@
 // Nothing a family says is stored or logged here.
 import express from 'express';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { extractChanges, describeError, hasKey } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
@@ -71,6 +72,12 @@ app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*
   }
 });
 
+// Sarvam busy or failing for a moment. The clip is sent once more, and if that fails too, the
+// reply says "unreachable", so the app keeps the clip and sends it again later. An account
+// whose budget is used up is not busy: sending again cannot help, so that is a plain failure.
+const sarvamBusy = (reply, data) => [429, 500, 502, 503].includes(reply.status) && data?.error?.code !== 'seat_budget_exhausted_error';
+const SARVAM_MAX_WAIT_MS = 3000; // a longer wait asked for is left to the app, which keeps the clip
+
 // Audio in, transcript out: through Sarvam speech-to-text, or through this server's own
 // model when there is no Sarvam key or its budget is used up.
 app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
@@ -120,17 +127,28 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
   // The browser names the language for a turn too short to tell it from.
   form.append('language_code', /^[a-z]{2,3}-IN$/.test(req.query.language) ? req.query.language : 'unknown');
 
-  try {
+  const send = async () => {
     const reply = await fetch('https://api.sarvam.ai/speech-to-text', {
       method: 'POST',
       headers: { 'api-subscription-key': SARVAM_KEY },
       body: form,
       signal: AbortSignal.timeout(25000), // a stalled upload ends here, and the app keeps the clip to send again
     });
-    const data = await reply.json();
+    return { reply, data: await reply.json().catch(() => null) };
+  };
+  try {
+    let { reply, data } = await send();
+    // Sent once more after a moment when Sarvam is only busy, unless it asks for a longer wait.
+    const wait = Math.max(1000, (Number(reply.headers.get('retry-after')) || 0) * 1000);
+    if (sarvamBusy(reply, data) && wait <= SARVAM_MAX_WAIT_MS) {
+      await delay(wait);
+      ({ reply, data } = await send());
+    }
+    if (sarvamBusy(reply, data)) return res.status(503).json({ error: 'stt_unreachable', message: 'Speech recognition is busy. Try again in a moment.' });
     if (!reply.ok) {
       return res.status(502).json({ error: 'stt_failed', message: data?.error?.message || 'Speech recognition failed.' });
     }
+    if (!data) throw new Error('Not a reply that can be read.');
     res.json({ transcript: data.transcript || '', language: data.language_code || null });
   } catch {
     res.status(502).json({ error: 'stt_unreachable', message: 'Could not reach speech recognition.' });
@@ -154,20 +172,43 @@ app.post('/api/extract', slowDown('extract'), express.json({ limit: '200kb' }), 
   }
   limits.spend('claude', req.ip);
   tally.add('claude', req.ip);
+  const stretch = {
+    persons,
+    context: typeof context === 'string' ? context.slice(-MAX_CONTEXT) : '',
+    utterance,
+    enumerator: typeof enumerator === 'string' ? enumerator : '',
+    labels: labels === 'visit' ? 'visit' : 'stretch',
+    show: typeof show === 'string' ? show.slice(0, 40) : '',
+  };
+  if (req.query.stream === '1') return streamChanges(stretch, res);
   try {
-    res.json(await extractChanges({
-      persons,
-      context: typeof context === 'string' ? context.slice(-MAX_CONTEXT) : '',
-      utterance,
-      enumerator: typeof enumerator === 'string' ? enumerator : '',
-      labels: labels === 'visit' ? 'visit' : 'stretch',
-      show: typeof show === 'string' ? show.slice(0, 40) : '',
-    }));
+    res.json(await extractChanges(stretch));
   } catch (error) {
     const { status, message } = describeError(error);
     res.status(status).json({ error: 'extract_failed', message });
   }
 });
+
+// With ?stream=1 the reply comes one JSON object to a line, as soon as each is ready:
+// { answer: { person, update } } for each answer as Claude writes it, already checked
+// (see extractChanges), then { done } with exactly what the plain request would return,
+// which is what the phone applies. A failure before the first line is the usual error
+// reply; after it, it is a last line { error, status, message }.
+async function streamChanges(stretch, res) {
+  const line = (data) => {
+    if (!res.headersSent) res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' }); // a proxy in front must pass each line on at once
+    res.write(`${JSON.stringify(data)}\n`);
+  };
+  try {
+    const done = await extractChanges(stretch, (answer) => line({ answer }));
+    line({ done });
+  } catch (error) {
+    const { status, message } = describeError(error);
+    if (!res.headersSent) return res.status(status).json({ error: 'extract_failed', message });
+    line({ error: 'extract_failed', status, message });
+  }
+  res.end();
+}
 
 app.listen(PORT, () => {
   console.log(`Ginti Ghar is running on http://localhost:${PORT}`);
