@@ -27,19 +27,20 @@ const SLOW_TRIP_MS = 500;
 // About twice the average Claude call (4.2 s). Past this a mentor sits and waits.
 const SLOW_CLAUDE_MS = 8000;
 // The whole run ends within these, so a hung server or a stalled reply is a cross, not a wait.
-// The live run leaves room for the checks before it and one whole try at Claude.
+// The live run leaves room for the checks before it and the wait for Claude.
 const RUN_MS = { quick: 20000, live: 80000 };
 // And each request, its reply read in full, within its own.
 const REQUEST_MS = 5000;
-// Most calls take under 5 s, and the slowest in the lab took 39 s. The server gives one try
-// 60 s and may then try again; past one try this gives up, and the server stops its request too.
+// How long this waits for Claude's answer: a limit of its own, on this side. Most calls take
+// under 5 s, and the slowest in the lab took 39 s. The server can take longer, trying again or
+// falling back to standard speed; when this gives up, the server stops its request too.
 const CLAUDE_MS = 65000;
 const SPEECH_MS = 20000; // the server gives Sarvam 25 s
-// Where --live times the trip from this laptop to each provider. Only the tests point these
-// elsewhere, at stand-ins on this machine, so that no test reaches the internet.
+// Where --live times the trip from this laptop to each provider. Fixed: nothing a run is given
+// can point these elsewhere.
 const PROVIDERS = [
-  ['Claude\'s API', process.env.PREFLIGHT_CLAUDE_API || 'https://api.anthropic.com/'],
-  ['Sarvam\'s API', process.env.PREFLIGHT_SARVAM_API || 'https://api.sarvam.ai/'],
+  ['Claude\'s API', 'https://api.anthropic.com/'],
+  ['Sarvam\'s API', 'https://api.sarvam.ai/'],
 ];
 
 // What the main page imports before it can show anything.
@@ -264,7 +265,7 @@ const CLAUDE_TROUBLE = {
   '401 extract_failed': ['the Claude key was turned down', `Check the key is the current one. ${RESTART}`],
   '429 extract_failed': ['Claude is busy', AGAIN],
   // Either the server could not reach Claude, or Claude took too long: both are 504.
-  '504 extract_failed': ['Claude did not answer in time', `${AGAIN} If it repeats, check the server's internet connection.`],
+  '504 extract_failed': ['Claude did not answer in time, or could not be reached', `${AGAIN} If it repeats, check the server's internet connection.`],
   '502 extract_failed': ['Claude answered with an error', `${AGAIN} If it repeats, check CLAUDE_MODEL in .env.`],
 };
 const SPEECH_TROUBLE = {
@@ -273,8 +274,8 @@ const SPEECH_TROUBLE = {
   '429 too_fast': ['too many requests from this laptop this minute', AGAIN],
   '502 stt_failed': ['Sarvam turned the clip down', `Check the Sarvam key is the current one. ${RESTART}`],
   '502 stt_unreachable': ['the server could not reach Sarvam', 'Check the server\'s internet connection, then run this again.'],
-  // Sarvam was busy or failing, and the server's second try failed too.
-  '503 stt_unreachable': ['Sarvam is busy, and turned the clip away twice', AGAIN],
+  // Sarvam busy or failing, after a second try or when one would not fit the speech budget.
+  '503 stt_unreachable': ['Speech is busy or over its budget right now', `${AGAIN} If it repeats, the speech budget may be nearly used up (DAILY_SPEECH_MINUTES, VISITOR_SPEECH_MINUTES).`],
 };
 function failedCall(name, reply, table) {
   const known = table[`${reply.status} ${parsed(reply)?.error}`];
@@ -320,7 +321,7 @@ async function checkSpeech(config) {
 console.log(`Ginti घर preflight: ${origin}${live ? ' (live)' : ''}\n`);
 if (live) {
   show(line('note', 'Live: one Claude call (up to about $0.20 on a cold cache in fast mode, more if it is retried) and one speech clip (counted as 30 s of the speech budget)'));
-  show(line('note', `Live: Claude gets ${CLAUDE_MS / 1000} s, one try on the server; the whole run stops within ${RUN_MS.live / 1000} s`));
+  show(line('note', `Live: this waits up to ${CLAUDE_MS / 1000} s for Claude, and the whole run stops within ${RUN_MS.live / 1000} s`));
 }
 
 const page = await checkPage();

@@ -94,10 +94,15 @@ const config = (answer) => {
 const KEYS_SET = { llm: true, stt: true, localSpeech: false, voice: true, limited: [] };
 
 // Runs the preflight. Without --live it calls nothing but the address it is given. With --live,
-// `env` points it at stand-ins on this machine for the providers' APIs.
-function preflight(args, env = {}) {
+// `providers` is a stand-in on this machine for Claude's and Sarvam's APIs: this run's fetch is
+// wrapped, before the script starts, to send the probes meant for them there instead. The
+// script itself always aims at the real ones.
+function preflight(args, { providers } = {}) {
+  const redirect = `const real = globalThis.fetch;
+globalThis.fetch = (url, options) => real(String(url).replace(/^https:\\/\\/api\\.(anthropic\\.com|sarvam\\.ai)\\//, ${JSON.stringify(`${providers}/`)}), options);`;
+  const hook = providers ? ['--import', `data:text/javascript,${encodeURIComponent(redirect)}`] : [];
   return new Promise((resolve) => {
-    execFile(process.execPath, ['scripts/preflight.mjs', ...args], { cwd: root, env: keylessEnv(env), timeout: 60000 }, (error, stdout, stderr) => {
+    execFile(process.execPath, [...hook, 'scripts/preflight.mjs', ...args], { cwd: root, env: keylessEnv(), timeout: 60000 }, (error, stdout, stderr) => {
       resolve({ code: error ? error.code : 0, stdout, stderr });
     });
   });
@@ -214,6 +219,10 @@ test('A main page whose body stalls ends as a cross within its own time, with no
   assert.ok(Date.now() - started < 15000);
 });
 
+test('The preflight reads nothing from the environment, so no variable can point its probes elsewhere.', () => {
+  assert.doesNotMatch(fs.readFileSync(new URL('../scripts/preflight.mjs', import.meta.url), 'utf8'), /process\.env/);
+});
+
 test('With --live, a Claude call that ran out of time and a busy Sarvam each get their own words.', async (t) => {
   const replies = {
     '/api/config': [200, 'application/json', JSON.stringify(KEYS_SET)],
@@ -228,14 +237,20 @@ test('With --live, a Claude call that ran out of time and a busy Sarvam each get
     res.end(reply[2]);
     return true;
   });
-  const provider = await fakeServer(t); // any answer short of a server error counts as reachable
-  const { code, stdout } = await preflight([url, '--live'], { PREFLIGHT_CLAUDE_API: provider, PREFLIGHT_SARVAM_API: provider });
+  let probes = 0;
+  const providers = await fakeServer(t, () => {
+    probes += 1;
+    return false; // any answer short of a server error counts as reachable
+  });
+  const { code, stdout } = await preflight([url, '--live'], { providers });
 
   assert.equal(code, 1);
-  assert.match(stdout, /^· Live: Claude gets 65 s, one try on the server; the whole run stops within 80 s$/m);
-  assert.match(stdout, /^✗ Claude: Claude did not answer in time$/m);
-  assert.match(stdout, /^✗ Speech: Sarvam is busy, and turned the clip away twice$/m);
+  assert.match(stdout, /^· Live: this waits up to 65 s for Claude, and the whole run stops within 80 s$/m);
+  assert.match(stdout, /^✗ Claude: Claude did not answer in time, or could not be reached$/m);
+  assert.match(stdout, /^✗ Speech: Speech is busy or over its budget right now$/m);
   assert.match(stdout, /^✓ Network: \d+ ms to Claude's API$/m);
+  assert.match(stdout, /^✓ Network: \d+ ms to Sarvam's API$/m);
+  assert.equal(probes, 6); // three round trips to each, all to the stand-in and none to the internet
   assert.doesNotMatch(stdout, /could not reach Claude|took too long|Speech recognition is busy/);
   assertEachCrossHasAFix(stdout);
 });
