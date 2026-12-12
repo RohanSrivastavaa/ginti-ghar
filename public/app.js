@@ -2,8 +2,7 @@ import { tidyHomes, FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
-import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit } from './showcase.js';
-import { checkStretch } from './showcase.js';
+import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
 import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, TICK_MS, LOUD, recorderType, clipCutter, sendAgain, retryDelay, splitText, fitting, typedNumber } from './voiceprints.js';
 import qrcode from '/vendor/qrcode.mjs';
 
@@ -15,9 +14,9 @@ const RATE = 16000;          // samples per second of the audio sent when voices
 const CONTEXT_CHARS = 700; // how much earlier conversation Claude gets, to follow the thread
 const SLOW_MS = 15000; // a wait for Claude longer than this is said on screen, so a slow network does not look like a frozen app
 // On a crowded network a request can stall without failing, and nothing would come back. A
-// request with no answer by these times is given up, and sent once more (fill), or its clip
-// kept on the phone to send again (clipRecorded). Claude's slowest stretch in 6,358 measured
-// ones took 39 seconds, and the server gives up on Sarvam after 25.
+// request with no answer by these times is given up, and sent again (fill), or its clip kept
+// on the phone to send again (clipRecorded). Claude's slowest stretch in 6,358 measured ones
+// took 39 seconds, and the server gives up on Sarvam after 25.
 const EXTRACT_MS = 45000;
 const SPEECH_MS = 35000;
 const timeout = (ms) => AbortSignal.timeout?.(ms); // an older browser just waits, as before
@@ -71,7 +70,7 @@ const STAGE_MS = 4000; // how long the mic or the line stays green after answers
 // browser's own storage on this phone and nowhere else. status is 'pending' until
 // the enumerator marks it 'entered' in the official census app.
 const STORE = 'households';
-const newHousehold = () => ({ id: `h${Date.now()}`, house: '', building: '', block: '', status: 'pending' });
+const newHousehold = () => ({ id: `h${Date.now()}`, house: '', building: '', block: '', status: 'pending', demo: false }); // a demo visit sets `demo` to true
 
 function loadHouseholds() {
   try {
@@ -1793,7 +1792,7 @@ function exportAll() {
   link.href = URL.createObjectURL(new Blob(['\ufeff', toCsv(state.saved)], { type: 'text/csv' }));
   link.download = 'ginti-ghar-households.csv';
   link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000); // let go of at once, the file can be lost on Safari
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000); // let go of at once, Safari can lose the download
 }
 
 function deleteAll() {
@@ -2002,7 +2001,9 @@ state.household = newHousehold();
 // A run of the Kannada visit is known only by the demo flag playDemo puts on it: its names
 // are common ones, so a real household must never be taken for it by its names.
 const DEMO_NAMES = new Set(['Ramesh Kumar', 'Sunita Devi', 'Shanti Devi', 'Priya', 'Amit', ...DEMO.flatMap((line) => (line.steps || []).flatMap((step) => (step.updates || []).map((u) => u.name)).filter(Boolean))]);
-const isDemoHome = (home) => home.demo || (home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && (home.persons || []).every((p) => DEMO_NAMES.has(p.name)));
+// A household now says whether it is the demo (newHousehold), so a real one at the demo's house
+// number is never taken for it. Only one saved before that, with no flag at all, is told by its house and names.
+const isDemoHome = (home) => home.demo ?? (home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && (home.persons || []).every((p) => DEMO_NAMES.has(p.name)));
 // The sample household is never saved; one an earlier copy of the app did save goes too.
 state.saved = tidyHomes(loadHouseholds().filter((home) => !home.showcase), isDemoHome);
 storeHouseholds();

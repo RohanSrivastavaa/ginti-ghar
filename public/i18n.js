@@ -285,8 +285,11 @@ export function savedLanguage() {
   }
 }
 
+let picked = 0; // goes up with each language asked for: only the latest one is put on screen
+
 // Loads the language and remembers the choice. Falls back to English if its file cannot be read.
 export async function setLanguage(next) {
+  const mine = (picked += 1);
   let loaded = EN;
   if (next !== 'en') {
     try {
@@ -297,6 +300,7 @@ export async function setLanguage(next) {
       next = 'en';
     }
   }
+  if (mine !== picked) return; // another language was picked while this one loaded, and it wins even if it came first
   code = next;
   words = loaded;
   try {
