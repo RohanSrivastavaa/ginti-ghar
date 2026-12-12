@@ -70,9 +70,18 @@ node scripts/preflight.mjs https://gintighar.starksi.dev    # the public copy
 node scripts/preflight.mjs --live                           # also one real Claude call and one speech clip
 ```
 
-Each check gets a tick or a cross, and each cross says what to do. It checks that the server answers, the keys and voiceprints, the models folder (on this laptop), the demo files, and the time to the server. A `!` means slow: a round trip above 500 ms, or Claude above 8 seconds. It exits 0 only when nothing has a cross.
+Each check gets a tick or a cross, and each cross says what to do. It checks:
 
-`--live` sends one made-up sentence to Claude and one recorded demo line to Sarvam through the server, a few cents, and times the trip to both APIs. It never reads `.env`.
+- the server answers, and the page, the demo files and the sample household (`/?showcase=1`) load as the right kind of file;
+- the keys and voiceprints, as the server reports them;
+- the models folder (on this laptop only);
+- the time to the server.
+
+A `!` is a warning: a round trip above 500 ms, Claude slower than 8 seconds, or this laptop failing to reach Claude's or Sarvam's API. It exits 0 only when nothing has a cross, and it stops within 20 seconds (45 with `--live`). Without `--live`, a key marked set has not been tried. A cross for the sample household on the public copy means it runs an older build: deploy the latest main.
+
+`--live` sends one made-up sentence to Claude and one recorded demo line to Sarvam through the server, and times the trip to both APIs. It costs money. A Claude call can cost up to about $0.20 on a cold cache in fast mode, and more if it is retried. The speech clip counts as 30 seconds against the copy's speech budget.
+
+It never reads `.env`, and it never prints what a server or a provider sends back.
 
 ## How it works
 
