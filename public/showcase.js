@@ -17,17 +17,24 @@ const F = 'Family';
 // One answer as Claude gives it: the field, the family's words for it, and the value. A long
 // number comes as the marker Claude saw in place of its digits.
 const said = (field, quote, value) => ({ field, quote, value, shown: null, sure: true });
-// Everyone in the house, for answers given for all of them at once.
-const all = (set) => ['p1', 'p2', 'p3'].map((id) => ({ id, set }));
+
+// What the family said once for all of them.
+const everyone = [
+  said('nationality', 'सब भारतीय', 'Indian'),
+  said('religion', 'हिंदू', 'Hindu'),
+  said('disability', 'विकलांगता किसी को नहीं', 'none'),
+];
 
 // The visit in three stretches, each as it was heard and as Claude answered it. `voice` is the
 // label a live visit gets from voiceprints, and `name` is who that voice turned out to be.
+// The enumerator and the head speak Hindi, and Geeta Devi answers in Kannada, as people in one
+// house in Bengaluru may. Her words stay in Kannada, and her answers are plain values like anyone's.
 export const SHOWCASE = [
   {
     turns: [
       { who: E, voice: 'enumerator', text: 'नमस्ते जी। घर में कौन-कौन रहता है? सबके नाम और उम्र बताइए।' },
       { who: F, voice: 'family 1', name: 'Harish Chandra', text: 'मैं हरीश चंद्र, घर का मुखिया, 52 साल। बढ़ई का काम करता हूँ, पूरे साल। 8वीं तक पढ़ा हूँ।' },
-      { who: F, voice: 'family 2', name: 'Geeta Devi', text: 'मैं गीता देवी, इनकी पत्नी, 45 की। घर का काम देखती हूँ।' },
+      { who: F, voice: 'family 2', name: 'Geeta Devi', text: 'ನಾನು ಗೀತಾ ದೇವಿ, ಇವರ ಹೆಂಡತಿ, 45 ವರ್ಷ. ಮನೆ ಕೆಲಸ ನೋಡಿಕೊಳ್ಳುತ್ತೇನೆ.' },
       // The son's age is 10 years less than his mother's, which the census rules out: it turns red.
       { who: F, voice: 'family 1', name: 'Harish Chandra', text: 'और यह हमारा बेटा विकास है, 35 साल का, दुकान पर काम करता है।' },
     ],
@@ -39,8 +46,8 @@ export const SHOWCASE = [
           said('relation', 'घर का मुखिया', 'head'),
           said('sex', 'काम करता हूँ', 'male'),
           said('age', '52 साल', '52'),
-          said('marital_status', 'इनकी पत्नी', 'currently married'),
-          said('spouse_name', 'मैं गीता देवी, इनकी पत्नी', 'Geeta Devi'),
+          said('marital_status', 'ಇವರ ಹೆಂಡತಿ', 'currently married'),
+          said('spouse_name', 'ನಾನು ಗೀತಾ ದೇವಿ, ಇವರ ಹೆಂಡತಿ', 'Geeta Devi'),
           said('literate', '8वीं तक पढ़ा हूँ', 'yes'),
           said('attending', '8वीं तक पढ़ा हूँ', 'attended before'),
           said('education_level', '8वीं तक पढ़ा हूँ', 'Class 8'),
@@ -51,14 +58,14 @@ export const SHOWCASE = [
       {
         id: null,
         set: [
-          said('name', 'मैं गीता देवी', 'Geeta Devi'),
-          said('relation', 'इनकी पत्नी', 'wife'),
-          said('sex', 'इनकी पत्नी', 'female'),
-          said('age', '45 की', '45'),
-          said('marital_status', 'इनकी पत्नी', 'currently married'),
-          said('spouse_name', 'इनकी पत्नी', 'Harish Chandra'),
-          said('work_status', 'घर का काम देखती हूँ', 'non-worker'),
-          said('non_work_activity', 'घर का काम देखती हूँ', 'household duties'),
+          said('name', 'ನಾನು ಗೀತಾ ದೇವಿ', 'Geeta Devi'),
+          said('relation', 'ಇವರ ಹೆಂಡತಿ', 'wife'),
+          said('sex', 'ಇವರ ಹೆಂಡತಿ', 'female'),
+          said('age', '45 ವರ್ಷ', '45'),
+          said('marital_status', 'ಇವರ ಹೆಂಡತಿ', 'currently married'),
+          said('spouse_name', 'ಇವರ ಹೆಂಡತಿ', 'Harish Chandra'),
+          said('work_status', 'ಮನೆ ಕೆಲಸ ನೋಡಿಕೊಳ್ಳುತ್ತೇನೆ', 'non-worker'),
+          said('non_work_activity', 'ಮನೆ ಕೆಲಸ ನೋಡಿಕೊಳ್ಳುತ್ತೇನೆ', 'household duties'),
         ],
       },
       {
@@ -79,25 +86,25 @@ export const SHOWCASE = [
   {
     turns: [
       { who: E, voice: 'enumerator', text: 'सब भारतीय हैं? धर्म, मातृभाषा, और किसी को कोई विकलांगता?' },
-      { who: F, voice: 'family 2: Geeta Devi', name: 'Geeta Devi', text: 'हाँ, सब भारतीय, हिंदू। घर में सब हिंदी बोलते हैं। विकलांगता किसी को नहीं।' },
+      { who: F, voice: 'family 1: Harish Chandra', name: 'Harish Chandra', text: 'हाँ, सब भारतीय, हिंदू। मेरी और विकास की मातृभाषा हिंदी है। विकलांगता किसी को नहीं।' },
+      { who: F, voice: 'family 2: Geeta Devi', name: 'Geeta Devi', text: 'ನನ್ನ ಮಾತೃಭಾಷೆ ಕನ್ನಡ.' },
     ],
-    reply: all([
-      said('nationality', 'सब भारतीय', 'Indian'),
-      said('religion', 'हिंदू', 'Hindu'),
-      said('mother_tongue', 'घर में सब हिंदी बोलते हैं', 'Hindi'),
-      said('disability', 'विकलांगता किसी को नहीं', 'none'),
-    ]),
+    reply: [
+      { id: 'p1', set: [...everyone, said('mother_tongue', 'मेरी और विकास की मातृभाषा हिंदी', 'Hindi')] },
+      { id: 'p2', set: [...everyone, said('mother_tongue', 'ನನ್ನ ಮಾತೃಭಾಷೆ ಕನ್ನಡ', 'Kannada')] },
+      { id: 'p3', set: [...everyone, said('mother_tongue', 'मेरी और विकास की मातृभाषा हिंदी', 'Hindi')] },
+    ],
   },
   {
     turns: [
       { who: E, voice: 'enumerator', text: 'मोबाइल नंबर और आधार नंबर भी बता दीजिए।' },
       { who: F, voice: 'family 1: Harish Chandra', name: 'Harish Chandra', text: 'मेरा मोबाइल 98765 43210 है।' },
       // A misheard last digit: the check digit no longer adds up, so it shows red, as it was heard.
-      { who: F, voice: 'family 2: Geeta Devi', name: 'Geeta Devi', text: 'मेरा आधार 2345 6789 0123 है।' },
+      { who: F, voice: 'family 2: Geeta Devi', name: 'Geeta Devi', text: 'ನನ್ನ ಆಧಾರ್ ನಂಬರ್ 2345 6789 0123.' },
     ],
     reply: [
       { id: 'p1', set: [said('mobile', 'मेरा मोबाइल <number 1: 10 digits>', '<number 1: 10 digits>')] },
-      { id: 'p2', set: [said('aadhaar', 'मेरा आधार <number 2: 12 digits>', '<number 2: 12 digits>')] },
+      { id: 'p2', set: [said('aadhaar', 'ನನ್ನ ಆಧಾರ್ ನಂಬರ್ <number 2: 12 digits>', '<number 2: 12 digits>')] },
     ],
   },
 ];

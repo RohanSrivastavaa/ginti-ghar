@@ -40,9 +40,19 @@ test('Claude was sure of every answer, so each red mark comes from a check in co
 
 test('an answer shows the family’s exact words, in the line of the person who said them', () => {
   const source = visit.sources[person('Geeta Devi').id].name;
-  assert.equal(source.quote, 'मैं गीता देवी');
+  assert.equal(source.quote, 'ನಾನು ಗೀತಾ ದೇವಿ');
   const said = source.turns.find((turn) => quoteFound(source.quote, turn.text));
   assert.equal(said.name, 'Geeta Devi');
+});
+
+test('a member who answers in Kannada keeps her words in Kannada script, and her answers are plain values', () => {
+  const geeta = person('Geeta Devi');
+  const kannada = /^[ಀ-೿\s,\d]+$/; // Kannada letters, and the digits of her Aadhaar number
+  for (const key of ['name', 'relation', 'age', 'work_status', 'mother_tongue', 'aadhaar']) {
+    assert.match(visit.sources[geeta.id][key].quote, kannada, key);
+    assert.equal(visit.sources[geeta.id][key].checks.quoted, true, key);
+  }
+  assert.deepEqual([geeta.relation, geeta.age, geeta.work_status, geeta.mother_tongue], ['wife', '45', 'non-worker', 'Kannada']);
 });
 
 test('a son less than 12 years younger than his mother is red, with the reason', () => {
