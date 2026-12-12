@@ -7,10 +7,14 @@
 // One row per answer that the key scores right or wrong. The model learns only from the
 // answers that were green: those passed Claude's own "sure", the quote check and the number
 // checks, so what is left to learn is which of them are wrong all the same.
+//
+// Every fact is worked out from the final sheet and the whole transcript. That is what the
+// app knows when the enumerator reviews a finished sheet, not when an answer first appears;
+// docs/risk.md lists the facts this matters for.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { crossChecks } from '../public/schema.js';
+import { FIELDS, crossChecks, needsReview, looksWrong } from '../public/schema.js';
 import { answerFeatures } from '../public/risk.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -18,9 +22,12 @@ const WEIGHTS = path.join(HERE, '..', 'public', 'risk-weights.json');
 const RUN_DAY = new Date('2026-12-10'); // the lab ran on 9 and 10 December; cross-checks turn a year into an age from this day
 const FOLDS = 10;
 const LAMBDAS = [0.3, 1, 3, 10, 30];
-const THRESHOLDS = [0.02, 0.05, 0.1, 0.2];
+const THRESHOLDS = [0.02, 0.05, 0.1, 0.2, 0.3, 0.4];
+// The threshold is the one that does the most good when a wrong answer caught is worth this
+// many added reviews. Today's red marks ask for about 20 reviews for each wrong answer they
+// catch (the report prints the figure), so this asks more of the model than of today's checks.
+const REVIEWS_PER_CATCH = 10;
 const TOPS = [50, 100, 150, 200, 400];
-const SHOWN = 0.1; // the threshold docs/risk.md recommends, shown question by question
 // Facts about how an answer is written that were chosen after reading the lab's silent
 // errors. Held-out households cannot undo that, so the report also shows the model without them.
 const CHOSEN_LATER = ['two_works', 'edu_plain_studying', 'edu_course_year', 'one_language', 'name_one_word'];
@@ -76,8 +83,10 @@ function loadRows(runs) {
           rows.push({
             home, arm, field: r.field,
             wrong: r.outcome.startsWith('wrong'),
-            red: r.red, // red in the lab: Claude unsure, quote not found, or a number check failed
-            clash: clashes.some((c) => c.id === person.id && c.key === r.field), // red in the app as well: answers disagree
+            // Red as the app shows it (fieldChip in public/app.js): Claude unsure, quote not found,
+            // a number check failed, or an ID number with the wrong count of digits.
+            red: needsReview(person, r.field) || looksWrong(FIELDS.find((f) => f.key === r.field), person[r.field]),
+            clash: clashes.some((c) => c.id === person.id && c.key === r.field), // red in the app too: answers disagree
             x: answerFeatures({ person, key: r.field, persons, heard, how, clashes }),
           });
         }
@@ -164,51 +173,93 @@ function auc(scores, ys) {
   return (sumWrong - (wrong * (wrong + 1)) / 2) / (wrong * right);
 }
 
-// Every household goes into one of the folds, with all its versions of the talk, so a
-// household is never in training and testing at once. Returns each row's risk from the
-// model that did not see its household.
-function crossValidate(rows, names, lambda, fold) {
+// The rows' facts as [index, value] pairs, keeping the facts `keep` allows, with what the
+// fitting needs. `foldOf` is each row's fold.
+function prepare(rows, keep, foldOf) {
+  const names = [...new Set(rows.flatMap((r) => Object.keys(r.x)))].filter(keep).sort();
   const index = new Map(names.map((n, i) => [n, i]));
-  const out = new Float64Array(rows.length);
-  for (let f = 0; f < FOLDS; f += 1) {
-    const train = rows.filter((r) => fold.get(r.home) !== f);
-    const w = fit(train.map((r) => sparse(r.x, index)), train.map((r) => Number(r.wrong)), names.length, lambda);
-    rows.forEach((r, i) => { if (fold.get(r.home) === f) out[i] = predict(w, sparse(r.x, index)); });
+  return { names, index, xs: rows.map((r) => sparse(r.x, index)), ys: rows.map((r) => Number(r.wrong)), foldOf };
+}
+
+// For the rows numbered in `idx`: each one's risk from a model fitted on the rows of the
+// other folds among them. A household's versions of the talk are all in one fold, so a
+// household is never in training and testing at once.
+function heldOut(idx, data, lambda) {
+  const out = new Float64Array(idx.length);
+  for (const f of new Set(idx.map((i) => data.foldOf[i]))) {
+    const train = idx.filter((i) => data.foldOf[i] !== f);
+    const w = fit(train.map((i) => data.xs[i]), train.map((i) => data.ys[i]), data.names.length, lambda);
+    idx.forEach((i, k) => { if (data.foldOf[i] === f) out[k] = predict(w, data.xs[i]); });
   }
   return out;
 }
 
-const logLoss = (ps, rows) => -rows.reduce((s, r, i) => s + Math.log(r.wrong ? ps[i] : 1 - ps[i]), 0) / rows.length;
+const logLoss = (ps, ys) => -ys.reduce((s, y, i) => s + Math.log(y ? ps[i] : 1 - ps[i]), 0) / ys.length;
+
+// The penalty whose held-out risks fit the rows in `idx` best.
+function choosePenalty(idx, data) {
+  const ys = idx.map((i) => data.ys[i]);
+  const tried = LAMBDAS.map((lambda) => { const ps = heldOut(idx, data, lambda); return { lambda, ps, loss: logLoss(ps, ys) }; });
+  return { ...tried.reduce((a, b) => (b.loss < a.loss ? b : a)), tried };
+}
+
+// The threshold that does the most good on held-out risks: a wrong answer caught counts 1,
+// and every added review, right or wrong, costs 1 / REVIEWS_PER_CATCH.
+function chooseThreshold(ps, ys) {
+  const good = (t) => ps.reduce((sum, p, i) => sum + (p >= t ? ys[i] - 1 / REVIEWS_PER_CATCH : 0), 0);
+  return THRESHOLDS.reduce((a, b) => (good(b) > good(a) ? b : a));
+}
+
+// Nested cross-validation. For each fold, the penalty and the threshold are chosen by
+// cross-validation on the other nine folds alone, and the model fitted on those nine scores
+// the fold. Nothing about a household helps pick the settings it is scored with.
+function nested(data) {
+  const n = data.xs.length;
+  const risk = new Float64Array(n);
+  const cut = new Float64Array(n);
+  const chosen = [];
+  for (let f = 0; f < FOLDS; f += 1) {
+    const train = [...Array(n).keys()].filter((i) => data.foldOf[i] !== f);
+    const { lambda, ps } = choosePenalty(train, data);
+    const threshold = chooseThreshold(ps, train.map((i) => data.ys[i]));
+    const w = fit(train.map((i) => data.xs[i]), train.map((i) => data.ys[i]), data.names.length, lambda);
+    for (let i = 0; i < n; i += 1) if (data.foldOf[i] === f) { risk[i] = predict(w, data.xs[i]); cut[i] = threshold; }
+    chosen.push({ lambda, threshold });
+  }
+  return { risk, cut, chosen };
+}
 
 // ---------- what it would change ----------
 
-// Silent errors, wrong answers caught, and right answers made red, for one way of marking red.
+// Silent errors, wrong answers caught, right answers made red, and every answer to review,
+// for one way of marking red.
 function counts(rows, red) {
   const c = { silent: 0, caught: 0, needless: 0 };
   for (const r of rows) {
     if (r.wrong) c[red(r) ? 'caught' : 'silent'] += 1;
     else if (red(r)) c.needless += 1;
   }
-  return c;
+  return { ...c, reviews: c.caught + c.needless };
 }
 
 // Each rule's counts summed over households drawn again with replacement, for 95%
-// intervals. The changes are against the first rule.
+// intervals. The risks and thresholds stay as the held-out models gave them; the models are
+// not fitted again for each draw. The changes are against the first rule.
 function intervals(rows, rules, random) {
   const byHome = new Map();
   for (const r of rows) byHome.set(r.home, [...(byHome.get(r.home) || []), r]);
   const per = [...byHome.values()].map((list) => rules.map((rule) => counts(list, rule)));
-  const draws = rules.map(() => ({ silent: [], needless: [], dSilent: [], dNeedless: [] }));
+  const draws = rules.map(() => ({ silent: [], reviews: [], dSilent: [], dReviews: [] }));
   for (let b = 0; b < RESAMPLES; b += 1) {
-    const sum = rules.map(() => ({ silent: 0, needless: 0 }));
+    const sum = rules.map(() => ({ silent: 0, reviews: 0 }));
     for (let n = 0; n < per.length; n += 1) {
-      per[Math.floor(random() * per.length)].forEach((c, k) => { sum[k].silent += c.silent; sum[k].needless += c.needless; });
+      per[Math.floor(random() * per.length)].forEach((c, k) => { sum[k].silent += c.silent; sum[k].reviews += c.reviews; });
     }
     sum.forEach((s, k) => {
       draws[k].silent.push(s.silent);
-      draws[k].needless.push(s.needless);
+      draws[k].reviews.push(s.reviews);
       draws[k].dSilent.push(s.silent - sum[0].silent);
-      draws[k].dNeedless.push(s.needless - sum[0].needless);
+      draws[k].dReviews.push(s.reviews - sum[0].reviews);
     });
   }
   const range = (list) => { const s = [...list].sort((a, b) => a - b); return [s[Math.floor(s.length * 0.025)], s[Math.floor(s.length * 0.975)]]; };
@@ -260,108 +311,120 @@ const share = (n, d) => (d ? pct(n / d) : '–');
 
 function run(runs = path.join(HERE, 'runs')) {
   const { rows: all, unpaired } = loadRows(runs);
-  const rows = all.filter((r) => !r.red); // green in the lab
-  const names = [...new Set(rows.flatMap((r) => Object.keys(r.x)))].sort();
+  const today = (r) => r.red || r.clash;
+  const rows = all.filter((r) => !today(r)); // green, as the app shows them
   const homes = [...new Set(all.map((r) => r.home))];
   const random = seeded(SEED);
   const shuffled = homes.map((h) => [random(), h]).sort((a, b) => a[0] - b[0]).map(([, h]) => h);
   const fold = new Map(shuffled.map((h, i) => [h, i % FOLDS]));
+  const foldOf = rows.map((r) => fold.get(r.home));
   const out = [];
   const say = (...lines) => out.push(...lines);
+  const range = (ci, key) => ` (${ci[key][0]} to ${ci[key][1]})`;
+  const now = counts(all, today);
 
   say('# Risk model: lab numbers', '');
   say(`${homes.length} households, ${new Set(all.map((r) => `${r.home} ${r.arm}`)).size} runs, ${all.length} scored answers (${unpaired} more could not be paired with a person on the sheet and are left out).`);
-  say(`Green in the lab: ${rows.length}, of which ${rows.filter((r) => r.wrong).length} wrong. Red in the lab: ${all.length - rows.length}, of which ${all.filter((r) => r.red && r.wrong).length} wrong.`, '');
+  say(`Green as the app shows them: ${rows.length}, of which ${now.silent} wrong. Red: ${now.reviews}, of which ${now.caught} wrong, so today's red marks ask for ${(now.reviews / now.caught).toFixed(1)} reviews for each wrong answer they catch.`);
+  say(`The cross-checks in schema.js, run on each final sheet, found ${all.filter((r) => r.clash).length} scored answers that disagree with another.`, '');
 
-  // The penalty is chosen by how well each household's answers are predicted by a model that did not see it.
-  say('## Penalty', '', '| lambda | held-out log loss |', '| --- | --- |');
-  let best = null;
-  for (const lambda of LAMBDAS) {
-    const loss = logLoss(crossValidate(rows, names, lambda, fold), rows);
-    say(`| ${lambda} | ${loss.toFixed(5)} |`);
-    if (!best || loss < best.loss) best = { lambda, loss };
-  }
-  const lambda = best.lambda;
-  const ys = rows.map((r) => r.wrong);
-  // The same model with fewer facts, to see what each kind of fact adds.
-  const heldOut = (keep) => crossValidate(rows.map((r) => ({ ...r, x: Object.fromEntries(Object.entries(r.x).filter(([n]) => keep(n))) })), names.filter(keep), lambda, fold);
-  const held = heldOut(() => true);
+  // Each model is tested by nested cross-validation; the second and third leave facts out to show what they add.
   const variants = [
-    ['Every fact', held],
-    ['Every fact but the five chosen after reading the errors', heldOut((n) => !CHOSEN_LATER.includes(n))],
-    ['The question alone', heldOut((n) => n.startsWith('field:'))],
-  ];
+    ['Every fact', () => true],
+    ['Every fact but the five chosen after reading the errors', (n) => !CHOSEN_LATER.includes(n)],
+    ['The question alone', (n) => n.startsWith('field:')],
+  ].map(([name, keep]) => ({ name, ...nested(prepare(rows, keep, foldOf)) }));
+  const [main, generic] = variants;
+
+  say('## Settings chosen inside each training fold', '', `A threshold is chosen to do the most good when a wrong answer caught is worth ${REVIEWS_PER_CATCH} added reviews.`, '');
+  say(`| Fold | ${variants.slice(0, 2).map((v) => `${v.name}: lambda, threshold`).join(' | ')} |`, '| --- | --- | --- |');
+  for (let f = 0; f < FOLDS; f += 1) say(`| ${f + 1} | ${variants.slice(0, 2).map((v) => `${v.chosen[f].lambda}, ${v.chosen[f].threshold}`).join(' | ')} |`);
+  say('');
+
+  const ys = rows.map((r) => r.wrong);
   const rate = ys.filter(Boolean).length / ys.length;
-  say('', `Chosen: lambda ${lambda}, used for every model below.`, '');
-  say('## How well it ranks green answers (held-out households)', '', '0.5 is a coin toss.', '');
+  say('## How well it ranks green answers (nested, held-out households)', '', '0.5 is a coin toss.', '');
   say('| Model | Area under the ROC curve | Log loss |', '| --- | --- | --- |');
-  for (const [name, ps] of variants) say(`| ${name} | ${auc([...ps], ys).toFixed(3)} | ${logLoss(ps, rows).toFixed(5)} |`);
-  say(`| One rate for every answer | 0.500 | ${logLoss(rows.map(() => rate), rows).toFixed(5)} |`, '');
+  for (const v of variants) say(`| ${v.name} | ${auc([...v.risk], ys).toFixed(3)} | ${logLoss(v.risk, ys).toFixed(5)} |`);
+  say(`| One rate for every answer | 0.500 | ${logLoss(rows.map(() => rate), ys).toFixed(5)} |`, '');
 
   // If the model may turn only K more answers red, the K riskiest green ones: how many of them are wrong.
-  say('## Wrong answers among the K riskiest green answers (held-out households)', '');
+  say('## Wrong answers among the K riskiest green answers (nested, held-out households)', '');
   say(`| Model | ${TOPS.map((k) => `K = ${k}`).join(' | ')} |`, `| --- | ${TOPS.map(() => '---').join(' | ')} |`);
   const tieBreak = seeded(SEED + 2);
-  for (const [name, ps] of variants) {
+  for (const v of variants) {
     // Answers with the same risk come in a random order, so no household is first by its name.
-    const order = [...ps].map((p, i) => [p, rows[i].wrong, tieBreak()]).sort((a, b) => b[0] - a[0] || a[2] - b[2]);
-    say(`| ${name} | ${TOPS.map((k) => order.slice(0, k).filter(([, wrong]) => wrong).length).join(' | ')} |`);
+    const order = [...v.risk].map((p, i) => [p, rows[i].wrong, tieBreak()]).sort((a, b) => b[0] - a[0] || a[2] - b[2]);
+    say(`| ${v.name} | ${TOPS.map((k) => order.slice(0, k).filter(([, wrong]) => wrong).length).join(' | ')} |`);
   }
   say('');
 
-  // Every scored answer, red or green, with its held-out risk (a red answer stays red whatever its risk).
-  const riskOf = new Map(rows.map((r, i) => [r, held[i]]));
-  const today = (r) => r.red || r.clash;
+  // Every scored answer, red or green. A red answer stays red whatever its risk.
+  const green = new Map(rows.map((r, i) => [r, i]));
+  const byModel = (v) => (r) => today(r) || (green.has(r) && v.risk[green.get(r)] >= v.cut[green.get(r)]);
   const rules = [
     ['Today', today],
     ['Today plus one written rule: a plain class for someone at school', (r) => today(r) || Boolean(r.x.edu_plain_studying)],
-    ...THRESHOLDS.map((t) => [`Today plus model, risk ${t} or more`, (r) => today(r) || riskOf.get(r) >= t]),
+    ['Today plus model (penalty and threshold chosen inside each training fold)', byModel(main)],
+    ['The same, without the five facts chosen after reading the errors', byModel(generic)],
   ];
   const ci = intervals(all, rules.map(([, rule]) => rule), seeded(SEED + 1));
-  say('## What it would change (all runs, held-out households)', '');
-  say(`Today is what the lab marked red (Claude unsure, quote not found, a number check failed) plus the cross-checks in schema.js, run on each final sheet. The cross-checks found ${all.filter((r) => r.clash).length} scored answers that disagree with another, ${all.filter((r) => r.clash && !r.red).length} of them green.`, '');
-  say('Counts are answers summed over every run. Intervals (95%) come from drawing households again with replacement; the change is against today.', '');
-  say('| Rule | Silent errors (wrong, green) | Wrong caught | Right but red | Change in silent errors | Change in right but red |', '| --- | --- | --- | --- | --- | --- |');
-  const now = counts(all, today);
+  say('## What it would change (nested, held-out households)', '');
+  say('Counts are answers summed over every run. Added reviews count every answer the rule adds to today\'s red ones, right or wrong. Intervals (95%) come from drawing households again with replacement, with the held-out risks and thresholds kept fixed.', '');
+  say('| Rule | Silent errors (wrong, green) | Wrong caught | Answers to review | Added reviews | Of the added, wrong | Change in silent errors |', '| --- | --- | --- | --- | --- | --- | --- |');
   rules.forEach(([name, rule], k) => {
     const c = counts(all, rule);
-    const r = (key) => ` (${ci[k][key][0]}–${ci[k][key][1]})`;
-    say(`| ${name} | ${c.silent}${r('silent')} | ${c.caught} | ${c.needless}${r('needless')} | ${k ? `${c.silent - now.silent}${r('dSilent')}` : ''} | ${k ? `+${c.needless - now.needless}${r('dNeedless')}` : ''} |`);
+    say(`| ${name} | ${c.silent}${range(ci[k], 'silent')} | ${c.caught} | ${c.reviews}${range(ci[k], 'reviews')} | ${k ? `+${c.reviews - now.reviews}${range(ci[k], 'dReviews')}` : ''} | ${k ? c.caught - now.caught : ''} | ${k ? `${c.silent - now.silent}${range(ci[k], 'dSilent')}` : ''} |`);
   });
   say('');
 
-  say(`## What the model turns red at risk ${SHOWN} or more, by question`, '', '| Question | Green answers | Turned red | Of them wrong | Silent errors left |', '| --- | --- | --- | --- | --- |');
-  for (const field of [...new Set(rows.map((r) => r.field))]) {
-    const list = rows.filter((r) => r.field === field && !today(r));
-    const on = list.filter((r) => riskOf.get(r) >= SHOWN);
-    if (on.length) say(`| ${field} | ${list.length} | ${on.length} | ${on.filter((r) => r.wrong).length} | ${list.filter((r) => r.wrong).length - on.filter((r) => r.wrong).length} |`);
+  say('## Fixed thresholds (exploratory)', '', 'Every fact, risks from the nested test. Picking one of these rows after seeing them would use the same folds twice; the table above does not.', '');
+  say('| Threshold | Silent errors | Added reviews | Of the added, wrong |', '| --- | --- | --- | --- |');
+  for (const t of THRESHOLDS) {
+    const c = counts(all, (r) => today(r) || (green.has(r) && main.risk[green.get(r)] >= t));
+    say(`| ${t} | ${c.silent} | +${c.reviews - now.reviews} | ${c.caught - now.caught} |`);
   }
-  const turned = rows.filter((r) => !today(r) && riskOf.get(r) >= SHOWN);
+  say('');
+
+  const turned = rows.filter(byModel(main));
+  say('## What the model turns red, by question (nested)', '', '| Question | Green answers | Turned red | Of them wrong | Silent errors left |', '| --- | --- | --- | --- | --- |');
+  for (const field of [...new Set(turned.map((r) => r.field))]) {
+    const list = rows.filter((r) => r.field === field);
+    const on = turned.filter((r) => r.field === field);
+    say(`| ${field} | ${list.length} | ${on.length} | ${on.filter((r) => r.wrong).length} | ${list.filter((r) => r.wrong).length - on.filter((r) => r.wrong).length} |`);
+  }
   const kinds = [['are a plain class for someone at school', (r) => r.x.edu_plain_studying], ['name two kinds of work', (r) => !r.x.edu_plain_studying && r.x.two_works], ['are something else', (r) => !r.x.edu_plain_studying && !r.x.two_works]];
   say('', `Of the ${turned.length} answers turned red, ${kinds.map(([what, is]) => `${turned.filter(is).length} ${what} (${turned.filter((r) => is(r) && r.wrong).length} wrong)`).join(', ')}.`, '');
 
-  say('## By version of the talk', '', `| Version | Answers | Silent errors today | ${THRESHOLDS.map((t) => `At ${t}: silent, added reds`).join(' | ')} |`, `| --- | --- | --- | ${THRESHOLDS.map(() => '---').join(' | ')} |`);
+  say('## By version of the talk (nested)', '', '| Version | Answers | Silent errors today | With the model | Added reviews | Of the added, wrong |', '| --- | --- | --- | --- | --- | --- |');
   for (const arm of [...new Set(all.map((r) => r.arm))]) {
     const list = all.filter((r) => r.arm === arm);
     const before = counts(list, today);
-    say(`| ${arm} | ${list.length} | ${before.silent} | ${THRESHOLDS.map((t) => { const c = counts(list, (r) => today(r) || riskOf.get(r) >= t); return `${c.silent}, +${c.needless - before.needless}`; }).join(' | ')} |`);
+    const after = counts(list, byModel(main));
+    say(`| ${arm} | ${list.length} | ${before.silent} | ${after.silent} | +${after.reviews - before.reviews} | ${after.caught - before.caught} |`);
   }
   say('');
 
-  say('## Calibration (green answers, held-out households)', '', '| Risk | Answers | Average risk | Share wrong | Wrong |', '| --- | --- | --- | --- | --- |');
+  say('## Calibration (green answers, nested, held-out households)', '', '| Risk | Answers | Average risk | Share wrong | Wrong |', '| --- | --- | --- | --- | --- |');
   const edges = [0, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 1.0001];
   for (let b = 0; b < edges.length - 1; b += 1) {
-    const inBin = rows.map((r, i) => [r, held[i]]).filter(([, p]) => p >= edges[b] && p < edges[b + 1]);
+    const inBin = rows.map((r, i) => [r, main.risk[i]]).filter(([, p]) => p >= edges[b] && p < edges[b + 1]);
     if (!inBin.length) continue;
     const wrong = inBin.filter(([r]) => r.wrong).length;
-    say(`| ${edges[b]}–${Math.min(edges[b + 1], 1)} | ${inBin.length} | ${pct(inBin.reduce((s, [, p]) => s + p, 0) / inBin.length)} | ${share(wrong, inBin.length)} | ${wrong} |`);
+    say(`| ${edges[b]} to ${Math.min(edges[b + 1], 1)} | ${inBin.length} | ${pct(inBin.reduce((s, [, p]) => s + p, 0) / inBin.length)} | ${share(wrong, inBin.length)} | ${wrong} |`);
   }
   say('');
 
-  // The model kept: trained on every green answer. Weights are rounded before the examples are scored, so the file and the examples agree exactly.
-  const index = new Map(names.map((n, i) => [n, i]));
-  const w = fit(rows.map((r) => sparse(r.x, index)), ys.map(Number), names.length, lambda).map((v) => Math.round(v * 1e4) / 1e4);
-  say('## The facts and their weights (model trained on every green answer)', '');
+  // The model kept: its penalty and threshold chosen by cross-validation on every green
+  // answer, then trained on all of them. Weights are rounded before the examples are scored,
+  // so the file and the examples agree exactly.
+  const data = prepare(rows, () => true, foldOf);
+  const { lambda, ps, tried } = choosePenalty([...rows.keys()], data);
+  const threshold = chooseThreshold(ps, data.ys);
+  say('## The model kept', '', '| lambda | held-out log loss |', '| --- | --- |', ...tried.map((t) => `| ${t.lambda} | ${t.loss.toFixed(5)} |`), '');
+  say(`Chosen on every green answer: lambda ${lambda}, threshold ${threshold}.`, '');
+  const { names, index } = data;
+  const w = fit(data.xs, data.ys, names.length, lambda).map((v) => Math.round(v * 1e4) / 1e4);
   say('A weight is how much the fact moves the log-odds of being wrong; the odds are multiplied by e to the weight.', '');
   say('| Fact | Weight | Odds × | Green answers with it | Share wrong with it | Share wrong without it |', '| --- | --- | --- | --- | --- | --- |');
   const shareWhere = (name, has) => { const list = rows.filter((r) => Boolean(r.x[name]) === has); return share(list.filter((r) => r.wrong).length, list.length); };
@@ -376,8 +439,9 @@ function run(runs = path.join(HERE, 'runs')) {
     about: 'Learned by lab/risk.js from simulated households voiced by computer; see docs/risk.md. Gives a risk from 0 to 1 that a green answer is wrong.',
     households: homes.length,
     answers: rows.length,
-    wrong: rows.filter((r) => r.wrong).length,
+    wrong: now.silent,
     lambda,
+    threshold,
     bias: w[names.length],
     weights: Object.fromEntries(names.map((n) => [n, w[index.get(n)]])),
     examples,

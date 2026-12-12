@@ -1,69 +1,70 @@
 {
  "about": "Learned by lab/risk.js from simulated households voiced by computer; see docs/risk.md. Gives a risk from 0 to 1 that a green answer is wrong.",
  "households": 142,
- "answers": 20772,
- "wrong": 149,
- "lambda": 1,
- "bias": -6.2664,
+ "answers": 20768,
+ "wrong": 145,
+ "lambda": 3,
+ "threshold": 0.1,
+ "bias": -6.0156,
  "weights": {
-  "big_home": -0.0538,
-  "brackets": -0.6462,
-  "child": 0.6519,
-  "correction_said": 0.3124,
-  "edu_course_year": 0.2591,
-  "edu_plain_studying": 3.3437,
-  "field:aadhaar": 1.8626,
-  "field:age": -0.5341,
-  "field:age_at_marriage": -0.2725,
-  "field:attending": -1.1182,
-  "field:birthplace": -0.2824,
-  "field:caste": -0.9878,
-  "field:children_born": -0.5154,
-  "field:children_last_year": -0.092,
-  "field:children_surviving": -0.5308,
-  "field:digital_literate": -0.0576,
-  "field:disability": -0.3732,
-  "field:dob": -0.0604,
-  "field:driving_licence": -0.0057,
-  "field:education_level": 1.4516,
-  "field:education_stream": 0.2875,
-  "field:father_name": -0.0895,
-  "field:industry": 1.3243,
-  "field:last_residence": 0.577,
-  "field:last_residence_type": 1.0614,
-  "field:literate": -0.9444,
-  "field:marital_status": -1.1224,
-  "field:migration_reason": 0.6395,
-  "field:mobile": 1.3188,
-  "field:mother_name": 0.2459,
-  "field:mother_tongue": -0.5278,
-  "field:name": -0.3197,
-  "field:non_work_activity": -0.5597,
-  "field:occupation": 2.3077,
-  "field:other_languages": 0.7177,
-  "field:relation": -0.524,
-  "field:religion": -0.8826,
-  "field:sc_st": -0.5534,
-  "field:sex": -0.895,
-  "field:spouse_name": 0.1788,
-  "field:work_category": -0.6867,
-  "field:work_status": -0.1594,
-  "field:work_travel": -0.0275,
-  "field:work_travel_mode": -0.1211,
-  "field:worker_class": -0.4989,
-  "field:years_here": 0.7692,
-  "head": 0.1927,
-  "heard_local": 0.0239,
-  "heard_scribe": 0.0853,
-  "home_red_share": -0.0459,
-  "latin_share": 1.2794,
-  "long_value": 0.781,
-  "name_one_word": 1.0782,
-  "no_voice_labels": -0.2188,
-  "not_stated": 0.5476,
-  "one_language": 1.312,
-  "person_red_share": 0.3134,
-  "two_works": 1.7974
+  "big_home": -0.0182,
+  "brackets": -0.3196,
+  "child": 0.604,
+  "correction_said": 0.3654,
+  "edu_course_year": 0.3,
+  "edu_plain_studying": 2.9309,
+  "field:aadhaar": 0.3147,
+  "field:age": -0.4526,
+  "field:age_at_marriage": -0.1344,
+  "field:attending": -0.6967,
+  "field:birthplace": -0.1337,
+  "field:caste": -0.5335,
+  "field:children_born": -0.2825,
+  "field:children_last_year": -0.0293,
+  "field:children_surviving": -0.2919,
+  "field:digital_literate": -0.0225,
+  "field:disability": -0.1432,
+  "field:dob": -0.0254,
+  "field:driving_licence": -0.0026,
+  "field:education_level": 1.4855,
+  "field:education_stream": 0.0951,
+  "field:father_name": -0.0964,
+  "field:industry": 0.964,
+  "field:last_residence": 0.2532,
+  "field:last_residence_type": 0.454,
+  "field:literate": -0.5664,
+  "field:marital_status": -0.7005,
+  "field:migration_reason": 0.2746,
+  "field:mobile": 0.6561,
+  "field:mother_name": 0.2028,
+  "field:mother_tongue": -0.3871,
+  "field:name": -0.2226,
+  "field:non_work_activity": -0.2948,
+  "field:occupation": 1.9302,
+  "field:other_languages": 0.6996,
+  "field:relation": -0.4477,
+  "field:religion": -0.5209,
+  "field:sc_st": -0.2998,
+  "field:sex": -0.6521,
+  "field:spouse_name": 0.1239,
+  "field:work_category": -0.3831,
+  "field:work_status": -0.1476,
+  "field:work_travel": -0.0114,
+  "field:work_travel_mode": -0.0528,
+  "field:worker_class": -0.2566,
+  "field:years_here": 0.3347,
+  "head": 0.1631,
+  "heard_local": -0.0236,
+  "heard_scribe": -0.0066,
+  "home_red_share": 0.0279,
+  "latin_share": 0.4657,
+  "long_value": 0.8528,
+  "name_one_word": 0.7541,
+  "no_voice_labels": -0.1785,
+  "not_stated": 0.1916,
+  "one_language": 0.9338,
+  "person_red_share": 0.1385,
+  "two_works": 1.4264
  },
  "examples": [
   {
@@ -76,7 +77,7 @@
     "heard_scribe": 1,
     "latin_share": 0.25
    },
-   "risk": 0.31308656299766857
+   "risk": 0.1778061704285796
   },
   {
    "features": {
@@ -88,7 +89,7 @@
     "heard_scribe": 1,
     "latin_share": 0.25
    },
-   "risk": 0.4097267144685733
+   "risk": 0.2972769195629058
   },
   {
    "features": {
@@ -98,7 +99,7 @@
     "heard_scribe": 1,
     "latin_share": 0.25
    },
-   "risk": 0.0024936063276191135
+   "risk": 0.0025648627757368456
   },
   {
    "features": {
@@ -108,7 +109,7 @@
     "no_voice_labels": 1,
     "correction_said": 1
    },
-   "risk": 0.0010702416501256696
+   "risk": 0.002005008415179612
   },
   {
    "features": {
@@ -119,7 +120,7 @@
     "no_voice_labels": 1,
     "correction_said": 1
    },
-   "risk": 0.019331473310713505
+   "risk": 0.017026687578306453
   },
   {
    "features": {
@@ -130,7 +131,7 @@
     "no_voice_labels": 1,
     "correction_said": 1
    },
-   "risk": 0.25077184655150825
+   "risk": 0.243073921001607
   },
   {
    "features": {
@@ -140,7 +141,7 @@
     "no_voice_labels": 1,
     "correction_said": 1
    },
-   "risk": 0.004539448350854914
+   "risk": 0.00486505659892908
   },
   {
    "features": {
@@ -151,7 +152,7 @@
     "no_voice_labels": 1,
     "latin_share": 1
    },
-   "risk": 0.003414513158316222
+   "risk": 0.002944404328756574
   },
   {
    "features": {
@@ -162,7 +163,7 @@
     "no_voice_labels": 1,
     "latin_share": 1
    },
-   "risk": 0.0061710261282836186
+   "risk": 0.00402378650216996
   }
  ]
 }
