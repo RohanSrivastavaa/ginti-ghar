@@ -38,12 +38,14 @@ export const DEMO = [
   },
   { who: E, heard: 'ಈ phone ನಮ್ಮ ಮಾತು ಕೇಳಿಸ್ಕೊಂಡು form ತುಂಬುತ್ತೆ. ನೀವು ಆರಾಮಾಗಿ ಮಾತಾಡಿ. ಪರವಾಗಿಲ್ವಾ?' },
   {
-    who: F, name: 'Shivakumar', heard: 'ಪರವಾಗಿಲ್ಲ ಮೇಡಂ. ನಾನು ಶಿವಕುಮಾರ್, ಮನೆ ಯಜಮಾನ, 61 ವರ್ಷ. BMTC ಅಲ್ಲಿ driver ಆಗಿದ್ದೆ, ಈಗ retire ಆಗಿದೀನಿ, pension ಬರುತ್ತೆ. SSLC ಪಾಸ್ ಮಾಡಿದೀನಿ.',
+    who: F, name: 'Shivakumar', heard: 'ಪರವಾಗಿಲ್ಲ ಮೇಡಂ. ನಾನು ಶಿವಕುಮಾರ್, ಮನೆ ಯಜಮಾನ, 61 ವರ್ಷ. BMTC ಅಲ್ಲಿ driver ಆಗಿದ್ದೆ, 3 ವರ್ಷದ ಹಿಂದೆ retire ಆದೆ, ಅವತ್ತಿಂದ ಯಾವ ಕೆಲಸಾನೂ ಮಾಡಿಲ್ಲ. pension ಬರುತ್ತೆ. SSLC ಪಾಸ್ ಮಾಡಿದೀನಿ.',
     steps: [
       { after: 'ಶಿವಕುಮಾರ್', updates: [{ id: null, name: 'Shivakumar', sex: 'male' }] },
       { after: 'ಮನೆ ಯಜಮಾನ', updates: [{ id: 'p1', relation: 'head' }] },
       { after: '61 ವರ್ಷ', updates: [{ id: 'p1', age: '61' }] },
-      { after: 'pension ಬರುತ್ತೆ', updates: [{ id: 'p1', work_status: 'non-worker', non_work_activity: 'pensioner' }] },
+      // No work at all in the last year: he retired three years ago and has not worked since.
+      { after: 'ಅವತ್ತಿಂದ ಯಾವ ಕೆಲಸಾನೂ ಮಾಡಿಲ್ಲ', updates: [{ id: 'p1', work_status: 'non-worker' }] },
+      { after: 'pension ಬರುತ್ತೆ', updates: [{ id: 'p1', non_work_activity: 'pensioner' }] },
       { after: 'SSLC ಪಾಸ್ ಮಾಡಿದೀನಿ', updates: [{ id: 'p1', education_level: 'Class 10', attending: 'attended before', literate: 'yes' }] },
     ],
   },
@@ -75,13 +77,13 @@ export const DEMO = [
   },
   { who: E, heard: 'ಮನೇಲಿ ಇನ್ನೂ ಯಾರ್ಯಾರು ಇದಾರೆ?' },
   {
-    who: F, name: 'Prashanth', heard: 'ನಾನು ಪ್ರಶಾಂತ್, ಇವರ ಮಗ, 31 ವರ್ಷ. ಒಂದು IT company ಅಲ್ಲಿ software engineer, full time ಕೆಲಸ. BE ಮಾಡಿದೀನಿ. ದಿನಾ metro ಅಲ್ಲಿ office ಗೆ ಹೋಗ್ತೀನಿ.',
+    who: F, name: 'Prashanth', heard: 'ನಾನು ಪ್ರಶಾಂತ್, ಇವರ ಮಗ, 31 ವರ್ಷ. ಒಂದು IT company ಅಲ್ಲಿ software engineer, ವರ್ಷ ಪೂರ್ತಿ ಕೆಲಸ ಇರುತ್ತೆ. BE ಮಾಡಿದೀನಿ. ದಿನಾ metro ಅಲ್ಲಿ office ಗೆ ಹೋಗ್ತೀನಿ.',
     steps: [
       { after: 'ನಾನು ಪ್ರಶಾಂತ್', updates: [{ id: null, name: 'Prashanth', sex: 'male' }] },
       { after: 'ಇವರ ಮಗ', updates: [{ id: 'p3', relation: 'son', father_name: 'Shivakumar', mother_name: 'Lakshmamma', unsure: ['mother_name'] }] },
       { after: '31 ವರ್ಷ', updates: [{ id: 'p3', age: '31' }] },
       { after: 'software engineer', updates: [{ id: 'p3', occupation: 'software engineer', industry: 'IT company', work_category: 'other worker' }] },
-      { after: 'full time ಕೆಲಸ', updates: [{ id: 'p3', work_status: 'main worker' }] },
+      { after: 'ವರ್ಷ ಪೂರ್ತಿ ಕೆಲಸ ಇರುತ್ತೆ', updates: [{ id: 'p3', work_status: 'main worker' }] }, // work for the whole year
       { after: 'BE ಮಾಡಿದೀನಿ', updates: [{ id: 'p3', education_level: 'Graduate', attending: 'attended before', literate: 'yes' }] },
       { after: 'metro ಅಲ್ಲಿ office ಗೆ ಹೋಗ್ತೀನಿ', updates: [{ id: 'p3', work_travel_mode: 'train or metro' }] },
     ],
@@ -119,9 +121,10 @@ export const DEMO = [
   },
   { who: E, heard: 'Covid vaccine ಎಲ್ಲರೂ ಹಾಕಿಸ್ಕೊಂಡಿದೀರಾ? Bank account ಯಾರ್ಯಾರಿಗೆ ಎಷ್ಟು ಇದೆ?' },
   {
-    who: F, name: 'Shivakumar', heard: 'Vaccine ಎಲ್ಲರೂ ಹಾಕಿಸ್ಕೊಂಡಿದೀವಿ. ನಂದು pension account ಒಂದು, ಪ್ರಶಾಂತಂಗೆ ಎರಡು. ಕಾವ್ಯಗೂ ಒಂದು ಇದೆ ಅನ್ಸುತ್ತೆ.',
+    who: F, name: 'Shivakumar', heard: 'Vaccine ಎಲ್ಲರೂ ಇಲ್ಲೇ ಬೆಂಗಳೂರಲ್ಲೇ ಹಾಕಿಸ್ಕೊಂಡಿದೀವಿ. ನಂದು pension account ಒಂದು, ಪ್ರಶಾಂತಂಗೆ ಎರಡು. ಕಾವ್ಯಗೂ ಒಂದು ಇದೆ ಅನ್ಸುತ್ತೆ.',
     steps: [
-      { after: 'ಎಲ್ಲರೂ ಹಾಕಿಸ್ಕೊಂಡಿದೀವಿ', updates: all({ covid_vaccine: 'yes, in India', unsure: ['covid_vaccine'] }) },
+      // Said once for the whole family, with the place: here in Bengaluru.
+      { after: 'ಎಲ್ಲರೂ ಇಲ್ಲೇ ಬೆಂಗಳೂರಲ್ಲೇ ಹಾಕಿಸ್ಕೊಂಡಿದೀವಿ', updates: all({ covid_vaccine: 'yes, in India' }) },
       { after: 'pension account ಒಂದು', updates: [{ id: 'p1', bank_accounts: '1' }] },
       { after: 'ಪ್ರಶಾಂತಂಗೆ ಎರಡು', updates: [{ id: 'p3', bank_accounts: '2' }] },
       { after: 'ಇದೆ ಅನ್ಸುತ್ತೆ', updates: [{ id: 'p4', bank_accounts: '1', unsure: ['bank_accounts'] }] },

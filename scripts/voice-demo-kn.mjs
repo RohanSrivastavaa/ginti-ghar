@@ -33,7 +33,7 @@ const VOICES = {
 // a mobile number is said one digit at a time, so every number is written out here in
 // Kannada words, and so are the English letters people say one by one.
 const SAY = {
-  20: 'ಇಪ್ಪತ್ತು', 31: 'ಮೂವತ್ತೊಂದು', 55: 'ಐವತ್ತೈದು', 61: 'ಅರವತ್ತೊಂದು', 62: 'ಅರವತ್ತೆರಡು', '7ನೇ': 'ಏಳನೇ',
+  3: 'ಮೂರು', 20: 'ಇಪ್ಪತ್ತು', 31: 'ಮೂವತ್ತೊಂದು', 55: 'ಐವತ್ತೈದು', 61: 'ಅರವತ್ತೊಂದು', 62: 'ಅರವತ್ತೆರಡು', '7ನೇ': 'ಏಳನೇ',
   BMTC: 'ಬಿ ಎಂ ಟಿ ಸಿ', SSLC: 'ಎಸ್ ಎಸ್ ಎಲ್ ಸಿ', IT: 'ಐ ಟಿ', BE: 'ಬಿ ಇ', 'B.Com': 'ಬಿ ಕಾಂ',
 };
 const DIGITS = ['ಸೊನ್ನೆ', 'ಒಂದು', 'ಎರಡು', 'ಮೂರು', 'ನಾಲ್ಕು', 'ಐದು', 'ಆರು', 'ಏಳು', 'ಎಂಟು', 'ಒಂಬತ್ತು'];

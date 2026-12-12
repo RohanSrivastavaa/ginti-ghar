@@ -97,7 +97,9 @@ test('every update in the Kannada demo is for someone on the sheet, or names som
   }
 });
 
-test('the mobile number said digit by digit in Kannada passes the app\'s own number checks', () => {
+// The recordings say the digits in Kannada words, but `heard` keeps them as digits, the way
+// speech to text writes them. That transcript is all this checks.
+test('the mobile number in the transcript, written in digits, passes the app\'s own number checks', () => {
   const said = DEMO.filter((line) => updatesOf(line).some((u) => u.mobile));
   assert.equal(said.length, 2);
   const [first, again] = said.map((line) => ({ heard: line.heard, value: updatesOf(line).find((u) => u.mobile).mobile }));
@@ -132,10 +134,10 @@ test('playing the whole Kannada demo leaves red only the answers that need check
   const persons = sheetAfter(DEMO.length);
   assert.deepEqual(persons.map((p) => p.name), ['Shivakumar', 'Lakshmamma', 'Prashanth', 'Kavya']);
   assert.deepEqual(Object.fromEntries(persons.map((p) => [p.name, red(p)])), {
-    Shivakumar: ['covid_vaccine'], // said for everyone at once
-    Lakshmamma: ['digital_literate', 'covid_vaccine'], // "a little, only WhatsApp"
-    Prashanth: ['mother_name', 'covid_vaccine'], // "their son", said beside his father
-    Kavya: ['covid_vaccine', 'bank_accounts'], // her father thinks she has one
+    Shivakumar: [],
+    Lakshmamma: ['digital_literate'], // "a little, only WhatsApp"
+    Prashanth: ['mother_name'], // "their son", said beside his father
+    Kavya: ['bank_accounts'], // her father thinks she has one
   });
 });
 
