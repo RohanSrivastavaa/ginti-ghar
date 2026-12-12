@@ -54,6 +54,7 @@ const state = {
   demoPart: 'talk', // then 'playing', then 'done'
   demoPaused: false,
   ready: false,    // true once the buttons have been wired up
+  configured: false, // true once the server has said what this copy can do. Nothing live (mic, typing, Claude) starts before.
   borrowedName: false, // the enumerator's name came from the demo visit or Try it, and goes when that visit does
   guide: null,     // while the phone asks a few questions itself: { at, asking, speaking, typing, waiting }
   household: null, // which house the sheet on screen belongs to
@@ -296,7 +297,11 @@ function openAnswer(personId, field) {
   $('answerLabel').textContent = value ? `${t(`f.${field.key}`)}: ${value}` : t(`f.${field.key}`);
   $('answerQuestion').textContent = `Q${field.q} · ${t(`q.${field.key}`)}`;
 
+  // The sample household is only looked at: its answers show where they came from and how they
+  // were made, and nothing on the card can change them.
+  const sample = Boolean(state.household.showcase);
   $('answerReview').hidden = !needsReview(person, field.key);
+  $('answerOk').hidden = sample;
   const source = state.sources[personId]?.[field.key];
   const box = $('answerSource');
   box.textContent = '';
@@ -323,18 +328,18 @@ function openAnswer(personId, field) {
   const options = ENUMS[field.key];
   const choices = $('answerChoices');
   choices.textContent = '';
-  for (const option of options || []) {
+  for (const option of sample ? [] : options || []) {
     const choice = el('button', 'choice' + (value === option ? ' on' : ''), t(`o.${option}`));
     choice.type = 'button';
     choice.addEventListener('click', () => setAnswer(option));
     choices.append(choice);
   }
-  $('answerForm').hidden = Boolean(options);
+  $('answerForm').hidden = Boolean(options) || sample;
   $('answerInput').value = value || '';
   $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
-  $('answerClear').hidden = !value;
+  $('answerClear').hidden = !value || sample;
   $('answer').hidden = false;
-  if (!options) $('answerInput').focus();
+  if (!options && !sample) $('answerInput').focus();
 }
 
 // How an answer was made, a step at a time: what Claude was given, with long numbers
@@ -441,6 +446,7 @@ const redCount = (person) => FIELDS.filter((f) => needsReview(person, f.key) || 
 // A person folds down to one line: name, age and relation, and how much is filled.
 function personCard(person, editable) {
   const canApprove = editable;
+  const sample = Boolean(state.household.showcase); // the sample household is only looked at
   editable = editable && !person.approved; // an approved member is locked until the enumerator unlocks it
   const card = el('details', 'person');
   card.open = !canApprove || Boolean(state.open[person.id]);
@@ -479,7 +485,7 @@ function personCard(person, editable) {
     }
     fields.append(fieldChip(person, field, editable, freshKeys.includes(field.key)));
   }
-  if (editable) {
+  if (editable && !sample) {
     const remove = el('button', 'remove', t('remove'));
     remove.type = 'button';
     remove.addEventListener('click', () => {
@@ -490,13 +496,15 @@ function personCard(person, editable) {
     });
     fields.append(remove);
   }
-  if (canApprove) {
+  // In the sample, approving only shows that a member with red answers cannot be approved: nothing changes.
+  if (canApprove && !(sample && person.approved)) {
     // Approving says the enumerator has checked this member with the family. Red answers come first.
     const approve = el('button', person.approved ? '' : 'primary', t(person.approved ? 'unapprove' : 'approve', { name: person.name || t('newMember') }));
     approve.type = 'button';
     approve.addEventListener('click', () => {
       const red = redCount(person);
       if (!person.approved && red) return notice(t('approveCheck', { n: red }));
+      if (sample) return;
       if (person.approved) delete person.approved;
       else person.approved = true;
       state.open[person.id] = !person.approved; // an approved card folds away
@@ -707,7 +715,7 @@ function render() {
   $('demoBtn').hidden = state.viewing || !state.ready;
   $('demoBtn').textContent = t(state.demoPart !== 'playing' ? 'demo1' : state.demoPaused ? 'demoResume' : 'demoPause'); // it can be played again once it has ended
   $('showcaseBtn').hidden = state.viewing || !state.ready;
-  $('guideBtn').hidden = state.viewing || !state.ready || !state.config.llm; // filling the sheet from live answers needs Claude
+  $('guideBtn').hidden = state.viewing || !state.configured || !state.config.llm; // filling the sheet from live answers needs Claude
   $('guideBtn').textContent = t(state.guide ? 'guideStop' : 'guideStart');
 }
 
@@ -810,7 +818,7 @@ async function fill() {
   const utterance = batch.map((line) => (line.voice ? `[${line.voice}] ${line.text}` : line.text)).join(' ');
   state.waiting = [];
   state.filling = true;
-  const home = state.household.id;
+  const run = visitRun; // the visit these words were heard in
   const lang = language(); // answers also come back written for a reader of the screen's language
   setStage('understanding');
   render();
@@ -823,7 +831,7 @@ async function fill() {
       body: JSON.stringify({ persons: state.persons, context: state.read.slice(-CONTEXT_CHARS), utterance, enumerator: state.enumerator, labels: batch.some((line) => line.visit) ? 'visit' : 'stretch', show: lang === 'en' ? '' : LANGS.find(([code]) => code === lang)[2] }),
     });
     const data = await reply.json();
-    if (state.household.id !== home) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
+    if (run !== visitRun) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
     if (data.error === 'limit_reached') limitReached('claude');
     if (!reply.ok) throw new Error(data.error === 'limit_reached' ? t('limitClaude') : data.message || 'The server could not process that.');
     for (const update of data.updates) update.lang = lang;
@@ -853,6 +861,7 @@ async function fill() {
     notice('');
     ok = true;
   } catch (error) {
+    if (run !== visitRun) return; // the visit has changed: its words are not tried again with the next household's
     setStage('');
     state.waiting.unshift(...batch); // try again together with the next thing heard
     notice(error instanceof TypeError ? t('noServer') : error.message); // a TypeError is the browser saying the request never got through
@@ -1342,6 +1351,7 @@ async function clipRecorded(clip, first, faint) {
     // The visit changed while the clip was turned into text: its words are not for the sheet on screen.
     if (run === visitRun) understand(said, faint);
   } catch (error) {
+    if (run !== visitRun) return; // the visit has ended: an error about its clip, such as a used-up limit, must not stop the next one's mic
     if (error.limit) speechLimitReached();
     else if (error.later) await holdClip(home, clip, first, faint);
     else notice(error.message);
@@ -1508,6 +1518,7 @@ async function toggleListening() {
     render();
     return;
   }
+  if (!state.configured) return; // the mic waits until the server has said how speech is turned into text
   const browserCanListen = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
   if (!state.config.stt && !browserCanListen) {
     notice(t('noSpeech'));
@@ -1816,12 +1827,16 @@ async function start() {
   $('nextBtn').addEventListener('click', nextHousehold);
   $('typeForm').addEventListener('submit', (event) => {
     event.preventDefault();
+    if (!state.configured) return; // what was typed stays in the box until the server has said whether Claude can read it
     understand([{ text: $('typeBox').value }]);
     $('typeBox').value = '';
   });
-  // With ?showcase=1 the sample household opens at once. It needs nothing from the network, so
-  // it does not wait for the server below, which can take a long time on a poor connection.
+  // The recorded demo and the sample household need nothing from the network, so their buttons
+  // show at once, and ?showcase=1 opens the sample at once. Everything live waits for the server
+  // below, which can take a long time on a poor connection.
+  state.ready = true;
   if (new URLSearchParams(location.search).has('showcase')) openShowcase();
+  else render();
 
   try {
     state.config = await (await fetch('/api/config')).json();
@@ -1841,7 +1856,7 @@ async function start() {
   addEventListener('online', fillHeld);
   setInterval(fillHeld, 20000); // a phone does not always say when the signal is back
 
-  state.ready = true; // the buttons beside the phone show once the server has said what this copy can do
+  state.configured = true;
   render();
   fillHeld();
 }
