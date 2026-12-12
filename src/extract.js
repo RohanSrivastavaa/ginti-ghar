@@ -37,6 +37,23 @@ const Changes = z.object({
   remove_ids: z.array(z.string()),
 });
 
+// The app uses the turns to show who said an answer, so keep them after the updates.
+// A display value is usually absent (English, a fixed choice or digits).
+const LeanAnswer = z.object({ f: z.enum(KEYS), q: z.string(), v: z.string(), s: z.boolean(), d: z.string().optional() });
+const LeanChanges = z.object({
+  updates: z.array(z.object({ id: z.string().nullable(), set: z.array(LeanAnswer) })),
+  enumerator_name: Changes.shape.enumerator_name,
+  turns: Changes.shape.turns,
+  speakers: Changes.shape.speakers,
+  remove_ids: Changes.shape.remove_ids,
+});
+
+const expandAnswer = ({ f, q, v, s, d }) => ({ field: f, quote: q, value: v, sure: s, shown: d ?? null });
+
+function expandChanges(reply) {
+  return { ...reply, updates: reply.updates.map(({ id, set }) => ({ id, set: set.map(expandAnswer) })) };
+}
+
 const FIELD_GUIDE = FIELDS.map((f) => {
   const allowed = ENUMS[f.key] ? ` One of: ${ENUMS[f.key].join(', ')}.` : '';
   return `- ${f.key} (question ${f.q}): ${f.label}.${allowed}`;
@@ -138,6 +155,10 @@ ID numbers (mobile, aadhaar, voter_id, passport):
 - If the person has no such document or phone, record "none". If they would rather not give it, record "not stated".
 - Bank account numbers, card numbers, PINs, OTPs and passwords are not census questions. Never record them, even if someone says them aloud.`;
 
+const LEAN_SYSTEM = `${SYSTEM.replace('Set shown to null when', 'Omit shown when')}
+
+Reply format: write updates first, then the rest of the reply, including turns. Each answer in set uses f for the field name, q for quote, v for value, s for sure and d for shown. Leave d out whenever shown is to be omitted.`;
+
 export const hasKey = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 
 let client;
@@ -150,7 +171,7 @@ let client;
 // answer is only provisional: Claude can write the same field again later in the reply,
 // and a reply can break off. The returned changes are the same as without `onAnswer`, and
 // they are what counts. `signal` stops the request, when nobody is left to read the reply.
-export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }, { onAnswer, signal } = {}) {
+export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }, { onAnswer, signal, format = process.env.EXTRACT_FORMAT } = {}) {
   // On a crowded network a request can stall without failing. The library would wait ten
   // minutes and try three times. Here a request is given up after a minute and sent once
   // more: the slowest stretch in 6,358 measured ones took 39 seconds.
@@ -168,11 +189,12 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   // household still finds them ready after the walk to its door. Just after this rolls out, an
   // entry written for five minutes by the old code can still be read, and each read keeps it
   // alive, so the hour only applies from the next write. See docs/cost.md.
+  const lean = format !== 'current';
   const request = {
     model: MODEL,
     max_tokens: 16000,
-    system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral', ttl: '1h' } }],
-    output_config: { effort: 'low', format: zodOutputFormat(Changes) },
+    system: [{ type: 'text', text: lean ? LEAN_SYSTEM : SYSTEM, cache_control: { type: 'ephemeral', ttl: '1h' } }],
+    output_config: { effort: 'low', format: zodOutputFormat(lean ? LeanChanges : Changes) },
     messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier, show_in: show, voice_labels: labels, new: fresh }) }],
   };
   // Fast mode runs the same model at about twice the speed for twice the price: on a
@@ -193,14 +215,14 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
     if (!onAnswer) return Promise.race([client.messages.parse(body, signal && { signal }), overdue]);
     const late = new AbortController();
     const timer = setTimeout(() => late.abort(), STREAM_TRY_MS);
-    const stream = client.messages.stream(body, { signal: AbortSignal.any([late.signal, stop]) });
-    stream.on('text', answersIn((person, id, answer) => {
-      const [update] = checkReply({ enumerator_name: null, turns: [], speakers: [], updates: [{ id, set: [answer] }], remove_ids: [] }, { numbers, context, utterance, show }).updates;
-      if (!update.checks[answer.field]) return; // a value the checks dropped is never shown
-      handedOn = true;
-      onAnswer({ person, update });
-    }));
     try {
+      const stream = client.messages.stream(body, { signal: AbortSignal.any([late.signal, stop]) });
+      stream.on('text', answersIn(lean, (person, id, answer) => {
+        const [update] = checkReply({ enumerator_name: null, turns: [], speakers: [], updates: [{ id, set: [answer] }], remove_ids: [] }, { numbers, context, utterance, show }).updates;
+        if (!update.checks[answer.field]) return; // a value the checks dropped is never shown
+        handedOn = true;
+        onAnswer({ person, update });
+      }));
       return await stream.finalMessage();
     } catch (error) {
       throw late.signal.aborted ? new NoAnswerInTime() : error;
@@ -227,7 +249,7 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
 
   if (response.stop_reason === 'refusal' || !response.parsed_output) return { enumerator_name: null, turns: [], speakers: [], updates: [], remove_ids: [] };
   return {
-    ...checkReply(response.parsed_output, { numbers, context, utterance, show }),
+    ...checkReply(lean ? expandChanges(response.parsed_output) : response.parsed_output, { numbers, context, utterance, show }),
     sent: fresh, // the new stretch as Claude was given it, with long numbers hidden
   };
 }
@@ -238,7 +260,7 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
 // format, so only strings need care, since a quote can hold brackets and commas. An answer
 // that cannot be read here is skipped, and a reply that cannot be followed gives no more
 // early answers: they all still come with the whole reply.
-function answersIn(found) {
+function answersIn(lean, found) {
   let text = '';
   let at = 0;
   let quoted = false;  // inside a string
@@ -278,8 +300,10 @@ function answersIn(found) {
           try {
             // `set` is the last key of an update, so closing it here gives the update so far.
             const person = JSON.parse(`${text.slice(open[2].start, at + 1)}]}`);
-            const answer = Answer.safeParse(person.set.at(-1));
-            if (answer.success && (typeof person.id === 'string' || person.id === null)) found(open[2].place, person.id, answer.data);
+            const answer = (lean ? LeanAnswer : Answer).safeParse(person.set.at(-1));
+            if (answer.success && (typeof person.id === 'string' || person.id === null)) {
+              found(open[2].place, person.id, lean ? expandAnswer(answer.data) : answer.data);
+            }
           } catch { /* left for the whole reply */ }
         }
       }

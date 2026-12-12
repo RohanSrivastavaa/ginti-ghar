@@ -106,12 +106,51 @@ In `fill()` in `public/app.js`:
 
 The pause that ends a clip should stay at 500 ms (see "Not done").
 
+## Lean reply format experiment
+
+The server defaults to the lean format. Set `EXTRACT_FORMAT=current` in the server environment and restart it to restore the format labeled “current” in the tables below. Lean asks Claude to write `updates` first. Each answer uses `f`, `q`, `v` and `s` for its field, quote, value and certainty, and includes `d` only when it needs a localized display value. The reply still carries the transcript turns and their speakers so the answer review can show who said what. The server expands both the provisional and the final answers before running the usual checks and returning them to the phone.
+
+For a local fallback, start the server with `EXTRACT_FORMAT=current npm start`. With Docker Compose, stop the existing app and start it with `docker compose run --rm --service-ports -e EXTRACT_FORMAT=current app`.
+
+The paired replay uses the lab's script transcripts with their original voice labels and the app's usual English-screen replay settings. The fixed sample is `h001`, `h002`, `h003`, `h004`, `h005`, `h006`, `h007`, `h008`, `h009`, `h010`, `h011`, `h012`, `h013`, `h014`, `h015`, `h016`, `h017`, `h018`, `h019`, `h020`, `h021`, `h022`, `h023`, `h024`, and `h025`. Each model and format starts with a blank sheet and uses its own answers to fill the sheet along the way. Fable 5.2 tries fast mode as production does. Sonnet 5.5 and Haiku 5.5 use standard speed. The SDK model list confirmed all three IDs. [Anthropic model pricing and fast-mode availability](https://platform.claude.com/docs/en/about-claude/pricing)
+
+```sh
+LAB_BUDGET_USD=60 node --env-file=.env lab/extract-format.js /path/to/lab/runs/households 12
+node lab/extract-format.js --summary
+```
+
+The run saves each completed visit to `lab/runs/extract-format/`. The summary command rebuilds `summary.json` from the saved visits without calling Claude.
+
+Latency is measured in the extraction code on the Mac, with up to 12 visits in flight. Time to first answer starts at the call and ends when the first checked provisional answer is emitted. It is undefined for a stretch with no answer. Total time and output tokens include every stretch. The scorer uses filled answers over answers in the key for coverage, right answers over filled keyed answers for accuracy, and wrong green answers over all green keyed answers for the silent-error rate. The 95% intervals resample whole households, paired across combinations, with 10,000 draws. These estimates are for scripted speech with known voice labels and an English display, without phone, audio or speech-to-text time.
+
+Each combination completed 311 stretches. The first-answer column covers the stretches with an emitted answer. All Fable calls ran in fast mode, and at least 309 calls per combination read the prompt cache. Output tokens are the API usage totals, including any thinking tokens. Each number in parentheses is a 95% interval.
+
+| Model and format | Stretches with answers | First answer, s | Total, s | Output tokens per stretch |
+| --- | ---: | ---: | ---: | ---: |
+| Fable fast, current | 242 | 2.34 (2.19–2.52) | 2.84 (2.70–2.98) | 504 (462–546) |
+| Fable fast, lean | 245 | 1.67 (1.62–1.72) | 2.58 (2.48–2.68) | 444 (411–478) |
+| Sonnet standard, current | 216 | 2.43 (2.31–2.57) | 3.13 (2.98–3.27) | 405 (381–430) |
+| Sonnet standard, lean | 203 | 1.86 (1.60–2.16) | 3.22 (2.99–3.47) | 400 (365–437) |
+| Haiku standard, current | 217 | 9.08 (8.57–9.60) | 7.87 (7.42–8.30) | 1,533 (1,439–1,627) |
+| Haiku standard, lean | 229 | 9.24 (8.72–9.78) | 8.69 (8.20–9.19) | 1,685 (1,579–1,795) |
+
+| Model and format | Coverage | Accuracy of filled answers | Silent errors | Silent-error rate |
+| --- | ---: | ---: | ---: | ---: |
+| Fable fast, current | 89.00% (85.04–92.36) | 99.34% (98.78–99.79) | 5 (1–10) | 0.41% (0.08–0.87) |
+| Fable fast, lean | 87.50% (82.66–91.74) | 99.40% (98.90–99.80) | 5 (1–10) | 0.42% (0.08–0.87) |
+| Sonnet standard, current | 58.14% (51.76–65.09) | 99.22% (98.38–99.79) | 5 (0–12) | 0.69% (0.00–1.72) |
+| Sonnet standard, lean | 56.90% (50.71–63.03) | 98.74% (97.75–99.50) | 6 (2–12) | 0.83% (0.25–1.66) |
+| Haiku standard, current | 57.23% (50.85–63.58) | 97.84% (96.79–98.80) | 15 (7–25) | 1.97% (0.90–3.21) |
+| Haiku standard, lean | 57.94% (52.30–63.67) | 98.65% (97.84–99.33) | 10 (4–18) | 1.32% (0.52–2.32) |
+
+Lean Fable was fastest. Across the 241 stretches where both Fable formats emitted an answer, it delivered the first answer 0.68 seconds sooner (0.53–0.87). Across all stretches it finished 0.26 seconds sooner (0.14–0.39) and used 60 fewer output tokens (44–78), about 12%. Its paired difference in accuracy was +0.06 percentage points (−0.17 to +0.33), and its silent-error rate differed by less than +0.01 points (−0.24 to +0.24). Coverage was 1.50 points lower (−3.99 to +0.76).
+
+The finale uses lean Fable fast. Both Fable formats produced five silent errors on the sample, and lean left 1.50 percentage points more fields for the enumerator to ask about. The paired quality intervals still allow lower accuracy or a higher silent-error rate. Sonnet and Haiku filled about 30 percentage points fewer keyed answers than the previous default. The ledger recorded **$45.05** for the six combinations and the lab scorer, within the $60 cap.
+
 ## Not done
 
 Each of these needs a decision, a lab run, or both. On 12 December the coordinator decided: one upload instead of two is the next step after the app streams answers; the answer format stays as it is until the lab can be run; and no new dependency or Node internals for connections.
 
-- **Answers before turns.** Putting `updates` before `turns` in the answer format would bring the first answers 0.4 to 1.0 seconds sooner on long stretches (the time measured for the turns). But the turns come first on purpose, so Claude settles who said what before it fills anything. It changes what Claude is asked, so the lab must be run again.
-- **A lighter answer format.** The format costs about 1 second at the start of every call. Which part costs it was not measured. A `field` that is plain text checked by code, instead of a list of 47 names Claude must pick from, is one thing to try. Needs measuring and a lab run.
 - **One upload instead of two (next).** For a clip that is one turn of 3 seconds or more, `/api/voiceprint` could also fetch its words, sending Sarvam the same padded audio the phone would send, so the words would be the same. That saves one upload and one round trip on most clips: about 0.2 to 0.5 seconds on a good network, 1 to 3 seconds on a weak one (estimate). It needs both the server and `public/app.js`. Running the two side by side instead would mean sending Sarvam the whole clip before knowing it is one voice: paid for twice on clips with two voices, and not quite the same audio.
 - **Keeping connections open.** 0.10 to 0.16 seconds a Claude call and 0.15 to 0.26 seconds a Sarvam call (measured from here). Node's built-in `fetch` has no setting for it without the `undici` package (a new dependency) or reaching into Node's internals.
 - **A shorter pause.** Below 500 ms saves at most 0.1 to 0.2 seconds a clip, and cuts more sentences in half. Claude is told to leave a fact that was cut off for the next piece, so such answers would come later, not sooner. Not without replaying visits in the lab.

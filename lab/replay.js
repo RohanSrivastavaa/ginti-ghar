@@ -20,7 +20,7 @@ export function stretches(turns) {
   return out;
 }
 
-export async function replay(turns) {
+export async function replay(turns, extract = extractChanges) {
   let persons = [];
   let read = '';
   let enumerator = '';
@@ -28,7 +28,7 @@ export async function replay(turns) {
   for (const batch of stretches(turns)) {
     const utterance = batch.map((t) => (t.voice ? `[${t.voice}] ${t.text}` : t.text)).join(' ');
     const started = Date.now();
-    const data = await extractChanges({ persons, context: read.slice(-CONTEXT_CHARS), utterance, enumerator, labels: batch.some((t) => t.voice) ? 'visit' : 'stretch', show: '' });
+    const data = await extract({ persons, context: read.slice(-CONTEXT_CHARS), utterance, enumerator, labels: batch.some((t) => t.voice) ? 'visit' : 'stretch', show: '' });
     calls.push({ seconds: (Date.now() - started) / 1000, updates: data.updates.length });
     persons = applyUpdates(persons, data.updates, data.remove_ids).persons;
     read += ` ${utterance}`;
