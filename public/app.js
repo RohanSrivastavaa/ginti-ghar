@@ -1,6 +1,7 @@
 import { tidyHomes, FIELDS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, setReview, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
+import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit } from './showcase.js';
 import { recognise, labelOf, voiceOf, nameVoices } from './voiceprints.js';
 import qrcode from '/vendor/qrcode.mjs';
@@ -971,7 +972,15 @@ function playSound(file) {
     demoSound.play().catch(() => wait(DEMO_LINE_MS));
   });
 }
-const demoFile = (number) => `demo-audio/${String(number).padStart(2, '0')}.mp3`;
+
+// The recorded demo visits: Kannada plays on a Kannada screen, and Hindi on every other.
+// `lang` is the screen language whose own script a visit's names and answers are shown in.
+const DEMOS = [
+  { lang: 'kn', lines: DEMO_KN, house: DEMO_HOUSE_KN, shown: demoShownKn, audio: 'demo-audio-kn' },
+  { lang: 'hi', lines: DEMO, house: DEMO_HOUSE, shown: demoShown, audio: 'demo-audio' },
+];
+const demoVisit = () => DEMOS.find((demo) => demo.lang === language()) || DEMOS.find((demo) => demo.lang === 'hi');
+const demoFile = (demo, number) => `${demo.audio}/${String(number).padStart(2, '0')}.mp3`;
 
 // The demo button plays the demo visit. While it plays, the same button pauses it and carries on.
 function demoButton() {
@@ -1000,19 +1009,20 @@ async function playDemo() {
   if ($('screen').classList.contains('signedout')) openApp(false);
   closeAnswer();
   showPage('talk');
-  Object.assign(state.household, DEMO_HOUSE, { demo: true, consent: { given: true, at: new Date().toISOString() } }); // the demo family says yes in its second line
+  const demo = demoVisit();
+  Object.assign(state.household, demo.house, { demo: true, consent: { given: true, at: new Date().toISOString() } }); // the demo family says yes as soon as the enumerator asks
   const run = (demoRun += 1);
-  const hindi = language() === 'hi';
-  for (const [i, line] of DEMO.entries()) {
+  const own = language() === demo.lang; // the screen is in the visit's own language
+  for (const [i, line] of demo.lines.entries()) {
     const said = heard(line.heard, line.who);
-    said.name = hindi ? demoShown(line).name : line.name; // which of the family is speaking
+    said.name = own ? demo.shown(line).name : line.name; // which of the family is speaking
     drawTranscript();
     showSaid(said);
     render();
     // Each step of the line: how far into it the words that give its answers end.
     const steps = (line.steps || []).map((step) => ({ ...step, at: (line.heard.indexOf(step.after) + step.after.length) / line.heard.length }));
     // The question just before an answer belongs to the same part of the conversation.
-    const before = DEMO[i - 1]?.who === 'Enumerator' ? [{ who: 'Enumerator', text: DEMO[i - 1].heard }] : [];
+    const before = demo.lines[i - 1]?.who === 'Enumerator' ? [{ who: 'Enumerator', text: demo.lines[i - 1].heard }] : [];
     // `done` is how much of the line has been said, from 0 to 1. Every step whose words
     // have been said lands: the enumerator's name, or answers on the sheet.
     const fresh = {}; // every answer this line has given so far stays marked as just heard
@@ -1023,7 +1033,7 @@ async function playDemo() {
         meet(step.enumerator);
         if (step.updates) {
           const quoted = step.updates.map((u) => ({ ...u, quotes: Object.fromEntries(Object.keys(u).map((key) => [key, step.after])) }));
-          const result = applyUpdates(state.persons, hindi ? quoted.map((u) => ({ ...u, lang: 'hi', shown: demoShown(u) })) : quoted);
+          const result = applyUpdates(state.persons, own ? quoted.map((u) => ({ ...u, lang: demo.lang, shown: demo.shown(u) })) : quoted);
           state.persons = result.persons;
           for (const [id, keys] of Object.entries(result.changed)) fresh[id] = [...new Set([...(fresh[id] || []), ...keys])];
           state.fresh = fresh;
@@ -1039,7 +1049,7 @@ async function playDemo() {
       land((demoSound.currentTime - DEMO_LAND_S) / demoSound.duration);
     }, 100);
     demoTimers.push(following);
-    await playSound(demoFile(i + 1));
+    await playSound(demoFile(demo, i + 1));
     clearInterval(following);
     if (state.demoPaused) await new Promise((go) => { demoResume = go; });
     if (run !== demoRun) return; // the visit was cleared while this line was playing
@@ -1877,8 +1887,8 @@ for (const pick of document.querySelectorAll('.lang')) {
 state.household = newHousehold();
 // Runs of the demo visit, including ones saved before the demo kept a single household,
 // and households saved twice are tidied away when the app opens.
-const DEMO_NAMES = new Set(['Ramesh Kumar', 'Sunita Devi', 'Shanti Devi', 'Priya', 'Amit', ...DEMO.flatMap((line) => (line.steps || []).flatMap((step) => (step.updates || []).map((u) => u.name)).filter(Boolean))]);
-const isDemoHome = (home) => home.demo || (home.house === DEMO_HOUSE.house && home.building === DEMO_HOUSE.building && home.block === DEMO_HOUSE.block && (home.persons || []).every((p) => DEMO_NAMES.has(p.name)));
+const DEMO_NAMES = new Set(['Ramesh Kumar', 'Sunita Devi', 'Shanti Devi', 'Priya', 'Amit', ...DEMOS.flatMap((demo) => demo.lines.flatMap((line) => (line.steps || []).flatMap((step) => (step.updates || []).map((u) => u.name)).filter(Boolean)))]);
+const isDemoHome = (home) => home.demo || (DEMOS.some(({ house }) => home.house === house.house && home.building === house.building && home.block === house.block) && (home.persons || []).every((p) => DEMO_NAMES.has(p.name)));
 // The sample household is never saved; one an earlier copy of the app did save goes too.
 state.saved = tidyHomes(loadHouseholds().filter((home) => !home.showcase), isDemoHome);
 storeHouseholds();
