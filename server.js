@@ -277,7 +277,6 @@ const LIVE_BYTES_PER_SECOND = 16000 * 2;
 const LIVE_IDLE_MS = Number(process.env.LIVE_IDLE_MS) || 20000; // a phone that sends no audio this long is let go, well before Sarvam's own 60 seconds
 const LIVE_OPEN_MS = 10000; // Sarvam not open by then counts as unreachable
 const LIVE_END_MS = 5000;   // after the phone's { event: 'end' }, the longest wait for the last words
-const LIVE_FLUSH_MS = 250;  // a phone asks for a final at most this often: closer flushes are let pass
 // Limits that hold on every copy, whether or not the speech caps above are set; each can be
 // raised in the environment. A visit is 10 to 20 minutes, so a session that reaches its limit
 // is let go and the phone opens a new one, sending again the audio no final covered.
@@ -437,7 +436,9 @@ function liveWords(phone, visitor, language) {
     }
   }, LIVE_WATCH_MS);
   const toSarvam = (...events) => { for (const event of events) sarvam.send(JSON.stringify({ event })); };
-  let flushedAt = 0;
+  // A flush ends a sentence only when audio came since the last: the phone's marks stand as it
+  // sends them, a burst of them sent again on a new socket included, and an empty one is let pass.
+  let sinceFlush = 0;
   sarvam.addEventListener('open', () => {
     clearTimeout(opening);
     toSarvam('speech_start');
@@ -470,8 +471,8 @@ function liveWords(phone, visitor, language) {
       }
       if (ending) return;
       if (sarvam.readyState !== WebSocket.OPEN) return said?.event === 'end' && finish();
-      if (said?.event === 'flush' && Date.now() - flushedAt >= LIVE_FLUSH_MS) {
-        flushedAt = Date.now();
+      if (said?.event === 'flush' && sinceFlush > 0) {
+        sinceFlush = 0;
         toSarvam('flush', 'speech_start');
       }
       if (said?.event !== 'end') return;
@@ -492,6 +493,7 @@ function liveWords(phone, visitor, language) {
     liveLimits.spend('speech', visitor, seconds);
     sarvam.send(JSON.stringify({ event: 'audio_input', audio: data.toString('base64') }));
     sent += seconds;
+    sinceFlush += data.length;
     if (sarvam.bufferedAmount > LIVE_QUEUE_BYTES) phone.pause();
     waitForAudio();
   });

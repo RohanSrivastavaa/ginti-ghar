@@ -7,7 +7,7 @@ import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcr
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
 import { addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from './quick.js';
-import { startLive, liveLanguage, voiceAt, handoff, taskLine } from './live.js';
+import { startLive, liveLanguage, voiceAt, handoff, startRun, taskLine } from './live.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -1970,13 +1970,16 @@ async function openLive(stream, run, fail, give) {
       if (!state.filling) setStage('heard');
       drawTranscript();
     },
+    // Every sentence settles here, in order: with its words, or with none and its speech as a clip
+    // for the clip path, in its place, or with nothing at all.
     onFinal(final) {
       partials.delete(final.utterance);
       drawTranscript();
-      if (run !== visitRun || !final.text.trim()) return;
+      if (run !== visitRun || (!final.text.trim() && !final.clip)) return;
       const { faint } = live;
       live.faint = false;
-      give(() => finalHeard(final, faint, (said) => take(said, faint)));
+      if (final.text.trim()) give(() => finalHeard(final, faint, (said) => take(said, faint)));
+      else give(() => clipRecorded(final.clip, false, faint));
     },
     onError(problem) {
       done();
@@ -2064,7 +2067,15 @@ async function listenWithSarvam() {
     for (const sound of kept) give(() => clipRecorded(sound, false, faint));
     notice(t('liveStopped'));
   };
-  startClip();
+  // A recorder that will not start ends this run before it has begun: it gives up its place in the
+  // order at once, so the clips of later runs are not held back behind it, and lets go of the
+  // microphone and of live words.
+  startRun(source, startClip, () => {
+    live?.end();
+    stream.getTracks().forEach((track) => track.stop());
+    audio.onstatechange = null;
+    audio.close();
+  });
 
   const timer = setInterval(() => {
     const speaking = Boolean(state.guide?.speaking);

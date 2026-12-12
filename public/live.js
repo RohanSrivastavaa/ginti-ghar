@@ -18,7 +18,6 @@ const CLIP_SECONDS = 25;     // audio handed back comes in clips no longer than 
 const RETRY_MS = 500;        // the wait before a dropped socket is opened again
 const END_MS = 5000;         // after stop(), the longest wait for the last words
 const DRAIN_MS = 300;        // after stop(), the longest wait for the microphone's last samples
-const FLUSH_GAP_MS = 300;    // flushes closer than this are not made: the server lets pass any under 250 ms apart
 const STALL_BYTES = 3 * RATE * 2; // 3 seconds of audio not yet gone out: the connection has stalled
 const VOICE_SHARE = 0.6;     // a final takes a voice only when that voice covers this much of it
 
@@ -124,7 +123,8 @@ export function handoff(give) {
       runs.push(run);
       return {
         give(item) {
-          if (runs[0] === run) give(item);
+          // A run already done and gone, such as one that failed to start, hands anything late straight on.
+          if (runs[0] === run || !runs.includes(run)) give(item);
           else run.waiting.push(item);
         },
         done() {
@@ -134,6 +134,19 @@ export function handoff(give) {
       };
     },
   };
+}
+
+// Gets a listening run going (`start()`) with its place in the order (`place`, from handoff)
+// taken. A run that fails to start lets go of what it opened (`cleanUp()`) and gives its place up
+// at once, so it holds back nothing after it.
+export function startRun(place, start, cleanUp) {
+  try {
+    return start();
+  } catch (error) {
+    cleanUp();
+    place.done();
+    throw error;
+  }
 }
 
 // Tasks run one at a time, in the order added, each only while `current()` holds (the visit they
@@ -172,11 +185,10 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   let kept = [];        // pieces { at, pcm, loud, muted } no final with words has covered, in order
   let pushed = 0;       // the place the next piece starts at
   let marks = [];       // where flushes ended sentences, in order, kept until their audio is settled
-  let flushedAt = 0;
   let turns = [];       // this socket's sentences, in order: { from, to (null while open), spans: [[at, end]] }
   let sent = 0;         // samples this socket has sent: Sarvam's times count in these
   let sentEnd = 0;      // the place just after the last piece this socket sent
-  let answered = 0;     // the first of this socket's sentences no final has come for
+  let settled = 0;      // the first of this socket's sentences not settled yet: they settle in order
   let burst = 0;        // bytes of kept audio sent at once when this socket opened
   let spokeSince = false; // something loud enough to be speech was sent since the last flush
   let tail = new Float32Array(0); // under 100 ms, waiting for the rest
@@ -186,8 +198,10 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   let first = 0;        // the session's number for utterance 0 of this socket
   let next = 0;         // the next utterance number not yet used
   let shown = new Map(); // utterance number -> partial words on screen
-  let ending = null;    // resolves stop()
+  let ending = null;    // resolves stop(), once called: from then on a socket that drops ends the stop
   let stopped = null;   // what stop() returns
+  let closed = false;   // stop() has had the microphone's last samples: nothing more is pushed
+  let lost = false;     // the socket dropped while those last samples were still coming
   let retry;
   let waited;
   let over = false;
@@ -217,10 +231,12 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
     over = true;
     onError({ error: problem?.error || 'stt_unreachable', message: problem?.message || 'Could not reach speech recognition.', clips: clips() });
   };
-  // The socket closed, or was given up: it is opened once more, unless that cannot help.
+  // The socket closed, or was given up: it is opened once more, unless that cannot help. While
+  // stopping, it ends the stop instead, with all that is kept, once the last samples are in.
   const dropped = () => {
     ready = false;
-    if (ending) return finish();
+    if (ending && !closed) lost = true;
+    if (ending) return closed && finish();
     if (over) return;
     if (problem?.retry === false || retried) return fail();
     retried = true;
@@ -257,10 +273,30 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   const turnOf = (said) => {
     const end = Number(said.end);
     if (Number.isFinite(end) && end > 0) {
-      for (let i = answered; i < turns.length; i += 1) if (Math.abs((turns[i].to ?? sent) - end * RATE) <= RATE * 0.15) return i;
+      for (let i = settled; i < turns.length; i += 1) if (Math.abs((turns[i].to ?? sent) - end * RATE) <= RATE * 0.15) return i;
       return null;
     }
-    return Number.isInteger(said.utterance) && said.utterance >= answered && said.utterance < turns.length ? said.utterance : null;
+    return Number.isInteger(said.utterance) && said.utterance >= settled && said.utterance < turns.length ? said.utterance : null;
+  };
+  // Sentence `i` of this socket is settled, in its place: by its final (`said`), or as having none
+  // when a later one's final came first (Sarvam answers in order, so it never will). With words,
+  // speech in it and none of the phone's voice, its words come. Otherwise it brings no words, and
+  // its speech, if any, comes back as a clip in its place, for the clip path to try. Either way
+  // its audio is let go, and nothing after it is settled before it.
+  const settle = (i, said, utterance) => {
+    const { spans } = turns[i];
+    const pieces = piecesIn(spans);
+    kept = kept.filter((piece) => !pieces.includes(piece));
+    marks = marks.filter((mark) => mark > (kept[0]?.at ?? pushed));
+    const room = pieces.filter((piece) => !piece.muted);
+    const speech = room.some((piece) => piece.loud);
+    const words = typeof said?.text === 'string' ? said.text.trim() : '';
+    const start = spans.length ? spans[0][0] / RATE : null;
+    const end = spans.length ? spans.at(-1)[1] / RATE : null;
+    if (words && speech && room.length === pieces.length) {
+      return onFinal({ utterance, text: words, language: said.language || null, start, end, audio: wavOf(pieces.map((piece) => piece.pcm)), clip: null });
+    }
+    onFinal({ utterance, text: '', language: null, start, end, audio: null, clip: speech ? wavOf(room.map((piece) => piece.pcm)) : null });
   };
   const add = (pcm, loud, muted) => {
     const piece = { at: pushed, pcm, loud, muted };
@@ -306,7 +342,7 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
         ready = true;
         turns = [{ from: 0, to: null, spans: [] }];
         sent = 0;
-        answered = 0;
+        settled = 0;
         burst = 0;
         spokeSince = false;
         marks = marks.filter((mark) => mark > (kept[0]?.at ?? pushed));
@@ -330,24 +366,12 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
         next = Math.max(next, utterance + 1);
         shown.delete(utterance);
         const index = turnOf(said);
-        if (index === null) return onFinal({ utterance, text: '', language: null, start: null, end: null, audio: null });
-        answered = index + 1;
+        // A final that fits no sentence still open (a late one, for a sentence already settled) brings nothing.
+        if (index === null) return onFinal({ utterance, text: '', language: null, start: null, end: null, audio: null, clip: null });
         retried = false;
-        const { spans } = turns[index];
-        const pieces = piecesIn(spans);
-        const words = typeof said.text === 'string' ? said.text.trim() : '';
-        const phone = pieces.some((piece) => piece.muted);
-        const speech = pieces.some((piece) => piece.loud && !piece.muted);
-        const start = spans.length ? spans[0][0] / RATE : null;
-        const end = spans.length ? spans.at(-1)[1] / RATE : null;
-        if (!words || phone || !speech) {
-          // Nothing to use. The phone's own voice alone is let go; anything else stays.
-          if (pieces.length && pieces.every((piece) => piece.muted)) kept = kept.filter((piece) => !pieces.includes(piece));
-          return onFinal({ utterance, text: '', language: null, start, end, audio: null });
-        }
-        kept = kept.filter((piece) => !pieces.includes(piece));
-        marks = marks.filter((mark) => mark > (kept[0]?.at ?? pushed));
-        onFinal({ utterance, text: words, language: said.language || null, start, end, audio: wavOf(pieces.map((piece) => piece.pcm)) });
+        for (; settled < index; settled += 1) settle(settled, null, first + settled);
+        settled = index + 1;
+        settle(index, said, utterance);
       } else if (said.event === 'error') {
         problem = said;
       }
@@ -359,15 +383,14 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   // Ends the sentence being said here, at a pause the app has heard. The place is kept, so it
   // holds on a new socket too.
   const flush = () => {
-    if (over || ending || pushed <= (marks.at(-1) ?? 0) || Date.now() - flushedAt < FLUSH_GAP_MS) return;
-    flushedAt = Date.now();
+    if (over || closed || pushed <= (marks.at(-1) ?? 0)) return;
     marks.push(pushed);
     if (ready) endTurn();
   };
   return {
     flush,
     push(samples, muted = false) {
-      if (over || ending) return;
+      if (over || closed) return;
       // The phone starting or stopping speaking ends a sentence, so its own voice is a sentence of
       // its own, and no piece holds some of each.
       if (muted !== tailMuted) {
@@ -386,13 +409,22 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
       }
       tail = all.slice(at);
     },
-    stop() {
+    // Ends the session. `drain()` brings the microphone's last samples, which are still pushed;
+    // from the moment stop() is called, a socket that drops ends the stop rather than failing, so
+    // what the session holds comes back here, after its last words.
+    stop(drain) {
       if (stopped) return stopped;
       if (over) return Promise.resolve([]);
-      if (tail.length) add(toPcm(tail), level(tail) > LOUD, tailMuted);
-      tail = new Float32Array(0);
-      stopped = new Promise((resolve) => {
-        ending = resolve;
+      stopped = new Promise((resolve) => { ending = resolve; });
+      (async () => {
+        try {
+          await drain?.();
+        } catch { /* the last samples could not be had */ }
+        closed = true;
+        if (over) return;
+        if (tail.length) add(toPcm(tail), level(tail) > LOUD, tailMuted);
+        tail = new Float32Array(0);
+        if (lost || over) return finish();
         waited = setTimeout(() => {
           socket.close();
           finish();
@@ -400,7 +432,7 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
         if (ready) socket.send(JSON.stringify({ event: 'end' }));
         else if (socket.readyState === WebSocket.CLOSED) finish(); // waiting to open it again
         else socket.close();
-      });
+      })();
       return stopped;
     },
   };
@@ -498,11 +530,10 @@ export async function startLive({ stream, language, muted = () => false, onParti
     setTimeout(done, DRAIN_MS);
   });
   return {
-    stop: async () => {
+    stop: () => session.stop(async () => {
       await drain();
       close();
-      return session.stop();
-    },
+    }),
     flush: () => session.flush(),
   };
 }

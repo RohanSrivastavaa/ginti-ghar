@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { WebSocket as Client, WebSocketServer } from 'ws';
 import vm from 'node:vm';
-import { READER, RATE, asleep, handoff, liveLanguage, liveSession, makeResampler, steadyPartial, taskLine, toPcm, voiceAt, wavOf } from '../public/live.js';
+import { READER, RATE, asleep, handoff, liveLanguage, liveSession, makeResampler, startRun, steadyPartial, taskLine, toPcm, voiceAt, wavOf } from '../public/live.js';
 import { clipQueue } from '../public/voiceprints.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -319,7 +319,7 @@ test('A whole session: the partial words come once each, the final covers the sp
   seen.live.push(new Float32Array(RATE / 20).fill(0.2)); // 50 ms more: under a piece, it goes at stop()
   assert.deepEqual(await seen.live.stop(), []);
   assert.deepEqual(seen.partials, [{ utterance: 0, text: 'मेरा' }, { utterance: 0, text: 'मेरा नाम' }, { utterance: 0, text: 'मेरा नाम रवि' }]);
-  assert.deepEqual(seen.finals.map(({ audio, ...final }) => final), [{ utterance: 0, text: 'मेरा नाम रवि वर्मा है।', language: 'hi-IN', start: 0, end: 0.55 }]);
+  assert.deepEqual(seen.finals.map(({ audio, clip, ...final }) => final), [{ utterance: 0, text: 'मेरा नाम रवि वर्मा है।', language: 'hi-IN', start: 0, end: 0.55 }]);
   assert.equal(seen.finals[0].audio.size, 44 + (5 * RATE / 10 + RATE / 20) * 2); // its sentence's audio, as a clip
   assert.equal(sarvam.connections[0].audio.at(-1).length, RATE / 20 * 2);
   assert.deepEqual(seen.errors, []);
@@ -616,24 +616,6 @@ test('A final with no times, or that no voice overlaps, takes none.', () => {
   assert.deepEqual(voiceAt([], 0, 5), { voice: -1, seconds: 0 });
 });
 
-test('A flush from the phone ends the turn at Sarvam and opens the next, and one closer than a quarter second to the last is let pass.', async (t) => {
-  const sarvam = await startSarvam(t, (connection, message) => {
-    if (message.event === 'flush') connection.say({ event: 'transcript.final', utterance_idx: connection.events.filter((e) => e === 'flush').length - 1, text: 'मेरा नाम रवि वर्मा है।', start_s: '0', end_s: '0.2' });
-  });
-  const url = await startServer(t, sarvam);
-  const phone = await readyPhone(url);
-  for (const piece of pieces(2)) phone.send(asPcm(piece));
-  phone.send(JSON.stringify({ event: 'flush' }));
-  phone.send(JSON.stringify({ event: 'flush' })); // at once again: let pass
-  await until(() => phone.messages.length === 2);
-  await delay(300);
-  phone.send(JSON.stringify({ event: 'flush' }));
-  phone.send(JSON.stringify({ event: 'end' }));
-  await once(phone, 'close');
-  assert.deepEqual(sarvam.connections[0].events, ['speech_start', 'flush', 'speech_start', 'flush', 'speech_start', 'speech_end', 'end']);
-  assert.deepEqual(phone.messages[1], { event: 'final', utterance: 0, text: 'मेरा नाम रवि वर्मा है।', language: null, start: 0, end: 0.2 });
-});
-
 test('A partial in a turn with no speech sent since the last flush is not passed on, and one after speech is.', async (t) => {
   const made = standIns(t);
   const seen = session('ws://localhost/api/live');
@@ -699,61 +681,6 @@ test('A final that fits no sentence brings no words and lets go of nothing.', as
   assert.deepEqual(made[1].sent, sent.map(asPcm));
   assert.deepEqual(seen.finals.map(({ text, start, end }) => [text, start, end]), [['', null, null]]);
   assert.equal((await seen.live.stop()).length, 1);
-});
-
-test('The phone ends a sentence only while it has something new, and a final over audio with no speech in it brings no words and keeps its audio.', async (t) => {
-  const made = standIns(t);
-  const seen = session('ws://localhost/api/live');
-  await delay(10);
-  const quiet = Array.from({ length: 3 }, () => new Float32Array(RATE / 10));
-  for (const piece of quiet) seen.live.push(piece);
-  seen.live.flush();
-  seen.live.flush(); // nothing new since: no second sentence
-  assert.deepEqual(made[0].said, ['flush']);
-  made[0].say({ event: 'final', utterance: 0, text: 'हाँ।', end: 0.3 }); // words found in silence, with times
-  const loud = pieces(2);
-  for (const piece of loud) seen.live.push(piece);
-  made[0].say({ event: 'final', utterance: 1, text: 'मेरा नाम रवि वर्मा है।', end: 0.5 });
-  assert.deepEqual(seen.finals.map(({ utterance, text }) => [utterance, text]), [[0, ''], [1, 'मेरा नाम रवि वर्मा है।']]);
-  // The quiet stays, with its sentence marked; the loud sentence is let go.
-  made[0].drop();
-  await until(() => made[1]?.sent.length === 3);
-  assert.deepEqual(made[1].sent, quiet.map(asPcm));
-});
-
-test('Words found in silence with no times bring nothing, and a blank final keeps its speech to hand back.', async (t) => {
-  const made = standIns(t);
-  const seen = session('ws://localhost/api/live');
-  await delay(10);
-  seen.live.push(new Float32Array(RATE / 10)); // quiet
-  await delay(310);
-  seen.live.flush();
-  made[0].say({ event: 'final', utterance: 0, text: 'हाँ।' }); // no times: the sentence is the first, by Sarvam's number
-  const loud = pieces(2);
-  for (const piece of loud) seen.live.push(piece);
-  await delay(310);
-  seen.live.flush();
-  made[0].say({ event: 'final', utterance: 1, text: '  ' }); // nothing heard in real speech
-  assert.deepEqual(seen.finals.map(({ text }) => text), ['', '']);
-  const [clip] = await seen.live.stop();
-  assert.deepEqual(Buffer.from(await clip.arrayBuffer()).subarray(44), Buffer.concat([new Float32Array(RATE / 10), ...loud].map(asPcm)));
-});
-
-test('A later final lets go of its own sentence only, never of one before it that brought no words.', async (t) => {
-  const made = standIns(t);
-  const seen = session('ws://localhost/api/live');
-  await delay(10);
-  const sent = pieces(4);
-  for (const piece of sent.slice(0, 2)) seen.live.push(piece);
-  await delay(310);
-  seen.live.flush();
-  for (const piece of sent.slice(2)) seen.live.push(piece);
-  await delay(310);
-  seen.live.flush();
-  made[0].say({ event: 'final', utterance: 0, text: '', end: 0.2 });
-  made[0].say({ event: 'final', utterance: 1, text: 'मेरा नाम रवि वर्मा है।', end: 0.4 });
-  const [clip] = await seen.live.stop();
-  assert.deepEqual(Buffer.from(await clip.arrayBuffer()).subarray(44), Buffer.concat(sent.slice(0, 2).map(asPcm)));
 });
 
 test('A final with no times is for the sentence Sarvam numbers it as, and its audio is not sent again.', async (t) => {
@@ -897,22 +824,119 @@ test('The audio of the page is started again when Safari suspends it or a call i
   assert.deepEqual(['suspended', 'interrupted', 'running', 'closed'].map(asleep), [true, true, false, false]);
 });
 
-test('In Try it, a sentence with some of the phone speaking in it brings no words, however much else it holds.', async (t) => {
+
+test('A flush from the phone ends the turn at Sarvam and opens the next whenever audio came since the last, however soon, and one with none is let pass.', async (t) => {
+  const sarvam = await startSarvam(t, (connection, message) => {
+    if (message.event === 'flush') connection.say({ event: 'transcript.final', utterance_idx: connection.events.filter((e) => e === 'flush').length - 1, text: 'मेरा नाम रवि वर्मा है।', start_s: '0', end_s: '0.2' });
+  });
+  const url = await startServer(t, sarvam);
+  const phone = await readyPhone(url);
+  // As a phone sends its kept audio again on a new socket: sentences marked one straight after another.
+  const [a, b, c] = pieces(3).map(asPcm);
+  phone.send(a);
+  phone.send(JSON.stringify({ event: 'flush' }));
+  phone.send(b);
+  phone.send(JSON.stringify({ event: 'flush' }));
+  phone.send(JSON.stringify({ event: 'flush' })); // nothing since: let pass
+  phone.send(c);
+  phone.send(JSON.stringify({ event: 'end' }));
+  await once(phone, 'close');
+  assert.deepEqual(sarvam.connections[0].events, ['speech_start', 'flush', 'speech_start', 'flush', 'speech_start', 'speech_end', 'end']);
+  assert.equal(phone.messages.filter((message) => message.event === 'final').length, 3);
+});
+
+test('A sentence of quiet settles as nothing, its audio let go, and a sentence of speech brings its words.', async (t) => {
+  const made = standIns(t);
+  const seen = session('ws://localhost/api/live');
+  await delay(10);
+  for (const piece of Array.from({ length: 3 }, () => new Float32Array(RATE / 10))) seen.live.push(piece);
+  seen.live.flush();
+  seen.live.flush(); // nothing new since: no second sentence
+  assert.deepEqual(made[0].said, ['flush']);
+  made[0].say({ event: 'final', utterance: 0, text: 'हाँ।', end: 0.3 }); // words found in silence, with times
+  for (const piece of pieces(2)) seen.live.push(piece);
+  made[0].say({ event: 'final', utterance: 1, text: 'मेरा नाम रवि वर्मा है।', end: 0.5 });
+  assert.deepEqual(seen.finals.map(({ utterance, text, clip }) => [utterance, text, clip]), [[0, '', null], [1, 'मेरा नाम रवि वर्मा है।', null]]);
+  made[0].drop();
+  await until(() => made.length === 2);
+  await delay(20);
+  assert.deepEqual(made[1].sent, []); // all of it settled
+});
+
+test('Words found in silence with no times bring nothing, and a blank final over speech brings its speech back as a clip in its place.', async (t) => {
+  const made = standIns(t);
+  const seen = session('ws://localhost/api/live');
+  await delay(10);
+  seen.live.push(new Float32Array(RATE / 10)); // quiet
+  seen.live.flush();
+  made[0].say({ event: 'final', utterance: 0, text: 'हाँ।' }); // no times: the sentence is the first, by Sarvam's number
+  const loud = pieces(2);
+  for (const piece of loud) seen.live.push(piece);
+  seen.live.flush();
+  made[0].say({ event: 'final', utterance: 1, text: '  ' }); // nothing heard in real speech
+  assert.deepEqual(seen.finals.map(({ text, clip }) => [text, Boolean(clip)]), [['', false], ['', true]]);
+  const { clip } = seen.finals[1];
+  assert.deepEqual(Buffer.from(await clip.arrayBuffer()).subarray(44), Buffer.concat(loud.map(asPcm)));
+  assert.deepEqual(await seen.live.stop(), []);
+});
+
+test('A sentence whose final never comes, or comes blank, settles in its place, its speech a clip, before the words of the sentence after it, and a late final for it brings nothing.', async (t) => {
+  const made = standIns(t);
+  const seen = session('ws://localhost/api/live');
+  await delay(10);
+  const sent = pieces(4);
+  for (const piece of sent.slice(0, 2)) seen.live.push(piece);
+  seen.live.flush();
+  for (const piece of sent.slice(2)) seen.live.push(piece);
+  seen.live.flush();
+  made[0].say({ event: 'final', utterance: 1, text: 'मेरा नाम रवि वर्मा है।', end: 0.4 }); // the second sentence's final comes first
+  made[0].say({ event: 'final', utterance: 0, text: 'नमस्ते जी।', end: 0.2 }); // the first one's, too late
+  assert.deepEqual(seen.finals.map(({ utterance, text, clip }) => [utterance, text, Boolean(clip)]), [[0, '', true], [1, 'मेरा नाम रवि वर्मा है।', false], [0, '', false]]);
+  const { clip } = seen.finals[0];
+  assert.deepEqual(Buffer.from(await clip.arrayBuffer()).subarray(44), Buffer.concat(sent.slice(0, 2).map(asPcm)));
+  assert.deepEqual(await seen.live.stop(), []);
+});
+
+test('In Try it, the phone starting to speak ends the sentence at once, however soon after the last, so what the family said keeps its words.', async (t) => {
   const made = standIns(t);
   const seen = session('ws://localhost/api/live');
   await delay(10);
   for (const piece of pieces(2)) seen.live.push(piece);
   seen.live.flush();
-  const family = pieces(1)[0];
-  seen.live.push(family);
-  // The phone starts speaking within a moment of that flush: too soon for another, so its first
-  // tenth of a second shares the family's sentence.
-  seen.live.push(new Float32Array(RATE / 10).fill(0.3), true);
-  assert.deepEqual(made[0].said, ['flush']);
+  seen.live.push(pieces(1)[0]); // the family, one more tenth of a second
+  seen.live.push(new Float32Array(RATE / 10).fill(0.3), true); // the phone speaks at once
+  assert.deepEqual(made[0].log, [1600, 1600, 'flush', 1600, 'flush', 1600]);
   made[0].say({ event: 'final', utterance: 0, text: 'मेरा नाम', end: 0.2 });
-  made[0].say({ event: 'final', utterance: 1, text: 'रवि वर्मा आपके घर में', end: 0.4 });
-  assert.deepEqual(seen.finals.map(({ text }) => text), ['मेरा नाम', '']);
-  // Its audio stays, and the family's part of it goes back as a clip.
-  const [clip] = await seen.live.stop();
-  assert.deepEqual(Buffer.from(await clip.arrayBuffer()).subarray(44), asPcm(family));
+  made[0].say({ event: 'final', utterance: 1, text: 'रवि वर्मा', end: 0.3 });
+  made[0].say({ event: 'final', utterance: 2, text: 'आपके घर में', end: 0.4 });
+  assert.deepEqual(seen.finals.map(({ text, clip }) => [text, clip]), [['मेरा नाम', null], ['रवि वर्मा', null], ['', null]]);
+});
+
+test('A socket that fails for good while the microphone gives its last samples ends the stop with all the speech, those samples too, and is no failure.', async (t) => {
+  const made = standIns(t);
+  const seen = session('ws://localhost/api/live');
+  await delay(10);
+  const sent = pieces(3);
+  for (const piece of sent.slice(0, 2)) seen.live.push(piece);
+  const clips = await seen.live.stop(async () => {
+    // The connection dies for good while the microphone is drained.
+    made[0].say({ event: 'error', error: 'stt_failed', message: 'Speech recognition failed.', retry: false });
+    made[0].drop();
+    await delay(10);
+    seen.live.push(sent[2]); // and its last samples still come
+  });
+  assert.deepEqual(seen.errors, []);
+  assert.equal(clips.length, 1);
+  assert.deepEqual(Buffer.from(await clips[0].arrayBuffer()).subarray(44), Buffer.concat(sent.map(asPcm)));
+});
+
+test('A listening run whose recorder will not start lets go of what it opened and gives up its place, so the clips of the next run go on.', () => {
+  const given = [];
+  const order = handoff((item) => given.push(item));
+  let let_go = false;
+  assert.throws(() => startRun(order.open(), () => { throw new Error('The recorder would not start.'); }, () => { let_go = true; }), /would not start/);
+  assert.ok(let_go);
+  const next = order.open();
+  next.give('the next run: its first clip');
+  assert.deepEqual(given, ['the next run: its first clip']);
 });
