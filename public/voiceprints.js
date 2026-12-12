@@ -99,15 +99,55 @@ export function nameVoices(known, speakers, persons) {
 // turn inside a longer one: in a phone number said slowly in a quiet room it found the whole
 // number and, inside it, its first digit. So a join never makes a turn shorter, and a turn
 // wholly inside the one before it is not sent again, as its sound is already in that one.
+// When the server sent the words of each turn (/api/voiceprint?words=1), a joined turn whose
+// turns all came with their words has them in `heard`, one { text, language, seconds } for
+// each turn in it, leaving out a turn wholly inside the one before, as the server does. A
+// joined turn without `heard`, or with `heard` null, still has to be sent for its words.
 export function joinTurns(turns, voices) {
   const joined = [];
+  const words = (turn) => ({ text: turn.text, language: turn.language, seconds: turn.end - turn.start });
   turns.forEach((turn, i) => {
     const last = joined.at(-1);
-    if (last && (last.voice === voices[i] || turn.end <= last.end)) last.end = Math.max(last.end, turn.end);
-    else joined.push({ start: turn.start, end: turn.end, voice: voices[i] });
+    if (last && (last.voice === voices[i] || turn.end <= last.end)) {
+      if (turn.end > last.end && 'heard' in last) last.heard = last.heard && 'text' in turn ? [...last.heard, words(turn)] : null;
+      last.end = Math.max(last.end, turn.end);
+    } else joined.push({ start: turn.start, end: turn.end, voice: voices[i], ...('text' in turn && { heard: [words(turn)] }) });
   });
   return joined;
 }
+
+// The words of a joined turn from those the server sent with the clip's turns, as { text,
+// language }, or null when the turn has to be sent for its words by itself, as before. They
+// stand only when they are what that sending would bring back:
+// - the joined turn is one turn as the server cut it, so the server sent Sarvam the same WAV
+//   file. Turns joined by voice go up as one, gaps and all, so words fetched turn by turn could
+//   miss what was said between them, or repeat a word their padding shares;
+// - it is not a short turn (under `short` seconds) of a voice whose language is `known`. The
+//   phone sends one of those naming that language, as a short turn gives the speech service
+//   too little to tell it from (a two-second Bhojpuri line came back in Gujarati letters).
+// `language` is the language to learn for the voice: what Sarvam heard, for a turn long enough.
+export function wordsHeard(heard, known, short) {
+  if (heard?.length !== 1) return null;
+  const [{ text, language, seconds }] = heard;
+  if (typeof text !== 'string' || (known && seconds < short)) return null;
+  return { text, language: seconds < short ? null : language || null };
+}
+
+// The turns in a reply from /api/voiceprint, or null when it is not a reply that can be used:
+// a list of turns (perhaps empty), each with its start, end and length in seconds and a
+// voiceprint (a list of numbers, or null), and, where the server sent them, its words as text
+// and the language Sarvam heard.
+export function turnsIn(data) {
+  const fine = (turn) => Number.isFinite(turn?.start) && Number.isFinite(turn.end) && turn.end > turn.start && Number.isFinite(turn.seconds)
+    && (turn.print === null || (Array.isArray(turn.print) && turn.print.every(Number.isFinite)))
+    && (!('text' in turn) || typeof turn.text === 'string')
+    && (!('language' in turn) || turn.language === null || typeof turn.language === 'string');
+  return Array.isArray(data?.turns) && data.turns.every(fine) ? data.turns : null;
+}
+
+// The words in a reply from /api/transcribe, or null when the reply cannot be used. A reply
+// that says it worked but carries no transcript is a failure, so its clip is kept, not dropped.
+export const transcriptOf = (reply, data) => (reply.ok && typeof data?.transcript === 'string' ? data.transcript : null);
 
 // The voice heard longest in some lines of the conversation, as its place in the known
 // voices, or -1 when none of the lines came with one. Each line has the voice it was heard

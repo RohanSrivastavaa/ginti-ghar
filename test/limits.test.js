@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLimits, capsFromEnv, clipSeconds, createRate, createTally } from '../src/limits.js';
+import { createLimits, capsFromEnv, clipSeconds, createRate, createTally, speechRoom } from '../src/limits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -85,4 +85,23 @@ test('an amount fits only when all of it is under both the day cap and the visit
   assert.ok(!limits.fits('speech', 'c', 1)); // 1.5 of the day's 2 are gone
   assert.ok(limits.fits('speech', 'c', 0.5));
   assert.ok(createLimits(capsFromEnv({})).fits('speech', 'a', 100000)); // no caps, no limit
+});
+
+test('a turn the server sends to the speech service goes only if all of it fits and the visitor is under the speed limit, and is counted before it goes', () => {
+  const limits = createLimits({ speech: { day: 0, visitor: 10 }, claude: { day: 0, visitor: 0 } });
+  const charged = [];
+  const room = speechRoom({ limits, rate: createRate(3), visitor: 'a', charge: (seconds) => { charged.push(seconds); limits.spend('speech', 'a', seconds); } });
+  assert.equal(room(6), true);
+  assert.equal(room(5), false); // 6 + 5 would pass the visitor's 10 seconds
+  assert.equal(room(4), true);
+  assert.deepEqual(charged, [6, 4]);
+  const fast = speechRoom({ limits: createLimits(capsFromEnv({})), rate: createRate(2), visitor: 'b', charge: () => {} });
+  assert.deepEqual([fast(1), fast(1), fast(1)], [true, true, false]); // the third in a minute is over the speed limit
+});
+
+test('the hourly usage line counts warm-ups', () => {
+  const tally = createTally();
+  tally.add('warm', 'a');
+  tally.add('warm', 'b');
+  assert.match(tally.take(), /warm-ups 2/);
 });

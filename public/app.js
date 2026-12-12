@@ -3,7 +3,7 @@ import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
-import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcriptOf, turnsIn, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
 import { addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from './quick.js';
@@ -185,6 +185,7 @@ let demoTimers = []; // the demo visit's waits still running
 let demoRun = 0;     // goes up when the demo starts or the visit is cleared, which stops a demo still playing
 let visitRun = 0;    // goes up whenever the visit on screen is cleared: a clip that answers later for an earlier visit is dropped
 let micAsked = 0;    // goes up each time the microphone is asked for, and when the visit changes or Try it stops: only the latest request may open it
+let warmedRun = -1;  // the visit the server was last told is starting (/api/warm)
 const demoSound = new Audio(); // plays the demo's recordings, one line at a time
 let demoResume = null; // while a paused demo waits between two lines: what lets it carry on
 let languageLoading = null; // a language just picked, while its words load: the demo waits for it before choosing its visit
@@ -1492,48 +1493,71 @@ function listenWithBrowser() {
 const PAD_SECONDS = 0.15; // a little sound either side of a turn, so no word is clipped
 const SHORT_SECONDS = 3;  // a turn shorter than this is sent with the language its voice spoke before
 
+// A clip of a visit that has changed since it was recorded: nothing more of it is sent, and it
+// is not taken as heard either, so a clip waiting on the phone stays there.
+const visitChanged = () => Object.assign(new Error(t('noServer')), { later: true });
+
 // A clip as turns, each with the words (from Sarvam) and whose voice it is (from the
 // voiceprints kept for this visit). Gives null when the voices could not be read, or no
 // turn was found in the clip, and fails like transcribe() when the words could not be fetched.
 async function byVoiceprint(clip) {
   const run = visitRun;
   let samples;
-  let cut;
   try {
     samples = await toSamples(clip);
-    const reply = await fetch('/api/voiceprint', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: timeout(SPEECH_MS) });
-    if (!reply.ok) return null;
-    cut = await reply.json();
   } catch {
     return null;
   }
-  if (run !== visitRun) return []; // the visit changed meanwhile: its voices must not join the next visit's
+  const turnsOf = async (path) => {
+    try {
+      const reply = await fetch(path, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: timeout(SPEECH_MS) });
+      return reply.ok ? turnsIn(await reply.json()) : null;
+    } catch {
+      return null;
+    }
+  };
+  // Where the server offers it, the words of each turn come back with the turns, so the clip
+  // goes up once. If that fails, takes too long or cannot be read, the clip goes up for its
+  // turns alone and each turn for its words, as before.
+  let cut = state.config.voiceWords ? await turnsOf('/api/voiceprint?words=1') : null;
+  if (run !== visitRun) throw visitChanged(); // its voices must not join the next visit's either
+  cut ||= await turnsOf('/api/voiceprint');
+  if (run !== visitRun) throw visitChanged();
   // The turn cutter found nobody, as it can in a cough or in soft talk: the clip is heard whole instead.
-  if (!cut.turns?.length) return null;
-  const who = cut.turns.map((turn) => recognise(state.voices, turn));
+  if (!cut?.length) return null;
+  const who = cut.map((turn) => recognise(state.voices, turn));
   // Turns by the same person that follow one another are sent for their words as one.
-  const turns = joinTurns(cut.turns, who);
-  const words = await Promise.all(turns.map(async (turn) => {
+  const turns = joinTurns(cut, who);
+  // Each turn goes with the language its voice was known to speak before this clip.
+  const known = turns.map((turn) => state.voices[turn.voice]?.language);
+  const words = await Promise.all(turns.map(async (turn, i) => {
+    const voice = state.voices[turn.voice];
+    const ready = wordsHeard(turn.heard, known[i], SHORT_SECONDS);
+    if (ready) {
+      if (voice && ready.language) voice.language = ready.language;
+      return ready.text;
+    }
     // A short turn gives the speech service too little to tell the language from (a
     // two-second Bhojpuri line came back in Gujarati letters), so it is told the
     // language this voice spoke in its longer turns.
-    const voice = state.voices[turn.voice];
     const short = turn.end - turn.start < SHORT_SECONDS;
-    const hint = short && voice?.language ? `?language=${voice.language}` : '';
+    const hint = short && known[i] ? `?language=${known[i]}` : '';
     const from = Math.max(0, Math.round((turn.start - PAD_SECONDS) * RATE));
     const to = Math.min(samples.length, Math.round((turn.end + PAD_SECONDS) * RATE));
     let reply;
     let data;
+    if (run !== visitRun) throw visitChanged();
     try {
       reply = await fetch('/api/transcribe' + hint, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples.subarray(from, to)]), signal: timeout(SPEECH_MS) });
       data = await reply.json();
     } catch {
       throw Object.assign(new Error(t('noServer')), { later: true });
     }
-    if (reply.ok && voice && !short && data.language) voice.language = data.language;
-    if (reply.ok) return data.transcript;
-    const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
-    throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
+    const text = transcriptOf(reply, data);
+    if (text !== null && voice && !short && data.language) voice.language = data.language;
+    if (text !== null) return text;
+    const later = reply.ok || reply.status === 503 || reply.status === 429 || data?.error === 'stt_unreachable';
+    throw Object.assign(new Error(data?.message || 'Speech recognition failed.'), { later, limit: data?.error === 'limit_reached' });
   }));
   // Until the enumerator's voice is known, a label would only say "some voice", so none is sent.
   const labelled = state.voices.some((voice) => voice.role === 'enumerator');
@@ -1544,12 +1568,14 @@ async function byVoiceprint(clip) {
 // true when there was no connection to do it with (try again another time), and
 // false when the speech service would not take the clip (it never will).
 async function transcribe(clip, first) {
+  const run = visitRun;
   if (first) state.firstClip = clip;
   if (!state.filling) setStage('heard');
   // Where the server can tell voices apart by itself, it cuts the clip into turns and each
   // person keeps one voice for the whole visit. If that step fails, the older way below runs.
   const pieces = state.config.voice ? await byVoiceprint(clip) : null;
   if (pieces) return pieces;
+  if (run !== visitRun) throw visitChanged();
   // Telling voices apart goes through Sarvam's slow batch service (about 6 seconds),
   // so it runs alongside the quick transcript instead of before it. The sheet fills
   // from the quick one; the voices arrive later and confirm who said what.
@@ -1567,11 +1593,13 @@ async function transcribe(clip, first) {
     if (turns) return turns;
     throw Object.assign(new Error(t('noServer')), { later: true });
   }
-  if (reply.ok) return [{ text: data.transcript, voices }];
+  const text = transcriptOf(reply, data);
+  if (text !== null) return [{ text, voices }];
   const turns = await voiced();
   if (turns) return turns;
-  const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
-  throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
+  // A reply that said it worked but could not be used is a passing failure: the clip is kept.
+  const later = reply.ok || reply.status === 503 || reply.status === 429 || data?.error === 'stt_unreachable';
+  throw Object.assign(new Error(data?.message || 'Speech recognition failed.'), { later, limit: data?.error === 'limit_reached' });
 }
 
 // A clip that has just been recorded. With no connection it is kept on the phone. So is
@@ -1844,6 +1872,12 @@ async function toggleListening() {
   if (!state.household.consent?.given) {
     $('consentAsk').hidden = false;
     return;
+  }
+  // Once a visit, the server opens its connections and gets Claude ready while the mic opens
+  // and the enumerator introduces themselves, so the first answers wait for neither. Nothing waits for it.
+  if (warmedRun !== visitRun && (state.config.llm || state.config.stt)) {
+    warmedRun = visitRun;
+    fetch('/api/warm', { method: 'POST' }).catch(() => {});
   }
   // Opening the microphone can take a while, as the browser may ask first. If meanwhile it was
   // asked for again, the visit changed or Try it stopped, this one is not wanted: it is shut at once.
