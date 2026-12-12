@@ -359,13 +359,23 @@ test('When Sarvam is busy and the speech budget has no room for the clip again, 
   assert.equal(sarvam.requests.length, 1);
 });
 
-test('When Sarvam is busy and the clip is sent again, the second sending counts against the speech budget too.', async (t) => {
+for (const cap of ['VISITOR_SPEECH_MINUTES', 'DAILY_SPEECH_MINUTES']) {
+  test(`When Sarvam is busy and only part of the clip fits in what is left under ${cap}, it is not sent again.`, async (t) => {
+    const sarvam = await startSarvam(t, [{ status: 503, body: sarvamError('internal_server_error') }, heardWords]);
+    // 0.75 s: the first sending (0.5 s) leaves 0.25 s, less than the clip.
+    const request = await startServer(t, '0', null, sarvam.url, { [cap]: String(0.75 / 60) });
+    await assertError(await request('/api/transcribe', clip), 503, 'stt_unreachable');
+    assert.equal(sarvam.requests.length, 1);
+  });
+}
+
+test('When Sarvam is busy and a full second of speech budget is there, the clip is sent again and both sendings count.', async (t) => {
   const sarvam = await startSarvam(t, [{ status: 503, body: sarvamError('internal_server_error') }, heardWords]);
-  const request = await startServer(t, '0', null, sarvam.url, { VISITOR_SPEECH_MINUTES: String(0.75 / 60) });
+  const request = await startServer(t, '0', null, sarvam.url, { VISITOR_SPEECH_MINUTES: String(1 / 60) });
   const response = await request('/api/transcribe', clip);
   assert.equal(response.status, 200);
   assert.equal(sarvam.requests.length, 2);
-  // One sending (0.5 s) would leave room under 0.75 s; two (1 s) use it up.
+  // One sending (0.5 s) would leave room under 1 s; two use it all.
   const { limited } = await (await request('/api/config')).json();
   assert.deepEqual(limited, ['speech']);
 });

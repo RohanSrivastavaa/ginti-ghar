@@ -146,8 +146,8 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
     const wait = Math.max(1000, (Number(reply.headers.get('retry-after')) || 0) * 1000);
     if (sarvamBusy(reply, data) && wait <= SARVAM_MAX_WAIT_MS) {
       await delay(wait);
-      // Not past the budget: a clip sent again counts like any other.
-      if (limits.allows('speech', req.ip)) {
+      // Only if the whole clip still fits in the speech budget: a clip sent again counts like any other.
+      if (limits.fits('speech', req.ip, seconds)) {
         charge();
         ({ reply, data } = await send());
       }

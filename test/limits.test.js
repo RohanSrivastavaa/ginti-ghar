@@ -73,3 +73,16 @@ test('the hourly usage line has numbers only and starts afresh', () => {
   assert.ok(!line.includes('1.2.3.4'));
   assert.equal(tally.take(), '');
 });
+
+test('an amount fits only when all of it is under both the day cap and the visitor cap', () => {
+  const limits = createLimits({ speech: { day: 2, visitor: 1 }, claude: { day: 0, visitor: 0 } });
+  assert.ok(limits.fits('speech', 'a', 1));
+  limits.spend('speech', 'a', 0.5);
+  assert.ok(limits.allows('speech', 'a')); // some of the visitor's second is left
+  assert.ok(!limits.fits('speech', 'a', 0.75)); // but not this much
+  assert.ok(limits.fits('speech', 'a', 0.5)); // exactly what is left fits
+  limits.spend('speech', 'b', 1);
+  assert.ok(!limits.fits('speech', 'c', 1)); // 1.5 of the day's 2 are gone
+  assert.ok(limits.fits('speech', 'c', 0.5));
+  assert.ok(createLimits(capsFromEnv({})).fits('speech', 'a', 100000)); // no caps, no limit
+});

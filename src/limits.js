@@ -30,6 +30,12 @@ export function createLimits(caps, now = Date.now) {
       const { day: forAll, visitor: forOne } = caps[kind];
       return (!forAll || used.all < forAll) && (!forOne || (used.by.get(visitor) || 0) < forOne);
     },
+    // Whether all of `amount` still fits under both of today's caps for this visitor.
+    fits(kind, visitor, amount) {
+      const used = today()[kind];
+      const { day: forAll, visitor: forOne } = caps[kind];
+      return (!forAll || used.all + amount <= forAll) && (!forOne || (used.by.get(visitor) || 0) + amount <= forOne);
+    },
     spend(kind, visitor, amount = 1) {
       const used = today()[kind];
       used.all += amount;
