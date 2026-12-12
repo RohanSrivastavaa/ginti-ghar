@@ -4,16 +4,16 @@
 // and once more, settled, when they stop (final).
 //
 // No speech is lost to a broken connection. Audio stays on the phone until a final has covered
-// it. When the socket drops it is opened once more and that audio sent again; if that fails
-// too, the audio no final covered is handed back as WAV clips, for the app to send the way it
-// does without live words.
+// it, and is never let go before. When the socket drops it is opened once more and that audio
+// sent again; if that fails too, the audio no final covered is handed back as WAV clips, for the
+// app to send the way it does without live words.
 //
 // Everything but startLive() runs in Node too, which is how it is tested.
 
 export const RATE = 16000;   // samples a second, as Sarvam is sent them
 const PIECE = RATE / 10;     // 100 ms, the piece size Sarvam asks for
 const LOUD = 0.02;           // a level that counts as speech, as in app.js
-const KEEP_SECONDS = 120;    // the most audio kept waiting for its final; past it the oldest goes
+const KEEP_SECONDS = 300;    // the most audio that may wait for a final: past it, live words are not working
 const CLIP_SECONDS = 25;     // audio handed back comes in clips no longer than app.js records
 const RETRY_MS = 500;        // the wait before a dropped socket is opened again
 const END_MS = 5000;         // after stop(), the longest wait for the last words
@@ -92,9 +92,12 @@ const level = (samples) => Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) 
 export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onError = () => {} }) {
   let socket = null;
   let ready = false;    // the server has said Sarvam is listening
-  let kept = [];        // 100 ms pieces { pcm, loud } no final has covered yet
+  let kept = [];        // pieces { pcm, loud } no final has covered yet, in order, with no gaps
   let keptFrom = 0;     // the sample number kept[0] starts at, counted from the first push
-  let sentFrom = 0;     // the sample number this socket's audio starts at: Sarvam's `end` counts from it
+  let keptTo = 0;       // the sample number the last of kept ends at
+  let covered = 0;      // the sample number the finals so far reach: the audio before it is let go
+  let sentFrom = 0;     // the sample number this socket's audio starts at: Sarvam's times count from it
+  let sentTo = 0;       // the sample number this socket has sent audio up to
   let burst = 0;        // bytes of kept audio sent at once when this socket opened
   let tail = new Float32Array(0); // under 100 ms, waiting for the rest
   let retried = false;  // the socket was opened again, and no final has come since
@@ -108,9 +111,14 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   let waited;
   let over = false;
 
+  // The audio no final covered, with the last few samples not yet a whole piece, as WAV clips
+  // for the clip path. None when none of it is loud enough to be speech: the clip path drops such
+  // a clip too.
   const clips = () => {
     const left = kept;
+    if (tail.length) left.push({ pcm: toPcm(tail), loud: level(tail) > LOUD });
     kept = [];
+    tail = new Float32Array(0);
     if (!left.some((piece) => piece.loud)) return [];
     const out = [];
     for (let at = 0; at < left.length; at += CLIP_SECONDS * 10) out.push(wavOf(left.slice(at, at + CLIP_SECONDS * 10).map((piece) => piece.pcm)));
@@ -136,21 +144,47 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
     retried = true;
     retry = setTimeout(open, RETRY_MS);
   };
+  // The socket is ended from this side, as if it had dropped: its close may never come.
+  const giveUp = () => {
+    socket.onclose = socket.onmessage = null;
+    socket.close();
+    dropped();
+  };
+  // Lets go of the audio up to sample `upto`, which a final has covered: whole pieces, and the
+  // start of the piece it falls in.
+  const cover = (upto) => {
+    if (upto <= covered) return;
+    covered = upto;
+    while (kept.length && keptFrom < covered) {
+      const piece = kept[0];
+      const cut = covered - keptFrom;
+      if (cut >= piece.pcm.length) {
+        kept.shift();
+        keptFrom += piece.pcm.length;
+      } else {
+        piece.pcm = piece.pcm.subarray(cut);
+        keptFrom = covered;
+      }
+    }
+  };
   const add = (samples) => {
     const piece = { pcm: toPcm(samples), loud: level(samples) > LOUD };
     kept.push(piece);
-    while (kept.length > KEEP_SECONDS * 10) keptFrom += kept.shift().pcm.length;
+    keptTo += piece.pcm.length;
+    // No audio is let go before a final covers it. When none has for this long, live words are
+    // not working, and the session ends and hands it all back.
+    if (keptTo - keptFrom > KEEP_SECONDS * RATE) {
+      problem = { error: 'no_words', message: 'No words came back for 5 minutes.', retry: false };
+      return giveUp();
+    }
     if (!ready) return;
     socket.send(piece.pcm);
+    sentTo += piece.pcm.length;
     // A connection can die without closing, as a phone's does when it changes network. The audio
-    // then piles up unsent, so the socket is given up as if it had dropped. Its close may never come.
-    // The audio sent again all at once on opening is allowed for until it has gone.
+    // then piles up unsent, so the socket is given up as if it had dropped. The audio sent again
+    // all at once on opening is allowed for until it has gone.
     if (socket.bufferedAmount <= STALL_BYTES) burst = 0;
-    else if (socket.bufferedAmount > STALL_BYTES + burst) {
-      socket.onclose = socket.onmessage = null;
-      socket.close();
-      dropped();
-    }
+    else if (socket.bufferedAmount > STALL_BYTES + burst) giveUp();
   };
 
   const open = () => {
@@ -167,14 +201,15 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
       } catch {
         return;
       }
-      const utterance = first + (Number(said.utterance) || 0);
+      const utterance = first + (Number.isInteger(said.utterance) && said.utterance >= 0 ? said.utterance : 0);
       if (said.event === 'ready') {
         // Sarvam's times count from the first audio this socket sends: all that is kept.
         ready = true;
-        sentFrom = keptFrom;
+        sentFrom = sentTo = keptFrom;
         burst = 0;
         for (const piece of kept) {
           socket.send(piece.pcm);
+          sentTo += piece.pcm.length;
           burst += piece.pcm.byteLength;
         }
       } else if (said.event === 'partial') {
@@ -187,14 +222,16 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
         next = Math.max(next, utterance + 1);
         retried = false;
         shown.delete(utterance);
-        // The audio the final covers is let go. Without `end` it all stays, to be safe.
-        if (Number.isFinite(said.end)) {
-          const upto = sentFrom + Math.round(said.end * RATE);
-          while (kept.length && keptFrom + kept[0].pcm.length <= upto) keptFrom += kept.shift().pcm.length;
-        }
+        // The audio the final covers is let go, to the sample. Its `end` is trusted only within the
+        // audio this socket sent (a twentieth of a second past it is the same audio, rounded):
+        // without one, all of it stays, to be sent again or handed back.
+        const upto = typeof said.end === 'number' && said.end > 0 ? sentFrom + Math.round(said.end * RATE) : Infinity;
+        const end = upto <= sentTo + RATE / 20 ? said.end : null;
+        if (end !== null) cover(Math.min(upto, sentTo));
+        const start = typeof said.start === 'number' && end !== null && said.start >= 0 && said.start <= end ? said.start : null;
         // Sarvam's times count from this socket's first audio; the app's from the session's.
-        const at = (seconds) => (Number.isFinite(seconds) ? sentFrom / RATE + seconds : null);
-        onFinal({ utterance, text: said.text || '', language: said.language || null, start: at(said.start), end: at(said.end) });
+        const at = (seconds) => (seconds === null ? null : sentFrom / RATE + seconds);
+        onFinal({ utterance, text: said.text || '', language: said.language || null, start: at(start), end: at(end) });
       } else if (said.event === 'error') {
         problem = said;
       }
