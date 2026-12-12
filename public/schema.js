@@ -128,7 +128,8 @@ export function looksWrong(field, value) {
 // words, in Hindi, Punjabi, Kannada or English, one digit at a time, these are read as digits too.
 // The Roman spellings of Kannada 6 and 7 are left out because they are everyday words in
 // other languages: "aaru" is "who" in Malayalam, "aru" is "and" in Assamese, and "elu" or
-// "yelu" is also "get up". Their Kannada spellings (ಆರು, ಏಳು) are read.
+// "yelu" is also "get up". The Kannada spelling ಆರು is read, and so is ಏಳು, but only inside a
+// number, because it too means "get up" (see numbersSaid).
 const DIGIT_WORDS = [
   ['zero', 'shunya', 'शून्य', 'ज़ीरो', 'जीरो', 'सिफ़र', 'सिफर', 'ਸਿਫ਼ਰ', 'ਸਿਫਰ', 'ਜ਼ੀਰੋ', 'ਜੀਰੋ', 'ಸೊನ್ನೆ', 'ಶೂನ್ಯ', 'ಜೀರೋ', 'ಝೀರೋ', 'sonne'],
   ['one', 'ek', 'एक', 'वन', 'ਇੱਕ', 'ਇਕ', 'ಒಂದು', 'ondu'],
@@ -137,7 +138,7 @@ const DIGIT_WORDS = [
   ['four', 'char', 'chaar', 'चार', 'फ़ोर', 'फोर', 'ਚਾਰ', 'ನಾಲ್ಕು', 'ನಾಕು', 'naalku', 'nalku'],
   ['five', 'paanch', 'panch', 'पाँच', 'पांच', 'फ़ाइव', 'फाइव', 'ਪੰਜ', 'ಐದು', 'ಅಯ್ದು', 'aidu'],
   ['six', 'chhah', 'chhe', 'छह', 'छः', 'छे', 'सिक्स', 'ਛੇ', 'ಆರು'],
-  ['seven', 'saat', 'सात', 'सेवन', 'ਸੱਤ', 'ಏಳು'],
+  ['seven', 'saat', 'सात', 'सेवन', 'ਸੱਤ'],
   ['eight', 'aath', 'आठ', 'एट', 'ਅੱਠ', 'ਅਠ', 'ಎಂಟು', 'entu', 'yentu'],
   ['nine', 'nau', 'नौ', 'नाइन', 'ਨੌਂ', 'ਨੌ', 'ಒಂಬತ್ತು', 'ಒಂಭತ್ತು', 'ombattu', 'ombathu'],
 ];
@@ -243,6 +244,7 @@ const DIGIT_OF = new Map(DIGIT_WORDS.flatMap((words, digit) => words.map((word) 
 const PAIR_OF = new Map(Object.entries(PAIR_WORDS).flatMap(([pair, words]) => words.map((word) => [word.normalize('NFC'), pair])));
 const TEENS = ['ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const UNITS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
 const REPEATS = { double: 2, डबल: 2, triple: 3, ट्रिपल: 3 };
 // What may come between the pieces of one number: spaces, commas, hyphens or a pause ("...").
 const BETWEEN_PIECES = /^(?:[\s,-]|\.{2,}|…)*$/;
@@ -269,31 +271,49 @@ function numbersSaid(text) {
   for (let i = 0; i < words.length; i += 1) {
     const { word, start } = words[i];
     let said = '';
+    let unsure = false; // an "Oh" that may be just "oh"
     if (/^\d+$/.test(word)) said = word;
     else if (DIGIT_OF.has(word)) said = DIGIT_OF.get(word);
     else if (word === 'oh') {
-      // "Oh" is a zero only inside a number, after another digit or "double", as in "nine eight oh one".
-      // Anywhere else it is just "oh", so "Oh, 9876543210" stays ten digits.
-      const last = out.at(-1);
-      if (times > 1 || (last && last.end === words[i - 1].end && BETWEEN_PIECES.test(source.slice(last.end, start)))) said = '0';
+      // "Oh" is a zero: "nine eight oh one", "oh one two three". But an "Oh" that starts a sentence,
+      // with a comma, stop or pause straight after it, may be just "oh" (see the end of this function).
+      said = '0';
+      unsure = /(?:^|[!?।॥\]]|(?<!\.)\.)\s*$/.test(source.slice(0, start)) && /^(?:[,.!?;:।]|…)/.test(source.slice(words[i].end));
+    } else if (word === 'ಏಳು') {
+      // ಏಳು is seven, and also "get up". So it is seven only in a number said digit by digit: next
+      // to another digit said as a word, or with digits on both sides. In "ಮನೆ 12345, ಏಳು" it is not.
+      const digitWord = (w) => DIGIT_OF.has(w) || w === 'ಏಳು';
+      const before = i > 0 && BETWEEN_PIECES.test(source.slice(words[i - 1].end, start)) ? words[i - 1].word : '';
+      const after = i + 1 < words.length && BETWEEN_PIECES.test(source.slice(words[i].end, words[i + 1].start)) ? words[i + 1].word : '';
+      const bothDigits = /^\d+$/.test(before) && /^\d+$/.test(after);
+      if (digitWord(before) || digitWord(after) || bothDigits) said = '7';
     } else if (PAIR_OF.has(word)) said = PAIR_OF.get(word);
     else if (TEENS.includes(word)) said = String(10 + TEENS.indexOf(word));
     else if (TENS.includes(word)) {
-      // "ninety eight" is 98, and "ninety" by itself is 90
-      const unit = DIGIT_OF.get(words[i + 1]?.word);
-      const pair = unit && unit !== '0' && /^[a-z]+$/.test(words[i + 1].word);
-      said = `${TENS.indexOf(word) + 2}${pair ? unit : '0'}`;
+      // "ninety eight" is 98, and "ninety" by itself is 90. Only an English unit straight after it,
+      // with just a space or hyphen between, makes a pair: "ninety. ondu" is 90, then 1.
+      const next = words[i + 1];
+      const pair = next && UNITS.includes(next.word) && /^[\s-]+$/.test(source.slice(words[i].end, next.start));
+      said = `${TENS.indexOf(word) + 2}${pair ? UNITS.indexOf(next.word) + 1 : '0'}`;
       if (pair) i += 1;
     } else if (REPEATS[word]) {
       times = REPEATS[word];
       from = start;
       continue;
     }
-    if (said) out.push({ digits: said.repeat(times), start: from ?? start, end: words[i].end });
+    if (said) out.push({ digits: said.repeat(times), start: from ?? start, end: words[i].end, unsure });
     times = 1;
     from = null;
   }
-  return out;
+  // An unsure "Oh" is dropped, so "Oh, 9876543210" has ten digits, not eleven. It stays a zero only
+  // when the digits joined after it are too few to be hidden by themselves: then a number that
+  // starts with a spoken zero is still hidden whole, as it always was.
+  return out.filter((n, k) => {
+    if (!n.unsure) return true;
+    let after = 0;
+    for (let j = k + 1, end = n.end; j < out.length && BETWEEN_PIECES.test(source.slice(end, out[j].start)); end = out[j].end, j += 1) after += out[j].digits.length;
+    return after > 0 && after < HIDE_FROM;
+  });
 }
 
 export const digitsHeard = (text) => numbersSaid(text).map((n) => n.digits).join('');

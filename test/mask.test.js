@@ -185,7 +185,7 @@ test('"oh" is a zero only inside a number, so "Oh" before a mobile number adds n
   assert.equal(numbers.hide('Oh, 9876543210'), 'Oh, <number 1: 10 digits>');
   assert.equal(numbers.restore('<number 1: 10 digits>'), '9876543210');
   assert.ok(!looksWrong(FIELDS.find((f) => f.key === 'mobile'), numbers.restore('<number 1: 10 digits>')));
-  assert.equal(digitsHeard('oh, nine eight oh one'), '9801');
+  assert.equal(digitsHeard('Oh, nine eight seven six five four three two one oh'), '9876543210');
   assert.equal(digitsHeard('nine eight seven six five four three two one oh'), '9876543210');
   assert.equal(digitsHeard('nine eight double oh one'), '98001');
   assert.equal(digitsHeard('age 54. Oh, and her mobile'), '54'); // a sentence end comes between
@@ -253,4 +253,37 @@ test('a Kannada sentence with one small number in it is left for Claude', () => 
 
 test('Roman words that mean six or seven in Kannada but are everyday words elsewhere are not read as numbers', () => {
   assert.equal(digitsHeard('aaru vannu? deuta aru maa. elu, yelu'), '');
+});
+
+test('a number that starts with a spoken "oh" keeps it as a zero, so a six digit number said that way is still hidden', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('oh one two three four five'), '<number 1: 6 digits>');
+  assert.equal(numbers.restore('<number 1: 6 digits>'), '012345');
+  assert.equal(numbers.hide('ration card oh 12345'), 'ration card <number 1: 6 digits>');
+  assert.equal(numbers.hide('Oh, one, two, three, four, five'), '<number 1: 6 digits>'); // without the "oh" it would be too short to hide
+  assert.equal(numbers.hide('[family] Oh! 9876543210'), '[family] Oh! <number 2: 10 digits>'); // an "Oh" that starts a sentence, with a stop after it, is not a digit
+});
+
+test('ಏಳು, which also means "get up", is seven only in a number said digit by digit', () => {
+  const numbers = numberHider();
+  for (const text of ['ಮನೆ ನಂಬರ್ 12345 ಏಳು', 'ಮನೆ 12345, ಏಳು ಬೇಗ']) assert.equal(numbers.hide(text), text);
+  assert.equal(digitsHeard('ಏಳು, ಬೇಗ ಬಾ'), '');
+  assert.equal(digitsHeard('ಆರು ಏಳು'), '67');
+  assert.equal(digitsHeard('ಏಳು ಎಂಟು'), '78');
+  assert.equal(digitsHeard('98 ಏಳು 65'), '98765');
+});
+
+test('an English tens word pairs only with an English unit right after it, never across a sentence end', () => {
+  assert.equal(digitsHeard('ninety. ondu'), '901');
+  assert.equal(digitsHeard('ninety ondu'), '901');
+  assert.equal(digitsHeard('ninety. one'), '901');
+  assert.equal(digitsHeard('ninety-eight'), '98');
+});
+
+// Kept as it is on purpose, the same in every script: numbers with only spaces, commas or hyphens
+// between them are one number, so a house number said just before a year is hidden with it.
+test('a house number followed by a year is joined and hidden the same way in every script', () => {
+  for (const text of ['house 12 1990', 'घर १२ १९९०', 'ਘਰ ੧੨ ੧੯੯੦', 'ಮನೆ ೧೨ ೧೯೯೦']) {
+    assert.equal(numberHider().hide(text).split(' ').slice(1).join(' '), '<number 1: 6 digits>', text);
+  }
 });
