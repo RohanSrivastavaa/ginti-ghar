@@ -121,8 +121,8 @@ dl { display: grid; grid-template-columns: repeat(6, auto); gap: 0; margin: 8px 
 dl div { padding: 4px 6px 0 0; }
 dt { color: #444; font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.04em; }
 dd { margin: 0; font-weight: 600; min-height: 1.3em; overflow-wrap: anywhere; }
-.approved { color: #0a6b2d; font-size: 9pt; }
-.pending { color: #555; font-size: 9pt; font-weight: 400; }
+.approved { flex: none; white-space: nowrap; color: #0a6b2d; font-size: 9pt; }
+.pending { flex: none; white-space: nowrap; color: #555; font-size: 9pt; font-weight: 400; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 col.no { width: 9mm; }
 col.title { width: 57%; }

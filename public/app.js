@@ -362,14 +362,17 @@ function openAnswer(personId, field) {
   const value = person[field.key];
   state.answer = { personId, key: field.key };
   $('answerWho').textContent = person.name || t('newMember');
-  $('answerLabel').textContent = value ? `${t(`f.${field.key}`)}: ${value}` : t(`f.${field.key}`);
+  // The answer as the sheet shows it: in the screen's language, and an Aadhaar number with only its last four digits.
+  $('answerLabel').textContent = value ? `${t(`f.${field.key}`)}: ${shown(person, field.key)}` : t(`f.${field.key}`);
   $('answerQuestion').textContent = `Q${field.q} · ${t(`q.${field.key}`)}`;
 
-  // The sample household is only looked at: its answers show where they came from and how they
-  // were made, and nothing on the card can change them.
+  // The sample household is only looked at, and so is an approved member until the approval is
+  // taken back: their answers show where they came from and how they were made, and nothing on
+  // the card can change them.
   const sample = Boolean(state.household.showcase);
+  const readOnly = sample || Boolean(person.approved);
   $('answerReview').hidden = !needsReview(person, field.key);
-  $('answerOk').hidden = sample;
+  $('answerOk').hidden = readOnly;
   const source = state.sources[personId]?.[field.key];
   const box = $('answerSource');
   box.textContent = '';
@@ -399,19 +402,19 @@ function openAnswer(personId, field) {
   const options = ENUMS[field.key];
   const choices = $('answerChoices');
   choices.textContent = '';
-  for (const option of sample ? [] : options || []) {
+  for (const option of readOnly ? [] : options || []) {
     const choice = el('button', 'choice' + (value === option ? ' on' : ''), t(`o.${option}`));
     choice.type = 'button';
     choice.addEventListener('click', () => setAnswer(option));
     choices.append(choice);
   }
-  $('answerForm').hidden = Boolean(options) || sample;
+  $('answerForm').hidden = Boolean(options) || readOnly;
   $('answerInput').value = value || '';
   $('answerInput').inputMode = AGES.includes(field.key) ? 'numeric' : ''; // a phone shows its number keys for an age
   $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
-  $('answerClear').hidden = !value || sample;
+  $('answerClear').hidden = !value || readOnly;
   $('answer').hidden = false;
-  if (!options && !sample) $('answerInput').focus();
+  if (!options && !readOnly) $('answerInput').focus();
 }
 
 // How an answer was made, a step at a time: what Claude was given, with long numbers
@@ -586,6 +589,7 @@ function personCard(person, editable, provisional, saved, preview, offlineKeys =
   const onSheet = Boolean(saved);
   const sample = Boolean(state.household.showcase); // the sample household is only looked at
   const canEdit = editable && onSheet && !saved.approved;
+  const canOpen = editable && onSheet; // an approved member's answers still open, to be looked at (openAnswer)
   const card = el('details', 'person');
   if (!onSheet) card.style.outline = '1px dashed var(--soft)';
   card.open = !editable || Boolean(onSheet && state.open[person.id]);
@@ -629,7 +633,7 @@ function personCard(person, editable, provisional, saved, preview, offlineKeys =
       section = here;
       fields.append(el('h4', '', t(`s.${here.from}`)));
     }
-    fields.append(fieldChip(person, field, canEdit, freshKeys.includes(field.key), provisional.includes(field.key), preview, offlineKeys.has(field.key)));
+    fields.append(fieldChip(person, field, canOpen, freshKeys.includes(field.key), provisional.includes(field.key), preview, offlineKeys.has(field.key)));
   }
   if (canEdit && !sample) {
     const remove = el('button', 'remove', t('remove'));
@@ -2603,9 +2607,10 @@ const isDemoHome = (home) => home.demo === true || (home.demo === undefined && h
 state.saved = tidyHomes(loadHouseholds().filter((home) => !home.showcase), isDemoHome);
 storeHouseholds();
 // The demo button and the note about keys are for whoever is trying the app out, not part
-// of the app, so on a wide screen they sit beside the phone. On a narrow one that panel is
-// hidden, and they go inside the app so the demo can still be played.
-const wideScreen = matchMedia('(min-width: 901px)');
+// of the app, so on a wide screen they sit beside the phone. On a narrow one, or a phone on its
+// side, that panel is hidden, and they go inside the app so the demo can still be played.
+// These sizes match the media queries in style.css.
+const wideScreen = matchMedia('(min-width: 1001px), (min-width: 901px) and (min-height: 501px)');
 // The sample household that shows every check opens from a quiet link that goes with the
 // demo button, or from the address with ?showcase=1 at the end.
 const showcaseLink = el('a', 'videolink');
@@ -2616,13 +2621,17 @@ const placeDemoButton = () => {
     document.querySelector('.demorow').append($('guideBtn'), $('demoBtn'), $('setupBtn'));
     document.querySelector('.demorow').after($('setup'));
     document.querySelector('.demorow').after(showcaseLink);
+    document.querySelector('.phone').append($('saidEnumerator'), $('saidFamily')); // what the demo's people say, beside the phone
   } else {
     document.querySelector('.appbar select.lang').before($('setupBtn'));
     $('notice').after($('setup'));
     // Until sign-in the sign-in screen covers the app, so the demo button waits on it.
     const signedOut = $('screen').classList.contains('signedout');
-    document.querySelector('.page.talk').append(showcaseLink, ...(signedOut ? [] : [$('demoBtn')]), $('guideBtn'));
+    // They come at the end of the sheet and scroll with it, so they never sit under the mic or take room from the sheet.
+    document.querySelector('.live').append(showcaseLink, ...(signedOut ? [] : [$('demoBtn')]), $('guideBtn'));
     if (signedOut) document.querySelector('.logincard').append($('demoBtn'));
+    // What the demo's people say shows as a caption in the mic's row, just above the mic.
+    $('dock').append($('saidEnumerator'), $('saidFamily'));
   }
 };
 // The note opens from its button. Inside the phone a tap on the note closes it again.
