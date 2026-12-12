@@ -273,11 +273,17 @@ test('ಏಳು, which also means "get up", is seven only in a number said digit
   assert.equal(digitsHeard('98 ಏಳು 65'), '98765');
 });
 
-test('an English tens word pairs only with an English unit right after it, never across a sentence end', () => {
+test('an English tens word does not pair with a Roman Kannada unit, nor across a sentence end', () => {
   assert.equal(digitsHeard('ninety. ondu'), '901');
   assert.equal(digitsHeard('ninety ondu'), '901');
   assert.equal(digitsHeard('ninety. one'), '901');
   assert.equal(digitsHeard('ninety-eight'), '98');
+});
+
+test('an English tens word pairs with a Hindi unit in the same sentence, as Hinglish speakers say it', () => {
+  assert.equal(digitsHeard('ninety ek'), '91');
+  assert.equal(digitsHeard('ninety-ek'), '91');
+  assert.equal(digitsHeard('ninety. ek'), '901');
 });
 
 // Kept as it is on purpose, the same in every script: numbers with only spaces, commas or hyphens

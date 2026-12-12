@@ -244,7 +244,8 @@ const DIGIT_OF = new Map(DIGIT_WORDS.flatMap((words, digit) => words.map((word) 
 const PAIR_OF = new Map(Object.entries(PAIR_WORDS).flatMap(([pair, words]) => words.map((word) => [word.normalize('NFC'), pair])));
 const TEENS = ['ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
-const UNITS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+// The units a tens word pairs with: English, and the Hindi ones Hinglish speakers mix in ("ninety ek" is 91).
+const UNITS = [['one', 'ek'], ['two', 'do'], ['three', 'teen'], ['four', 'char', 'chaar'], ['five', 'paanch', 'panch'], ['six', 'chhah', 'chhe'], ['seven', 'saat'], ['eight', 'aath'], ['nine', 'nau']];
 const REPEATS = { double: 2, डबल: 2, triple: 3, ट्रिपल: 3 };
 // What may come between the pieces of one number: spaces, commas, hyphens or a pause ("...").
 const BETWEEN_PIECES = /^(?:[\s,-]|\.{2,}|…)*$/;
@@ -290,11 +291,12 @@ function numbersSaid(text) {
     } else if (PAIR_OF.has(word)) said = PAIR_OF.get(word);
     else if (TEENS.includes(word)) said = String(10 + TEENS.indexOf(word));
     else if (TENS.includes(word)) {
-      // "ninety eight" is 98, and "ninety" by itself is 90. Only an English unit straight after it,
-      // with just a space or hyphen between, makes a pair: "ninety. ondu" is 90, then 1.
+      // "ninety eight" is 98, and "ninety" by itself is 90. Only a unit in UNITS straight after it,
+      // with just a space or hyphen between, makes a pair: "ninety. ek" and "ninety ondu" are 90, then 1.
       const next = words[i + 1];
-      const pair = next && UNITS.includes(next.word) && /^[\s-]+$/.test(source.slice(words[i].end, next.start));
-      said = `${TENS.indexOf(word) + 2}${pair ? UNITS.indexOf(next.word) + 1 : '0'}`;
+      const unit = next && /^[\s-]+$/.test(source.slice(words[i].end, next.start)) ? UNITS.findIndex((units) => units.includes(next.word)) + 1 : 0;
+      const pair = unit > 0;
+      said = `${TENS.indexOf(word) + 2}${pair ? unit : '0'}`;
       if (pair) i += 1;
     } else if (REPEATS[word]) {
       times = REPEATS[word];
