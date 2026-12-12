@@ -244,8 +244,8 @@ const DIGIT_OF = new Map(DIGIT_WORDS.flatMap((words, digit) => words.map((word) 
 const PAIR_OF = new Map(Object.entries(PAIR_WORDS).flatMap(([pair, words]) => words.map((word) => [word.normalize('NFC'), pair])));
 const TEENS = ['ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
-// The units a tens word pairs with: English, and the Hindi ones Hinglish speakers mix in ("ninety ek" is 91).
-const UNITS = [['one', 'ek'], ['two', 'do'], ['three', 'teen'], ['four', 'char', 'chaar'], ['five', 'paanch', 'panch'], ['six', 'chhah', 'chhe'], ['seven', 'saat'], ['eight', 'aath'], ['nine', 'nau']];
+// Roman Kannada digit words never pair with an English tens word: "ninety ondu" is 90, then 1.
+const KANNADA_ROMAN = ['sonne', 'ondu', 'eradu', 'mooru', 'naalku', 'nalku', 'aidu', 'entu', 'yentu', 'ombattu', 'ombathu'];
 const REPEATS = { double: 2, डबल: 2, triple: 3, ट्रिपल: 3 };
 // Every script keeps its digits 0 to 9 as ten letters in a row, so a digit is worth how many
 // digits come before it in that row: ९, ੯, ৯ and ೯ are all 9.
@@ -275,11 +275,9 @@ function numbersSaid(text) {
     else if (PAIR_OF.has(word)) said = PAIR_OF.get(word);
     else if (TEENS.includes(word)) said = String(10 + TEENS.indexOf(word));
     else if (TENS.includes(word)) {
-      // "ninety eight" is 98, and "ninety" by itself is 90. Only a unit in UNITS straight after it,
-      // with just a space or hyphen between, makes a pair: "ninety. ek" and "ninety ondu" are 90, then 1.
-      const next = words[i + 1];
-      const unit = next && /^[\s-]+$/.test(source.slice(words[i].end, next.start)) ? UNITS.findIndex((units) => units.includes(next.word)) + 1 : 0;
-      const pair = unit > 0;
+      // "ninety eight" is 98, and "ninety" by itself is 90
+      const unit = DIGIT_OF.get(words[i + 1]?.word);
+      const pair = unit && unit !== '0' && /^[a-z]+$/.test(words[i + 1].word) && !KANNADA_ROMAN.includes(words[i + 1].word);
       said = `${TENS.indexOf(word) + 2}${pair ? unit : '0'}`;
       if (pair) i += 1;
     } else if (REPEATS[word]) {

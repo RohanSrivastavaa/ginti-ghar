@@ -275,17 +275,19 @@ test('ಏಳು is always read as seven, so a number said with it is hidden whol
   assert.equal(digitsHeard('ಆರು ಏಳು'), '67');
 });
 
-test('an English tens word does not pair with a Roman Kannada unit, nor across a sentence end', () => {
-  assert.equal(digitsHeard('ninety. ondu'), '901');
+test('an English tens word never pairs with a Roman Kannada unit', () => {
   assert.equal(digitsHeard('ninety ondu'), '901');
-  assert.equal(digitsHeard('ninety. one'), '901');
+  assert.equal(digitsHeard('ninety. ondu'), '901');
   assert.equal(digitsHeard('ninety-eight'), '98');
 });
 
-test('an English tens word pairs with a Hindi unit in the same sentence, as Hinglish speakers say it', () => {
+test('an English tens word pairs with the English or Hindi unit after it, whatever is between them, as on main', () => {
   assert.equal(digitsHeard('ninety ek'), '91');
-  assert.equal(digitsHeard('ninety-ek'), '91');
-  assert.equal(digitsHeard('ninety. ek'), '901');
+  assert.equal(digitsHeard('ninety. ek'), '91');
+  assert.equal(digitsHeard('ninety. one'), '91');
+  const numbers = numberHider();
+  assert.equal(numbers.hide('ID ninety – one two three four five'), 'ID <number 1: 6 digits>');
+  assert.equal(numbers.restore('<number 1: 6 digits>'), '912345');
 });
 
 // Kept as it is on purpose, the same in every script: numbers with only spaces, commas or hyphens
