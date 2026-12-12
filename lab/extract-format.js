@@ -96,7 +96,7 @@ async function runTrial(id, home, arm) {
     const start = performance.now();
     let first = null;
     const reply = await current.run(trial, () => extractChanges(stretch, {
-      format: arm.format,
+      format: arm.format === 'old' ? 'current' : 'lean',
       onAnswer: () => { first ??= performance.now() - start; },
     }));
     const { outputTokens, speed, cacheRead, stopReason } = trial;

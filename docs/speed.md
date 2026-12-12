@@ -108,7 +108,9 @@ The pause that ends a clip should stay at 500 ms (see "Not done").
 
 ## Lean reply format experiment
 
-`EXTRACT_FORMAT=lean` asks Claude to write `updates` first. Each answer uses `f`, `q`, `v` and `s` for its field, quote, value and certainty, and includes `d` only when it needs a localized display value. The reply still carries the transcript turns and their speakers so the answer review can show who said what. The server expands both the provisional and the final answers before running the usual checks and returning them to the phone. The flag defaults to the existing format.
+The server defaults to the lean format. Set `EXTRACT_FORMAT=current` in the server environment and restart it to restore the format labeled “current” in the tables below. Lean asks Claude to write `updates` first. Each answer uses `f`, `q`, `v` and `s` for its field, quote, value and certainty, and includes `d` only when it needs a localized display value. The reply still carries the transcript turns and their speakers so the answer review can show who said what. The server expands both the provisional and the final answers before running the usual checks and returning them to the phone.
+
+For a local fallback, start the server with `EXTRACT_FORMAT=current npm start`. With Docker Compose, stop the existing app and start it with `docker compose run --rm --service-ports -e EXTRACT_FORMAT=current app`.
 
 The paired replay uses the lab's script transcripts with their original voice labels and the app's usual English-screen replay settings. The fixed sample is `h001`, `h002`, `h003`, `h004`, `h005`, `h006`, `h007`, `h008`, `h009`, `h010`, `h011`, `h012`, `h013`, `h014`, `h015`, `h016`, `h017`, `h018`, `h019`, `h020`, `h021`, `h022`, `h023`, `h024`, and `h025`. Each model and format starts with a blank sheet and uses its own answers to fill the sheet along the way. Fable 5.2 tries fast mode as production does. Sonnet 5.5 and Haiku 5.5 use standard speed. The SDK model list confirmed all three IDs. [Anthropic model pricing and fast-mode availability](https://platform.claude.com/docs/en/about-claude/pricing)
 
@@ -143,7 +145,7 @@ Each combination completed 311 stretches. The first-answer column covers the str
 
 Lean Fable was fastest. Across the 241 stretches where both Fable formats emitted an answer, it delivered the first answer 0.68 seconds sooner (0.53–0.87). Across all stretches it finished 0.26 seconds sooner (0.14–0.39) and used 60 fewer output tokens (44–78), about 12%. Its paired difference in accuracy was +0.06 percentage points (−0.17 to +0.33), and its silent-error rate differed by less than +0.01 points (−0.24 to +0.24). Coverage was 1.50 points lower (−3.99 to +0.76).
 
-Keep Fable fast with the current format as the default. Lean Fable has a measured speed gain, and the paired quality intervals still allow lower accuracy or more silent errors. Sonnet and Haiku filled about 30 percentage points fewer keyed answers than the current setup. The ledger recorded **$45.05** for the six combinations and the lab scorer, within the $60 cap.
+The finale uses lean Fable fast. Both Fable formats produced five silent errors on the sample, and lean left 1.50 percentage points more fields for the enumerator to ask about. The paired quality intervals still allow lower accuracy or a higher silent-error rate. Sonnet and Haiku filled about 30 percentage points fewer keyed answers than the previous default. The ledger recorded **$45.05** for the six combinations and the lab scorer, within the $60 cap.
 
 ## Not done
 

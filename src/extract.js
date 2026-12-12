@@ -189,7 +189,7 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   // household still finds them ready after the walk to its door. Just after this rolls out, an
   // entry written for five minutes by the old code can still be read, and each read keeps it
   // alive, so the hour only applies from the next write. See docs/cost.md.
-  const lean = format === 'lean';
+  const lean = format !== 'current';
   const request = {
     model: MODEL,
     max_tokens: 16000,

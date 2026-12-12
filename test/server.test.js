@@ -25,6 +25,7 @@ async function startServer(t, requestsPerMinute = '0', claude = null, sarvam = n
   delete env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_AUTH_TOKEN;
   delete env.SARVAM_API_KEY;
+  delete env.EXTRACT_FORMAT;
   // An inherited Node option can load an env file before server.js runs.
   delete env.NODE_OPTIONS;
   // A stand-in for Claude on this machine, with a made-up key, when a test gives one.
@@ -187,18 +188,23 @@ async function startClaude(t, reply, { holdPlain = false } = {}) {
 
 const said = (field, value, quote, sure = true) => ({ field, quote, value, shown: null, sure });
 const stretch = { persons: [], context: '', utterance: '[family] मेरा नाम रवि वर्मा है। मैं खेती करता हूँ।', enumerator: 'Asha Singh' };
-const claudeReply = {
+const currentReply = {
   enumerator_name: null,
   turns: [{ who: 'family', voice: 'family', text: 'मेरा नाम रवि वर्मा है। मैं खेती करता हूँ।' }],
   speakers: [],
   updates: [{ id: null, set: [said('name', 'Ravi Verma', 'मेरा नाम रवि वर्मा है'), said('occupation', 'farmer', 'मैं खेती करता हूँ'), said('sex', 'man', 'मेरा नाम')] }],
   remove_ids: [],
 };
+const { updates, ...otherReplyFields } = currentReply;
+const claudeReply = {
+  updates: updates.map(({ id, set }) => ({ id, set: set.map(({ field, quote, value, sure }) => ({ f: field, q: quote, v: value, s: sure })) })),
+  ...otherReplyFields,
+};
 const asJson = (body) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-test('With ?stream=1, each checked answer arrives on its own line before the rest, and the last line is the plain reply.', async (t) => {
-  const claude = await startClaude(t, claudeReply);
-  const request = await startServer(t, '0', claude.url);
+async function checkExtractStream(t, reply, extraEnv, firstKey) {
+  const claude = await startClaude(t, reply);
+  const request = await startServer(t, '0', claude.url, null, extraEnv);
 
   const plain = await request('/api/extract', asJson(stretch));
   assert.equal(plain.status, 200);
@@ -227,10 +233,19 @@ test('With ?stream=1, each checked answer arrives on its own line before the res
   assert.equal(lines.length, 3); // the answer outside the fixed options was dropped, never streamed
   assert.equal(lines[2], `{"done":${plainBody}}`);
   const [plainRequest, streamRequest] = claude.requests;
+  assert.equal(Object.keys(plainRequest.output_config.format.schema.properties)[0], firstKey);
   assert.equal(plainRequest.stream, undefined);
   assert.equal(streamRequest.stream, true);
   const { stream, ...sameRequest } = streamRequest;
   assert.deepEqual(sameRequest, plainRequest);
+}
+
+test('With ?stream=1, each checked answer arrives on its own line before the rest, and the last line is the plain reply.', async (t) => {
+  await checkExtractStream(t, claudeReply, {}, 'updates');
+});
+
+test('With EXTRACT_FORMAT=current, the original format works for plain and streamed extraction.', async (t) => {
+  await checkExtractStream(t, currentReply, { EXTRACT_FORMAT: 'current' }, 'enumerator_name');
 });
 
 test('With ?stream=1, a request Claude turns away gets the same error reply as without it.', async (t) => {

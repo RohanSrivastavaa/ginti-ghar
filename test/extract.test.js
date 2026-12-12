@@ -6,6 +6,8 @@ import { KEYS, missingFor, numberHider } from '../public/schema.js';
 
 // Nothing may reach Claude from a test, even if a stub below were missed.
 process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9';
+// Most stubs use the original wire format. The default is tested with its own fixture.
+process.env.EXTRACT_FORMAT = 'current';
 
 // The stretch is hidden the way extractChanges hides it before the call, and `set` is the
 // answers a hand-written reply gives for one person. Claude is never called.
@@ -235,7 +237,7 @@ test('an answer is handed on as soon as its closing brace has been written', asy
   written.forEach((text, i) => assert.ok(text.endsWith(JSON.stringify(answers[i])), `answer ${i + 1} came before more of the reply was written`));
 });
 
-test('the lean flag writes answers before turns and preserves the checked reply on both paths', async (t) => {
+test('the default writes answers before turns and preserves the checked reply on both paths', async (t) => {
   const { updates, ...rest } = streamReply;
   const reply = {
     updates: updates.map(({ id, set }) => ({
@@ -249,14 +251,14 @@ test('the lean flag writes answers before turns and preserves the checked reply 
   expected.updates[0].set[0].shown = 'रवि वर्मा';
   const stretch = { ...streamStretch, show: 'hi' };
   const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => ({ stop_reason: 'end_turn', parsed_output: expected }));
-  const old = await extractChanges(stretch, { format: 'old' });
+  const old = await extractChanges(stretch);
 
   const savedFormat = process.env.EXTRACT_FORMAT;
   t.after(() => {
     if (savedFormat === undefined) delete process.env.EXTRACT_FORMAT;
     else process.env.EXTRACT_FORMAT = savedFormat;
   });
-  process.env.EXTRACT_FORMAT = 'lean';
+  delete process.env.EXTRACT_FORMAT;
   parse.mock.mockImplementation(async () => ({ stop_reason: 'end_turn', parsed_output: reply }));
   assert.deepEqual(await extractChanges(stretch), old);
   const leanRequest = parse.mock.calls[1].arguments[0];
