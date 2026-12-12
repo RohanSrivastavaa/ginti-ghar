@@ -19,15 +19,28 @@ Built for India Runs on Voice (Scaler × Wispr Flow). This is the finale build, 
 
 The 142 households are simulated: scripted families with answer keys, 26 of them spoken by computer voices. The lab that writes, voices, runs and scores them is in [`lab/`](lab/).
 
+**Time saved, an estimate only.** Simulations suggest Ginti could shorten a household visit by about 3.6 minutes (range −0.5 to 8.7 minutes, −4% to 54%); the real saving still has to be measured in a timed visit. This is a model estimate from simulated households, not a field measurement. [How it was worked out](docs/timing.md)
+
 ## New in the finale build
 
 - **Consent first.** The family says yes before the microphone starts. If they say no, the enumerator types.
 - **The exact words behind every answer.** Each answer carries the family's own words, and our code checks that they were really said. Tap an answer to see them and who said them.
 - **Answers checked against each other.** 18 rules, like the edit checks in census software: age at marriage above the age, a parent less than 12 years older than their child, two heads of household, one Aadhaar number on two people. A failed rule turns the answer red and says why.
-- **Long numbers hidden.** ID numbers said as digits are swapped for markers before the conversation reaches the language model, and put back afterwards.
+- **Long numbers hidden.** ID numbers said as digits, in Hindi pairs, in Punjabi digit words or digit by digit in Kannada are swapped for markers before the conversation reaches the language model, and put back afterwards.
 - **Show the working.** "How this answer was made" shows what the model was given and a tick or a cross for each check our code ran.
 - **Approve, then finish.** The enumerator approves each member, red answers first, and exports the sheet.
 - **A bad network is handled.** A slow connection is said on screen, and a stalled request is given up and sent again.
+- **Answers as Claude writes them.** Each answer reaches the sheet, already checked, as soon as Claude has written it. It has a dashed border until the whole reply comes, and only the whole reply is saved.
+- **Instant answers on the phone.** Easy answers, such as a name, an age or a relation, are filled on the phone the moment they are heard, with no network and at no cost. They are only shown, never saved, and Claude's reply replaces them. With no connection they say "Heard offline". [More](docs/quick.md)
+- **A second look at green answers.** A small model, learned from the lab's scored answers, gives each green answer heard in the visit a risk that it is wrong. A risky answer turns red and says why. It only ever adds a red mark. The data is simulated. Over all 413 lab runs, tested on households it never saw, with its settings chosen without them, the model would cut silent errors from 145 to 83. Most of the gain is one pattern, which a rule written by hand also catches. [More](docs/risk.md)
+- **Quicker to the sheet.** Most clips go up once instead of twice. The server gets Claude and Sarvam ready as the mic starts, and keeps their connections open. Claude writes a leaner reply, with the answers first. [More](docs/speed.md)
+- **A printed census schedule.** The 40 items of the gazette in order, one A4 page per person, with questions that do not apply in grey and answers to check in red. Every page says it is a practice copy.
+- **A sample household.** `/?showcase=1` opens a filled sheet that shows each check once, with no keys and no connection.
+- **Kannada.** With the screen in Kannada, the demo button plays a Kannada visit. The instant answers understand Kannada too.
+- **Safe offline.** Every module the app loads, and the Hindi and Punjabi text, is kept on the phone, so the app opens again with no connection. A clip waiting on the phone is kept until Claude has read it.
+- **Live words, opt-in.** With `?stt=live`, the microphone streams to Sarvam as it records, and words show in grey while people talk. [More](docs/live.md)
+- **Easier to read and tap at arm's length.** Red and green answers differ in shape as well as colour. An approved member's answers open read only.
+- **A check before a demo.** One command says, check by check, whether a copy is ready (below).
 
 ## Try it in two minutes
 
@@ -83,17 +96,35 @@ A `!` is a warning: a round trip above 500 ms, Claude slower than 8 seconds, or 
 
 It never reads `.env`, and it never prints what a server or a provider sends back.
 
+### Switches on the address
+
+Add these to the app's address, as in `http://localhost:8080/?stt=live`.
+
+- `?vad=room`: the phone learns how loud the room is to find pauses, and keeps soft talk, instead of using fixed levels. This phone remembers it. `?vad=fixed` goes back to the fixed levels, which are the default.
+- `?stt=live`: live words. Where the copy has Sarvam, the microphone streams to Sarvam's real-time speech to text, and words show in grey while people talk. Without it, the app records clips as before. If live words fail, the clips carry the words and nothing said is lost. Sarvam is paid for the whole time the mic is open, silence included: about ₹7.35 for 15 minutes. It has not been tried on a phone. [More](docs/live.md)
+
+### Going back to the earlier reply format
+
+The server asks Claude for the lean reply format, which puts the answers first. To go back to the earlier format:
+
+```bash
+EXTRACT_FORMAT=current npm start
+# or with Docker Compose, after stopping the running app:
+docker compose run --rm --service-ports -e EXTRACT_FORMAT=current app
+```
+
 ## How it works
 
 1. The phone records short clips, cut at pauses.
-2. Each clip becomes text, through Sarvam or an open Hindi model on our server.
-3. Open models on our server tell the voices apart.
-4. Our code hides long numbers.
-5. Claude suggests answers, each with the family's exact words.
-6. Our code checks every answer: the words were said, the digits were heard and are the right length, the Aadhaar check digit adds up, and the answers agree with each other.
-7. The sheet shows green or red. Our code decides what is still missing and who each question applies to, and the enumerator asks, then approves.
+2. Open models on our server cut each clip into turns and tell the voices apart.
+3. Each turn becomes text, through Sarvam or an open Hindi model on our server. Where it can, the server fetches the words in the same trip, so most clips go up once.
+4. The phone fills the easy answers at once, on its own. They are only shown until Claude answers.
+5. Our code hides long numbers.
+6. Claude suggests answers, each with the family's exact words. Each answer comes as soon as it is written, and only the whole reply is saved.
+7. Our code checks every answer: the words were said, the digits were heard and are the right length, the Aadhaar check digit adds up, and the answers agree with each other. A small model learned in our test lab can turn a green answer red too.
+8. The sheet shows green or red. Our code decides what is still missing and who each question applies to, and the enumerator asks, then approves.
 
-Steps 2 and 5 use outside services. The other five are our own code, and open models we run ourselves.
+Steps 3 and 6 use outside services. The other six are our own code, and open models we run ourselves.
 
 Further reading: [the 40 questions](QUESTIONS.md) · [what we measured](RESEARCH.md)
 
@@ -110,7 +141,7 @@ Further reading: [the 40 questions](QUESTIONS.md) · [what we measured](RESEARCH
 npm test
 ```
 
-61 tests, with no keys needed.
+461 tests, with no keys needed.
 
 Wispr Flow was used for dictation while building Ginti घर.
 

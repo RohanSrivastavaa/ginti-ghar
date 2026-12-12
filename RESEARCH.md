@@ -61,7 +61,7 @@ These are the published results from the simulated households. [Lab results](lab
 
 ## Checks on answers
 
-For each answer the model proposes, code checks whether the supporting words appear in the transcript. Where a field has fixed options, the server accepts only those values. It checks ID digits against the transcript where applicable, checks the expected length of mobile and Aadhaar numbers, and checks Aadhaar's leading digit and Verhoeff check digit. An answer goes red if the model was unsure, the quote cannot be found, or an applicable number check fails. The enumerator reviews the red answers. [Extraction checks](src/extract.js), [field and number checks](public/schema.js)
+For each answer the model proposes, code checks whether the supporting words appear in the transcript. Where a field has fixed options, the server accepts only those values. It checks ID digits against the transcript where applicable, checks the expected length of mobile and Aadhaar numbers, and checks Aadhaar's leading digit and Verhoeff check digit. An answer goes red if the model was unsure, the quote cannot be found, or an applicable number check fails. In the app, a small model learned from the lab's scored answers can also turn a green answer red. The enumerator reviews the red answers. [Extraction checks](src/extract.js), [field and number checks](public/schema.js), [risk model](docs/risk.md)
 
 The browser runs consistency checks when it applies new answers and after manual edits. When a rule finds a problem, the sheet marks the answer red and shows the reason so the enumerator can check it with the family. The 18 rules in `crossChecks` flag these cases. [Browser](public/app.js), [consistency rules](public/schema.js)
 
