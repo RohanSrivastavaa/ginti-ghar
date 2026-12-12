@@ -10,7 +10,7 @@
 // Every rule needs the person to be plain from the words, and gives up when it is not. A
 // wrong instant answer is worse than none, so a rule is kept only if it is right at least
 // 98 times in 100 on the lab households (see docs/quick.md).
-import { digitsHeard, quoteFound } from './schema.js';
+import { FIELDS, applyUpdates, digitsHeard, quoteFound } from './schema.js';
 
 // ---------- words ----------
 
@@ -669,4 +669,104 @@ export function quickAnswers({ line, before = [], persons = [] }) {
   }
 
   return { updates: updates(), speakers };
+}
+
+// ---------- provisional preview ----------
+
+const FIELD_KEYS = FIELDS.map((f) => f.key);
+const hasValue = (v) => v !== null && v !== undefined && String(v).trim() !== '';
+const findPerson = (list, u) => (u.id ? list.find((p) => p.id === u.id) : null)
+  || (hasValue(u.name) ? list.find((p) => hasValue(p.name) && p.name.trim().toLowerCase() === String(u.name).trim().toLowerCase()) : null);
+const lockedField = (person, key, sources) => Boolean(person && (hasValue(person[key]) || person.cleared?.includes(key) || sources?.[person.id]?.[key]?.byHand));
+
+// Works out quick answers for a newly heard line and folds them into the single provisional
+// preview (`state.preview`). Existing answers, hand edits and hand-clears stay untouched.
+export function addQuickPreview({ preview = null, line, person, before = [], persons = [], sources = {} }) {
+  const projected = preview?.length ? applyUpdates(persons, preview).persons : persons;
+  let speakerId = person ?? line?.person;
+  if (!speakerId && line?.voice && preview?.length) {
+    const spoke = preview.findLast((u) => u.quick && u.speakerVoice === line.voice && hasValue(u.speakerName));
+    if (spoke) speakerId = projected.find((p) => hasValue(p.name) && p.name.trim().toLowerCase() === spoke.speakerName.trim().toLowerCase())?.id;
+  }
+  const { updates, speakers } = quickAnswers({ line: speakerId ? { ...line, person: speakerId } : line, before, persons: projected });
+  const next = preview ? [...preview] : [];
+  const named = speakers.find((s) => s.voice && s.voice === line?.voice);
+  for (const raw of updates) {
+    const saved = findPerson(persons, raw);
+    const proj = !saved && raw.id ? projected.find((p) => p.id === raw.id) : null;
+    // A member not yet on the sheet keeps id: null and targets by name so Claude's own numbering
+    // never collides with a temporary preview id.
+    const u = { ...raw, id: saved ? saved.id : null, ...(proj && !raw.name && { name: proj.name }), quick: true, line };
+    if (line?.faint) u.unsure = Object.keys(u.rules);
+    if (named && (!raw.id || saved?.id === raw.id || proj?.name === named.name)) {
+      u.speakerVoice = named.voice;
+      u.speakerName = named.name;
+    }
+    let kept = 0;
+    for (const key of FIELD_KEYS) {
+      if (!hasValue(u[key])) continue;
+      if (key === 'name' && !u.rules?.name && !saved) continue;
+      if (lockedField(saved, key, sources)) {
+        delete u[key];
+        continue;
+      }
+      kept += 1;
+    }
+    if (kept) next.push(u);
+  }
+  return next.length ? next : null;
+}
+
+// Replaces any streamed Claude answers in `preview` with `streamed`, keeping quick answers
+// in place for fields Claude has not streamed yet.
+export function streamPreview(preview, streamed) {
+  const quick = (preview || []).filter((u) => u.quick);
+  const next = [...streamed, ...quick];
+  return next.length ? next : null;
+}
+
+// Retires streamed answers once a Claude turn settles or fails, keeping quick answers only
+// while their line is still waiting (offline or queued behind this turn) or Claude is off.
+export function settlePreview(preview, { waiting = [], llm = true } = {}) {
+  const keep = (u) => u.quick && (!llm || (u.line && (waiting.includes(u.line) || Boolean(u.line.clip && waiting.some((w) => w.clip === u.line.clip)))));
+  const next = (preview || []).filter(keep);
+  return next.length ? next : null;
+}
+
+// Applies the single provisional preview to `persons`: streamed Claude answers first, then
+// quick answers only where a field is still empty and neither edited nor cleared by hand.
+export function applyPreview(persons, preview, sources = {}) {
+  const streamed = (preview || []).filter((u) => !u.quick);
+  const quick = (preview || []).filter((u) => u.quick);
+  const base = streamed.length ? applyUpdates(persons, streamed) : { persons, changed: {} };
+  let personsNow = base.persons;
+  const quickChanged = {};
+  for (const u of quick) {
+    const saved = findPerson(persons, u);
+    const existing = findPerson(personsNow, u);
+    const basePerson = findPerson(base.persons, u);
+    const clean = { id: saved?.id || existing?.id || null };
+    if (!clean.id && hasValue(u.name)) clean.name = u.name;
+    if (u.lang) clean.lang = u.lang;
+    if (u.quotes) clean.quotes = u.quotes;
+    if (u.unsure) clean.unsure = u.unsure;
+    let kept = 0;
+    for (const key of FIELD_KEYS) {
+      if (!hasValue(u[key])) continue;
+      if (key === 'name' && (!u.rules?.name || hasValue(existing?.name))) continue;
+      if (lockedField(saved, key, sources) || hasValue(basePerson?.[key])) continue;
+      clean[key] = u[key];
+      kept += 1;
+    }
+    if (!kept) continue;
+    const step = applyUpdates(personsNow, [clean]);
+    personsNow = step.persons;
+    for (const [id, keys] of Object.entries(step.changed)) (quickChanged[id] ||= []).push(...keys);
+  }
+  const changed = {};
+  for (const p of personsNow) {
+    const keys = [...new Set([...(base.changed[p.id] || []), ...(quickChanged[p.id] || [])])];
+    if (keys.length) changed[p.id] = keys;
+  }
+  return { persons: personsNow, changed, quickChanged };
 }

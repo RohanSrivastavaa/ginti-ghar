@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ENUMS, quoteFound } from '../public/schema.js';
-import { quickAnswers, roman } from '../public/quick.js';
+import { ENUMS, needsReview, quoteFound } from '../public/schema.js';
+import { quickAnswers, roman, addQuickPreview, streamPreview, settlePreview, applyPreview } from '../public/quick.js';
 import { scoreVisit } from '../lab/quickscore.js';
 
 function ask(line, before = [], persons = []) {
@@ -263,4 +263,58 @@ test('existing answers on the sheet are never overwritten', () => {
   const sheet = [{ id: 'p1', name: 'Ramesh Prasad', age: '54', sex: 'male' }];
   const res = ask({ voice: 'family', person: 'p1', text: 'मैं रमेश प्रसाद, 45 साल का हूँ।' }, [], sheet);
   assert.deepEqual(res.updates, []);
+});
+
+test('provisional quick preview respects clears and hand edits, keeps faint unsure, and yields to Claude', () => {
+  const persons = [{ id: 'p1', name: 'Ramesh Sharma', cleared: ['age'] }];
+  const sources = { p1: { sex: { byHand: true } } };
+  const l1 = { voice: 'family 2', text: 'Mera naam Sunita Sharma hai.' };
+  const l2 = { voice: 'family 2', text: 'Main 28 saal ki hoon.' };
+  const l3 = { voice: 'family', text: 'Ramesh Sharma 35 saal ke hain.' };
+
+  let preview = addQuickPreview({ preview: null, line: l1, before: [], persons, sources });
+  preview = addQuickPreview({ preview, line: l2, before: [l1], persons, sources });
+  // Cleared age on Ramesh Sharma is ignored even if quick answers try to fill it.
+  preview = addQuickPreview({ preview, line: l3, before: [l1, l2], persons, sources });
+
+  // Partial Claude stream replaces Sunita's name first while quick's age (28) remains provisionally.
+  const partial = streamPreview(preview, [{ id: 'p2', name: 'Sunita Sharma', quotes: {} }]);
+  const half = applyPreview(persons, partial, sources);
+  const sunitaHalf = half.persons.find((p) => p.id === 'p2');
+  assert.equal(sunitaHalf.name, 'Sunita Sharma');
+  assert.equal(sunitaHalf.age, '28');
+  assert.deepEqual(half.quickChanged.p2, ['age']);
+  assert.deepEqual(half.changed.p2, ['name', 'age']);
+
+  // Once Claude streams Sunita's age (29), it replaces quick's age (28) too.
+  preview = streamPreview(preview, [{ id: 'p2', name: 'Sunita Sharma', age: '29', quotes: {} }]);
+  const during = applyPreview(persons, preview, sources);
+  const sunita = during.persons.find((p) => p.id === 'p2');
+  assert.equal(sunita.age, '29');
+  assert.equal(during.quickChanged.p2, undefined);
+  assert.deepEqual(during.changed.p2, ['name', 'age']);
+  // Ramesh Sharma still has age cleared and is not touched by quick updates.
+  const ramesh = during.persons.find((p) => p.id === 'p1');
+  assert.equal(ramesh.age, undefined);
+
+  // Also if an enumerator edits or clears a field after the quick answer arrived, applyPreview skips it.
+  preview = addQuickPreview({ preview: null, line: l1, before: [], persons: [], sources: {} });
+  const afterClear = applyPreview([{ id: 'p1', name: 'Sunita Sharma', cleared: ['name'] }], preview, { p1: { name: { byHand: true } } });
+  assert.equal(afterClear.persons[0].name, 'Sunita Sharma');
+  assert.equal(afterClear.quickChanged.p1, undefined);
+
+  // Faint lines mark quick provisional answers unsure to check.
+  const faintLine = { voice: 'family', text: 'Mera naam Kavya Verma hai.', faint: true };
+  const faintPreview = addQuickPreview({ preview: null, line: faintLine, before: [], persons: [], sources: {} });
+  const faintApplied = applyPreview([], faintPreview, {});
+  assert.ok(needsReview(faintApplied.persons[0], 'name'));
+
+  // Settling after l1 lands keeps only still-waiting l2 (or keeps all when Claude is off).
+  const full = addQuickPreview({ preview: addQuickPreview({ preview: null, line: l1, before: [] }), line: l2, before: [l1] });
+  const streamed = streamPreview(full, [{ id: 'p1', name: 'Sunita Sharma' }]);
+  const queued = settlePreview(streamed, { waiting: [l2], llm: true });
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].age, '28');
+  assert.equal(settlePreview(streamed, { waiting: [], llm: true }), null);
+  assert.equal(settlePreview(full, { waiting: [], llm: false }).length, 2);
 });

@@ -6,6 +6,7 @@ import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from
 import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
+import { addQuickPreview, streamPreview, settlePreview, applyPreview } from './quick.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -510,7 +511,7 @@ function shown(person, key) {
 
 // One answer on the sheet. An empty one shows as "+ Label", ready to be filled by hand.
 // A dashed border marks an answer that can still change before the whole reply comes.
-function fieldChip(person, field, editable, fresh, provisional = false, preview = false) {
+function fieldChip(person, field, editable, fresh, provisional = false, preview = false, offline = false) {
   const value = person[field.key];
   const wrong = looksWrong(field, value);
   const unsure = needsReview(person, field.key);
@@ -522,9 +523,14 @@ function fieldChip(person, field, editable, fresh, provisional = false, preview 
     chip.style.borderStyle = 'dashed';
     if (!wrong && !unsure) chip.style.borderColor = 'var(--soft)';
   }
+  const badge = value && offline ? el('i', '', t('heardOffline')) : '';
+  if (badge) {
+    badge.style.background = 'var(--warn-bg)';
+    badge.style.color = 'var(--warn-ink)';
+  }
   if (editable) chip.type = 'button';
   const label = t(`f.${field.key}`);
-  if (value) chip.append(`${label}: `, el('b', '', shown(person, field.key)), wrong ? ` ${t('digits', { n: field.digits })}` : '', unsure ? el('i', '', t('check')) : '');
+  if (value) chip.append(`${label}: `, el('b', '', shown(person, field.key)), wrong ? ` ${t('digits', { n: field.digits })}` : '', unsure ? el('i', '', t('check')) : '', badge);
   else chip.textContent = `+ ${label}`;
   if (editable) chip.addEventListener('click', () => openAnswer(person.id, field));
   return chip;
@@ -534,7 +540,7 @@ function fieldChip(person, field, editable, fresh, provisional = false, preview 
 const redCount = (person) => FIELDS.filter((f) => needsReview(person, f.key) || looksWrong(f, person[f.key])).length;
 
 // A person folds down to one line: name, age and relation, and how much is filled.
-function personCard(person, editable, provisional, saved, preview) {
+function personCard(person, editable, provisional, saved, preview, offlineKeys = new Set()) {
   const onSheet = Boolean(saved);
   const sample = Boolean(state.household.showcase); // the sample household is only looked at
   const canEdit = editable && onSheet && !saved.approved;
@@ -567,7 +573,7 @@ function personCard(person, editable, provisional, saved, preview) {
   const freshFields = FIELDS.filter((f) => freshKeys.includes(f.key));
   if (freshFields.length) {
     const line = el('div', 'freshline');
-    for (const field of freshFields) line.append(fieldChip(person, field, false, true, provisional.includes(field.key), preview));
+    for (const field of freshFields) line.append(fieldChip(person, field, false, true, provisional.includes(field.key), preview, offlineKeys.has(field.key)));
     summary.append(line);
   }
   card.append(summary);
@@ -581,7 +587,7 @@ function personCard(person, editable, provisional, saved, preview) {
       section = here;
       fields.append(el('h4', '', t(`s.${here.from}`)));
     }
-    fields.append(fieldChip(person, field, canEdit, freshKeys.includes(field.key), provisional.includes(field.key), preview));
+    fields.append(fieldChip(person, field, canEdit, freshKeys.includes(field.key), provisional.includes(field.key), preview, offlineKeys.has(field.key)));
   }
   if (canEdit && !sample) {
     const remove = el('button', 'remove', t('remove'));
@@ -618,10 +624,11 @@ function personCard(person, editable, provisional, saved, preview) {
 function drawSheet(target, editable) {
   target.textContent = '';
   const preview = editable && Boolean(state.preview);
-  const applied = preview ? applyUpdates(state.persons, state.preview) : { persons: state.persons, changed: {} };
+  const applied = preview ? applyPreview(state.persons, state.preview, state.sources) : { persons: state.persons, changed: {}, quickChanged: {} };
   // Learned warnings already on the sheet still apply to the same values. Scoring runs once
   // answers land in state.persons, so provisional values cannot affect the learned warnings.
   const persons = preview ? markClashes(applied.persons) : applied.persons;
+  const offline = !navigator.onLine || !state.config.llm || Boolean(state.backoff) || !state.filling;
   if (!persons.length) target.append(note(t('nobody')));
   for (const person of persons) {
     const saved = preview ? state.persons.find((p) => p.id === person.id) || null : person;
@@ -632,7 +639,8 @@ function drawSheet(target, editable) {
         if (needsReview(person, key) !== needsReview(saved, key)) provisional.add(key);
       }
     }
-    target.append(personCard(person, editable, [...provisional], saved, preview));
+    const offlineKeys = offline ? new Set(applied.quickChanged[person.id]) : new Set();
+    target.append(personCard(person, editable, [...provisional], saved, preview, offlineKeys));
   }
 }
 
@@ -965,7 +973,6 @@ async function fill() {
       ? await readExtraction(reply.body, run, lang, faint).catch(lost)
       : await reply.json().catch((error) => (['TimeoutError', 'AbortError'].includes(error.name) ? lost() : {}));
     if (run !== visitRun) return; // the enumerator has moved on to another household, so this is not for the sheet on screen
-    state.preview = null;
     if (data.error === 'limit_reached') limitReached('claude');
     // A streamed reply that failed after it began says so, with its status, in its last line.
     if (!reply.ok || data.error) throw Object.assign(new Error(data.error === 'limit_reached' ? t('limitClaude') : data.message || 'The server could not process that.'), { later: sendAgain(data.status || reply.status) && data.error !== 'limit_reached' });
@@ -1029,7 +1036,7 @@ async function fill() {
     // A request from a visit that has ended leaves the new visit's own requests alone.
     if (run === visitRun) {
       state.filling = false;
-      state.preview = null; // the whole reply is on the sheet now, or none of it
+      state.preview = settlePreview(state.preview, { waiting: state.waiting, llm: state.config.llm });
       extracting = null;
     }
   }
@@ -1047,7 +1054,7 @@ async function readExtraction(body, run, lang, faint) {
     if (line.error) return line;
     if (!line.answer) continue;
     addAnswer(merged, line.answer);
-    state.preview = merged.filter(Boolean).map((update) => ({ ...update, lang, ...(faint && { unsure: Object.keys(update) }) }));
+    state.preview = streamPreview(state.preview, merged.filter(Boolean).map((update) => ({ ...update, lang, ...(faint && { unsure: Object.keys(update) }) })));
     drawPreviewSoon();
   }
   throw new Error('The extraction reply ended before its final line.');
@@ -1070,6 +1077,7 @@ function understand(said, faint) {
   if (state.household.showcase) return; // nothing said or typed goes into the sample household, or on to Claude
   // While the phone asks the questions itself, everything the mic hears is the family.
   if (state.guide) said = said.map((piece) => ({ ...piece, voice: 'family', visit: false }));
+  const beforeCount = state.lines.length;
   const lines = [];
   for (const { text, voice, visit, speaker, seconds } of said) {
     // A piece longer than a request can carry, such as a long paste, becomes several lines.
@@ -1091,10 +1099,21 @@ function understand(said, faint) {
     for (const line of lines) line.clip = clip;
     voices.then((result) => result && confirmVoices(clip, result.turns));
   }
+  for (let i = 0; i < lines.length; i += 1) {
+    state.preview = addQuickPreview({
+      preview: state.preview,
+      line: lines[i],
+      person: voiceOf(state.voices, lines[i].voice)?.person,
+      before: state.lines.slice(0, beforeCount + i),
+      persons: state.persons,
+      sources: state.sources,
+    });
+  }
   if (!state.config.llm) {
-    // Nothing fills the sheet, so the words themselves are shown: the conversation opens.
+    // No Claude key or budget: show the conversation and any offline quick answers.
     state.showTalk = true;
     drawTranscript();
+    render();
     notice(t(state.config.limited?.includes('claude') ? 'limitClaude' : 'noClaudeTyped'));
     return;
   }
