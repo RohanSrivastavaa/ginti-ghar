@@ -8,6 +8,9 @@
 // A known voice is { print, seconds, role, name }: `print` is the sum of that person's
 // voiceprints, weighted by how long each was; `role` is 'enumerator' once the app knows;
 // `name` is the person on the sheet, once Claude has worked out who the voice belongs to.
+//
+// Below the voices are a few small rules for the microphone and for requests, kept here so
+// they can be tested.
 
 // How alike two voiceprints must be to count as the same person. In our trial on six
 // voices, clips of one person scored 0.57 or more and clips of two people 0.48 or less.
@@ -89,4 +92,108 @@ export function nameVoices(known, speakers, persons) {
   for (const voice of known) {
     if (voice.person) voice.name = persons.find((p) => p.id === voice.person)?.name;
   }
+}
+
+// A clip's turns as they are sent for their words: turns by the same voice that follow one
+// another go as one. `voices` holds the voice of each turn. The turn cutter can put a short
+// turn inside a longer one: in a phone number said slowly in a quiet room it found the whole
+// number and, inside it, its first digit. So a join never makes a turn shorter, and a turn
+// wholly inside the one before it is not sent again, as its sound is already in that one.
+export function joinTurns(turns, voices) {
+  const joined = [];
+  turns.forEach((turn, i) => {
+    const last = joined.at(-1);
+    if (last && (last.voice === voices[i] || turn.end <= last.end)) last.end = Math.max(last.end, turn.end);
+    else joined.push({ start: turn.start, end: turn.end, voice: voices[i] });
+  });
+  return joined;
+}
+
+// The voice heard longest in some lines of the conversation, as its place in the known
+// voices, or -1 when none of the lines came with one. Each line has the voice it was heard
+// in as `speaker`, and its length as `seconds`. Used on the stretch in which the
+// enumerator's introduction was heard, so it is their voice.
+export function mainVoice(lines) {
+  const heard = new Map();
+  for (const line of lines) {
+    if (line.speaker >= 0) heard.set(line.speaker, (heard.get(line.speaker) || 0) + (line.seconds || 0));
+  }
+  let best = -1;
+  for (const [voice, seconds] of heard) if (best === -1 || seconds > heard.get(best)) best = voice;
+  return best;
+}
+
+// ---------- the microphone ----------
+//
+// Not about voices, but about the sound they come in, and kept here so it can be tested.
+
+// The kind of recording to make, given the browser's MediaRecorder.isTypeSupported: Opus in
+// WebM where the browser makes it (Chrome, Firefox), else MP4 (Safari on an iPhone). An empty
+// type leaves the choice to the browser.
+export const recorderType = (supported) => ['audio/webm;codecs=opus', 'audio/mp4'].find((type) => supported(type)) || '';
+
+// ---------- requests ----------
+//
+// Not about voices either: small rules for what the app sends, kept here so they can be tested.
+
+export const MAX_UTTERANCE = 4000; // the most new talk the server takes in one request (server.js)
+const MAX_LINE = 3000;             // a line of conversation is cut to this, leaving room for its voice label
+
+// Whether a request to Claude the server turned away is worth sending again later: it was over
+// its speed limit, or it or the service behind it failed or could not be reached (5xx). Anything
+// else, such as a request too large to take, would only be turned away again.
+export const sendAgain = (status) => [429, 500, 502, 503, 504].includes(status);
+
+// How long to wait before sending such a request again by itself, after `tries` tries, when
+// `waited` ms have passed since the first one failed: about 1.5 seconds, then twice as long each
+// time up to 20, each a little more or less (`random`, from 0 to 1) so that phones that lost the
+// same connection do not all come back at once. null once that would pass a minute: the words
+// then wait, with the notice, for the next thing heard.
+const RETRY_FIRST_MS = 1500;
+const RETRY_MOST_MS = 20000;
+export const RETRY_FOR_MS = 60000;
+export function retryDelay(tries, waited, random) {
+  const wait = Math.round(Math.min(RETRY_FIRST_MS * 2 ** tries, RETRY_MOST_MS) * (0.75 + random * 0.5));
+  return waited + wait <= RETRY_FOR_MS ? wait : null;
+}
+
+// Text longer than a line may be, such as a long paste into the typing box, cut at spaces into
+// lines that fit. A word longer than a line is cut where it has to be. Blank text gives none.
+export function splitText(text, max = MAX_LINE) {
+  const lines = [];
+  let rest = String(text ?? '').trim();
+  while (rest.length > max) {
+    const space = rest.lastIndexOf(' ', max);
+    const cut = space > 0 ? space : max;
+    lines.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) lines.push(rest);
+  return lines;
+}
+
+// How many of these pieces of talk, from the first, go in one request: as many as fit under
+// the server's limit once joined with spaces, and always at least one.
+export function fitting(texts, max = MAX_UTTERANCE) {
+  let length = -1;
+  let count = 0;
+  for (const text of texts) {
+    length += text.length + 1;
+    if (count && length > max) break;
+    count += 1;
+  }
+  return count;
+}
+
+// An age typed by hand, as its number: "30", "30 years" or "३० साल" is "30". Anything else, such as
+// "-30", "30-35", "30⅛" or "about 30", gives null, so nothing is guessed.
+const YEARS = /^(years?|yrs?|saal|sal|साल|वर्ष|ਸਾਲ)$/i;
+export function typedNumber(text) {
+  const plain = String(text ?? '')
+    .replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966))
+    .replace(/[੦-੯]/g, (d) => String(d.charCodeAt(0) - 0xa66))
+    .trim();
+  const found = plain.match(/^(\d{1,3})(?:\s*(\S+?))?\.?$/u);
+  if (!found || (found[2] && !YEARS.test(found[2]))) return null;
+  return String(Number(found[1]));
 }

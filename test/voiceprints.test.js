@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recognise, labelOf, voiceOf, nameVoices, alike } from '../public/voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices, alike, joinTurns, mainVoice } from '../public/voiceprints.js';
 
 // Stand-in voiceprints: each person points along their own direction, with a little wobble.
 const print = (person, wobble = 0) => {
@@ -60,4 +60,26 @@ test('a voice is tied to its person, so its label follows a corrected name', () 
   assert.equal(labelOf(known, 1), 'family 1: Aarav');
   nameVoices(known, [{ voice: 'family 2', name: 'Someone not on the sheet' }], [{ id: 'p5', name: 'Aarav' }]);
   assert.equal(labelOf(known, 2), 'family 2: Someone not on the sheet');
+});
+
+test('turns by one voice that follow one another are sent as one, and other voices apart', () => {
+  const turns = [{ start: 0, end: 2 }, { start: 2.2, end: 4 }, { start: 4.5, end: 6 }, { start: 6.2, end: 7 }];
+  assert.deepEqual(joinTurns(turns, [0, 0, 1, 0]), [{ start: 0, end: 4, voice: 0 }, { start: 4.5, end: 6, voice: 1 }, { start: 6.2, end: 7, voice: 0 }]);
+});
+
+test('a short turn found inside a phone number said slowly does not cut the number short', () => {
+  // The turns the cutter gave for a made-up 10-digit number said one digit at a time in a quiet
+  // room: the whole number, and inside it the first digit again. Only the digit used to be sent.
+  const turns = [{ start: 0.49, end: 6.6 }, { start: 0.5, end: 0.84 }];
+  assert.deepEqual(joinTurns(turns, [0, 0]), [{ start: 0.49, end: 6.6, voice: 0 }]);
+  // Heard as another voice, its sound is still inside the number, so it is not sent twice.
+  assert.deepEqual(joinTurns(turns, [0, -1]), [{ start: 0.49, end: 6.6, voice: 0 }]);
+});
+
+test('the enumerator is the voice heard longest where the introduction was said', () => {
+  const lines = [{ speaker: 1, seconds: 1.2 }, { speaker: 0, seconds: 4 }, { speaker: 1, seconds: 1.5 }, { speaker: -1, seconds: 9 }, { seconds: 9 }];
+  assert.equal(mainVoice(lines), 0);
+  assert.equal(mainVoice([{ speaker: 2, seconds: 1 }, { speaker: 3, seconds: 0.5 }, { speaker: 3, seconds: 0.8 }]), 3); // added up over its lines
+  assert.equal(mainVoice([{ text: 'typed, so no voice' }]), -1);
+  assert.equal(mainVoice([]), -1);
 });

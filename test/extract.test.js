@@ -362,3 +362,46 @@ test('a stop signal stops a streamed request to Claude, and it is not sent again
   await assert.rejects(running, Anthropic.APIUserAbortError);
   assert.equal(stream.mock.callCount(), 1);
 });
+
+// A plain try that never answers: the stretch's deadline gives it up.
+const neverAnswers = () => new Promise(() => {});
+
+test('a stretch whose first try runs past the 110-second deadline is not tried again, and says Claude did not answer in time', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', neverAnswers);
+  const running = extractChanges(laterStretch);
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(109999);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(parse.mock.callCount(), 1);
+  t.mock.timers.tick(1);
+  await assert.rejects(running, (error) => assert.deepEqual(describeError(error), { status: 504, message: 'Claude did not answer in time.' }) ?? true);
+  assert.equal(parse.mock.callCount(), 1);
+});
+
+test('when fast mode is turned away, the standard try still ends by the same deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async (body) => {
+    if (body.speed === 'fast') throw new Anthropic.APIError(429, undefined, 'fast mode is busy', new Headers());
+    return neverAnswers();
+  });
+  const running = extractChanges(laterStretch);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(parse.mock.callCount(), 2);
+  t.mock.timers.tick(110000);
+  await assert.rejects(running, (error) => describeError(error).status === 504);
+});
+
+test('a streamed stretch is stopped at the same deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let options;
+  t.mock.method(Anthropic.Messages.prototype, 'stream', (body, given) => {
+    options = given;
+    return fakeStream(streamReply, 5, { hang: 0, options: given });
+  });
+  const running = extractChanges(streamStretch, { onAnswer: () => {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(110000);
+  await assert.rejects(running, (error) => describeError(error).status === 504);
+  assert.equal(options.signal.aborted, true);
+});

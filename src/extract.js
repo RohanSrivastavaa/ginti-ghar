@@ -13,7 +13,10 @@ const FAST_TURNED_AWAY = [400, 403, 429, 529];
 // before it ends. So a streamed try is given up 60 seconds after it was sent, wherever the
 // reply has got to. The slowest stretch in 6,358 measured ones took 39 seconds.
 const STREAM_TRY_MS = 60000;
-// A streamed try that ran out of time.
+// Both tries of a stretch together, and any wait Claude asks for between them, end by this
+// deadline, so the phone, which gives up at 130 seconds, always hears back.
+const STRETCH_MS = 110000;
+// A streamed try that ran out of time, or a stretch that ran past its deadline.
 class NoAnswerInTime extends Error {}
 
 // With 47 fields per person, Claude returns only the fields a stretch
@@ -180,11 +183,17 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   // out of time goes again the same way, but only if no early answer has gone out yet:
   // every early answer must come from the one reply that ends the stretch.
   let handedOn = false;
+  // A streamed try is stopped at the deadline. A plain try goes exactly as before and is given up
+  // there: the server answers the phone, and the library's own limits end the call.
+  const deadline = new AbortController();
+  const stop = signal ? AbortSignal.any([deadline.signal, signal]) : deadline.signal;
+  const overdue = new Promise((resolve, fail) => deadline.signal.addEventListener('abort', () => fail(new NoAnswerInTime()), { once: true }));
+  overdue.catch(() => {}); // only a try that is still waiting hears it
   const send = async (body) => {
-    if (!onAnswer) return client.messages.parse(body, signal && { signal });
+    if (!onAnswer) return Promise.race([client.messages.parse(body, signal && { signal }), overdue]);
     const late = new AbortController();
     const timer = setTimeout(() => late.abort(), STREAM_TRY_MS);
-    const stream = client.messages.stream(body, { signal: signal ? AbortSignal.any([late.signal, signal]) : late.signal });
+    const stream = client.messages.stream(body, { signal: AbortSignal.any([late.signal, stop]) });
     stream.on('text', answersIn((person, id, answer) => {
       const [update] = checkReply({ enumerator_name: null, turns: [], speakers: [], updates: [{ id, set: [answer] }], remove_ids: [] }, { numbers, context, utterance, show }).updates;
       if (!update.checks[answer.field]) return; // a value the checks dropped is never shown
@@ -200,12 +209,20 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
     }
   };
   let response;
+  const ending = setTimeout(() => deadline.abort(), STRETCH_MS);
   try {
     response = await send({ ...request, speed: 'fast' });
   } catch (error) {
     const turnedAway = error instanceof Anthropic.APIError && FAST_TURNED_AWAY.includes(error.status);
+    if (deadline.signal.aborted) throw new NoAnswerInTime();
     if (handedOn || !(turnedAway || error instanceof NoAnswerInTime)) throw error;
-    response = await send(request);
+    try {
+      response = await send(request);
+    } catch (again) {
+      throw deadline.signal.aborted ? new NoAnswerInTime() : again;
+    }
+  } finally {
+    clearTimeout(ending);
   }
 
   if (response.stop_reason === 'refusal' || !response.parsed_output) return { enumerator_name: null, turns: [], speakers: [], updates: [], remove_ids: [] };

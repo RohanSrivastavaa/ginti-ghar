@@ -190,6 +190,9 @@ const UI = {
 
   micDenied: 'Could not use the microphone. Allow microphone access and try again.',
   micProblem: 'Microphone problem: {error}',
+  micLost: 'The microphone stopped, so the phone is not listening. Tap the mic to carry on.',
+  micTapAgain: 'The phone could not start listening. Tap the mic again.',
+  typeNumber: 'Type the age as a number, such as 30.',
   noServer: 'Could not reach the server.',
   slowNet: 'The connection is slow. Still working on it.',
   badLink: 'This shared link is damaged. Ask for the code again.',
@@ -282,8 +285,11 @@ export function savedLanguage() {
   }
 }
 
+let picked = 0; // goes up with each language asked for: only the latest one is put on screen
+
 // Loads the language and remembers the choice. Falls back to English if its file cannot be read.
 export async function setLanguage(next) {
+  const mine = (picked += 1);
   let loaded = EN;
   if (next !== 'en') {
     try {
@@ -294,6 +300,7 @@ export async function setLanguage(next) {
       next = 'en';
     }
   }
+  if (mine !== picked) return; // another language was picked while this one loaded, and it wins even if it came first
   code = next;
   words = loaded;
   try {
