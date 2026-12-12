@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Anthropic from '@anthropic-ai/sdk';
-import { checkReply, extractChanges } from '../src/extract.js';
+import { checkReply, describeError, extractChanges } from '../src/extract.js';
 import { KEYS, missingFor, numberHider } from '../public/schema.js';
 
 // Nothing may reach Claude from a test, even if a stub below were missed.
@@ -137,4 +137,228 @@ test('when fast mode is turned away, the same request goes again at standard spe
   assert.equal(speed, 'fast');
   assert.deepEqual(standard, rest);
   assert.equal(result.sent, laterStretch.utterance);
+});
+
+
+// A stretch and a hand-written reply to it for the streamed reply. Its words hold quotes,
+// braces and brackets, so the reader has to tell what is inside a string from what is not.
+const streamStretch = {
+  persons: [],
+  context: 'नमस्ते जी।',
+  utterance: '[family] मेरा नाम रवि वर्मा है। मैं "घर {का} [मुखिया]" हूँ। मैं खेती करता हूँ। यह मेरी पत्नी सुनीता है, उसका मोबाइल 98765 4321 है।',
+  enumerator: 'Asha Singh',
+};
+const streamReply = {
+  enumerator_name: null,
+  turns: [{ who: 'family', voice: 'family', text: 'मेरा नाम रवि वर्मा है। मैं "घर {का} [मुखिया]" हूँ। मैं खेती करता हूँ। यह मेरी पत्नी सुनीता है, उसका मोबाइल <number 1: 9 digits> है।' }],
+  speakers: [],
+  updates: [
+    { id: null, set: [answer('name', 'Ravi Verma', 'मेरा नाम रवि वर्मा है'), answer('relation', 'head', 'मैं "घर {का} [मुखिया]" हूँ'), answer('occupation', 'farmer', 'मैं किसान हूँ'), answer('sex', 'man', 'मेरा नाम रवि वर्मा')] },
+    { id: null, set: [answer('name', 'Sunita', 'मेरी पत्नी सुनीता'), answer('relation', 'wife', 'मेरी पत्नी'), answer('mobile', '<number 1: 9 digits>', 'मोबाइल <number 1: 9 digits>')] },
+  ],
+  remove_ids: [],
+};
+const firstAnswerEnds = (text) => text.indexOf('}', text.indexOf('"set":[')) + 1;
+
+// Stands in for the library's stream: the reply is written out a few characters at a
+// time, and `written` keeps how much of it had come when each answer was handed on. With
+// `hang`, it writes the reply up to `hang` characters, then waits until it is stopped, and
+// fails the way the library does.
+const fakeStream = (reply, size, { written, hang, options } = {}) => {
+  const text = JSON.stringify(reply);
+  let at = 0;
+  const listeners = [];
+  return {
+    on(event, listener) {
+      if (event === 'text') listeners.push(listener);
+      return this;
+    },
+    async finalMessage() {
+      const end = hang ?? text.length;
+      for (; at < end; at += size) for (const listener of listeners) listener(text.slice(at, Math.min(at + size, end)));
+      if (hang !== undefined) {
+        await new Promise((resolve) => options.signal.addEventListener('abort', resolve));
+        throw new Anthropic.APIUserAbortError();
+      }
+      return { stop_reason: 'end_turn', parsed_output: reply };
+    },
+    written: () => written?.push(text.slice(0, Math.min(at + size, text.length))),
+  };
+};
+const streamed = async (stretch) => {
+  const early = [];
+  const result = await extractChanges(stretch, { onAnswer: (answer) => early.push(answer) });
+  return { early, result };
+};
+
+for (const size of [1, 7, 1000]) {
+  test(`the streamed reply ends with the same changes as the plain one, written ${size} characters at a time`, async (t) => {
+    t.mock.method(Anthropic.Messages.prototype, 'parse', async () => ({ stop_reason: 'end_turn', parsed_output: streamReply }));
+    t.mock.method(Anthropic.Messages.prototype, 'stream', () => fakeStream(streamReply, size));
+    const plain = await extractChanges(streamStretch);
+    const { early, result } = await streamed(streamStretch);
+    assert.deepEqual(result, plain);
+    // In a reply that fills each field once, the early answers of each person, put together,
+    // are that person's update in the whole reply.
+    const together = plain.updates.map(() => ({ unsure: [], quotes: {}, shown: {}, checks: {} }));
+    for (const { person, update: { id, unsure, quotes, shown, checks, ...fields } } of early) {
+      const into = together[person];
+      Object.assign(into, { id, ...fields, unsure: [...into.unsure, ...unsure], quotes: { ...into.quotes, ...quotes }, shown: { ...into.shown, ...shown }, checks: { ...into.checks, ...checks } });
+    }
+    assert.deepEqual(together.map(({ id, unsure, quotes, shown, checks, ...fields }) => ({ id, ...fields, unsure, quotes, shown, checks })), plain.updates);
+  });
+}
+
+test('each streamed answer has been through the checks, and one they drop is never streamed', async (t) => {
+  t.mock.method(Anthropic.Messages.prototype, 'stream', () => fakeStream(streamReply, 3));
+  const { early } = await streamed(streamStretch);
+  assert.deepEqual(early.map(({ person, update }) => [person, Object.keys(update.checks)]), [[0, ['name']], [0, ['relation']], [0, ['occupation']], [1, ['name']], [1, ['relation']], [1, ['mobile']]]);
+  const [name, relation, occupation, , , mobile] = early.map(({ update }) => update);
+  assert.deepEqual(name, { id: null, name: 'Ravi Verma', unsure: [], quotes: { name: 'मेरा नाम रवि वर्मा है' }, shown: {}, checks: { name: { sure: true, quoted: true } } });
+  assert.deepEqual(relation.quotes, { relation: 'मैं "घर {का} [मुखिया]" हूँ' });
+  // Words that were never said turn the answer red, and are not shown.
+  assert.deepEqual(occupation, { id: null, occupation: 'farmer', unsure: ['occupation'], quotes: {}, shown: {}, checks: { occupation: { sure: true, quoted: false } } });
+  // A hidden number comes back as digits, and a 9-digit mobile number fails its length check.
+  assert.equal(mobile.mobile, '987654321');
+  assert.equal(mobile.quotes.mobile, 'मोबाइल 98765 4321');
+  assert.deepEqual(mobile.unsure, ['mobile']);
+  assert.deepEqual(mobile.checks.mobile, { sure: true, quoted: true, heard: true, length: false });
+});
+
+test('an answer is handed on as soon as its closing brace has been written', async (t) => {
+  const written = [];
+  let fake;
+  t.mock.method(Anthropic.Messages.prototype, 'stream', () => (fake = fakeStream(streamReply, 1, { written })));
+  await extractChanges(streamStretch, { onAnswer: () => fake.written() });
+  const answers = streamReply.updates.flatMap((u) => u.set).filter((c) => c.value !== 'man');
+  assert.equal(written.length, answers.length);
+  written.forEach((text, i) => assert.ok(text.endsWith(JSON.stringify(answers[i])), `answer ${i + 1} came before more of the reply was written`));
+});
+
+test('a field Claude writes twice is streamed twice, as it is written, and the whole reply keeps the second', async (t) => {
+  const reply = { ...streamReply, updates: [{ id: null, set: [answer('name', 'Ravi Verma', 'मेरा नाम रवि वर्मा है'), answer('relation', 'son', 'मैं खेती करता हूँ', false), answer('relation', 'head', 'मैं "घर {का} [मुखिया]" हूँ')] }] };
+  t.mock.method(Anthropic.Messages.prototype, 'stream', () => fakeStream(reply, 5));
+  const { early, result } = await streamed(streamStretch);
+  // The first early answer for relation is not what the sheet keeps: only the whole reply counts.
+  assert.deepEqual(early.map(({ update }) => update.relation).filter(Boolean), ['son', 'head']);
+  assert.equal(result.updates[0].relation, 'head');
+});
+
+test('the plain request keeps the library\'s own limits of a minute and one more try, and goes with nothing else', async (t) => {
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => emptyReply);
+  await extractChanges(laterStretch);
+  const [call] = parse.mock.calls;
+  assert.equal(call.arguments[1], undefined);
+  assert.equal(call.this._client.timeout, 60000);
+  assert.equal(call.this._client.maxRetries, 1);
+});
+
+for (const status of [400, 403, 429, 529]) {
+  test(`a fast request turned away with ${status} goes again at standard speed`, async (t) => {
+    const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async (body) => {
+      if (body.speed === 'fast') throw new Anthropic.APIError(status, undefined, `status ${status}`, new Headers());
+      return emptyReply;
+    });
+    await extractChanges(laterStretch);
+    assert.equal(parse.mock.callCount(), 2);
+    assert.equal(parse.mock.calls[1].arguments[0].speed, undefined);
+  });
+}
+
+const notAgain = {
+  'a rejected key (401)': new Anthropic.APIError(401, undefined, 'status 401', new Headers()),
+  'a failure (500)': new Anthropic.APIError(500, undefined, 'status 500', new Headers()),
+  'an outage (503)': new Anthropic.APIError(503, undefined, 'status 503', new Headers()),
+  'no connection': new Anthropic.APIConnectionError({ message: 'no route' }),
+};
+for (const [why, failure] of Object.entries(notAgain)) {
+  test(`a fast request that meets ${why} is not sent again at standard speed`, async (t) => {
+    const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => { throw failure; });
+    await assert.rejects(extractChanges(laterStretch), failure.constructor);
+    assert.equal(parse.mock.callCount(), 1);
+  });
+}
+
+test('the streamed request is the plain request, with a stop signal of its own', async (t) => {
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => emptyReply);
+  await extractChanges(streamStretch);
+  const stream = t.mock.method(Anthropic.Messages.prototype, 'stream', () => fakeStream(streamReply, 5));
+  await streamed(streamStretch);
+  const [body, options] = stream.mock.calls[0].arguments;
+  assert.equal(JSON.stringify(body), JSON.stringify(parse.mock.calls[0].arguments[0]));
+  assert.deepEqual(Object.keys(options), ['signal']);
+  assert.ok(options.signal instanceof AbortSignal);
+});
+
+// Runs a stretch whose fast try writes the reply up to `hang` characters and then never
+// finishes, with the clock under the test's control. The standard try answers in full.
+async function slowFastTry(t, hang) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stream = t.mock.method(Anthropic.Messages.prototype, 'stream', (body, options) => fakeStream(streamReply, 5, body.speed === 'fast' ? { hang, options } : {}));
+  const early = [];
+  const running = extractChanges(streamStretch, { onAnswer: (answer) => early.push(answer) }).then((result) => ({ result }), (error) => ({ error }));
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  await settle();
+  t.mock.timers.tick(59999);
+  await settle();
+  const stillWaiting = stream.mock.callCount() === 1 && !stream.mock.calls[0].arguments[1].signal.aborted;
+  t.mock.timers.tick(1);
+  return { stillWaiting, stream, early, ...(await running) };
+}
+
+test('a streamed fast try with no answer after 60 seconds is given up and goes again at standard speed', async (t) => {
+  const { stillWaiting, stream, early, result } = await slowFastTry(t, 0);
+  assert.ok(stillWaiting, 'the try was given up before 60 seconds');
+  assert.equal(stream.mock.callCount(), 2);
+  assert.equal(stream.mock.calls[1].arguments[0].speed, undefined);
+  assert.equal(early.length, 6); // each answer once, from the standard try
+  assert.equal(result.updates.length, 2);
+});
+
+test('a streamed try that runs out of time after an answer has gone out is not sent again, and says Claude did not answer in time', async (t) => {
+  const { stillWaiting, stream, early, error } = await slowFastTry(t, firstAnswerEnds(JSON.stringify(streamReply)));
+  assert.ok(stillWaiting, 'the try was given up before 60 seconds');
+  assert.equal(stream.mock.callCount(), 1);
+  assert.equal(early.length, 1);
+  assert.deepEqual(describeError(error), { status: 504, message: 'Claude did not answer in time.' });
+});
+
+test('once an early answer has gone out, a reply that breaks off is not sent again, even with a status that would send it', async (t) => {
+  const text = JSON.stringify(streamReply);
+  const stream = t.mock.method(Anthropic.Messages.prototype, 'stream', () => {
+    const listeners = [];
+    return {
+      on(event, listener) { if (event === 'text') listeners.push(listener); return this; },
+      async finalMessage() {
+        for (const listener of listeners) listener(text.slice(0, firstAnswerEnds(text)));
+        throw new Anthropic.APIError(529, undefined, 'overloaded', new Headers());
+      },
+    };
+  });
+  const early = [];
+  await assert.rejects(extractChanges(streamStretch, { onAnswer: (answer) => early.push(answer) }), Anthropic.APIError);
+  assert.equal(early.length, 1);
+  assert.equal(stream.mock.callCount(), 1);
+});
+
+test('a stop signal stops a plain request to Claude, and it is not sent again', async (t) => {
+  const stop = new AbortController();
+  const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', (body, options) => new Promise((resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(new Anthropic.APIUserAbortError()));
+  }));
+  const running = extractChanges(laterStretch, { signal: stop.signal });
+  stop.abort();
+  await assert.rejects(running, Anthropic.APIUserAbortError);
+  assert.equal(parse.mock.callCount(), 1);
+  assert.equal(parse.mock.calls[0].arguments[1].signal, stop.signal);
+});
+
+test('a stop signal stops a streamed request to Claude, and it is not sent again', async (t) => {
+  const stop = new AbortController();
+  const stream = t.mock.method(Anthropic.Messages.prototype, 'stream', (body, options) => fakeStream(streamReply, 5, { hang: 0, options }));
+  const running = extractChanges(streamStretch, { onAnswer: () => {}, signal: stop.signal });
+  await new Promise((resolve) => setImmediate(resolve));
+  stop.abort();
+  await assert.rejects(running, Anthropic.APIUserAbortError);
+  assert.equal(stream.mock.callCount(), 1);
 });
