@@ -6,7 +6,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { WebSocket as Client, WebSocketServer } from 'ws';
-import { RATE, liveSession, makeResampler, steadyPartial, toPcm, wavOf } from '../public/live.js';
+import { RATE, liveLanguage, liveSession, makeResampler, steadyPartial, toPcm, voiceAt, wavOf } from '../public/live.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -630,4 +630,27 @@ test('Audio no final has covered is never let go: after 5 minutes of it the sess
   let samples = 0;
   for (const clip of problem.clips) samples += (clip.size - 44) / 2;
   assert.equal(samples, 3001 * RATE / 10);
+});
+
+test('A Hindi, Kannada or Punjabi screen names its language for Sarvam, and any other screen leaves it to Sarvam.', () => {
+  assert.deepEqual(['hi', 'kn', 'pa'].map(liveLanguage), ['hi-IN', 'kn-IN', 'pa-IN']);
+  for (const screen of ['en', 'bn', 'ta', 'ur', undefined]) assert.equal(liveLanguage(screen), undefined, String(screen));
+});
+
+test('A final takes the voice it overlaps longest, with how long, and a voice too short to tell counts for nothing.', () => {
+  // On the session's clock: the enumerator (voice 0) asks, a family voice (1) answers, a cough nobody could tell (-1).
+  const turns = [{ start: 0.4, end: 3.1, voice: 0 }, { start: 3.6, end: 7.9, voice: 1 }, { start: 8.0, end: 8.3, voice: -1 }];
+  const rounded = ({ voice, seconds }) => ({ voice, seconds: Math.round(seconds * 100) / 100 });
+  assert.deepEqual(rounded(voiceAt(turns, 3.3, 8.4)), { voice: 1, seconds: 4.3 });
+  assert.deepEqual(rounded(voiceAt(turns, 0.1, 3.9)), { voice: 0, seconds: 2.7 }); // 2.7 seconds of the one, 0.3 of the other
+  const two = [...turns, { start: 9, end: 10, voice: 1 }];
+  assert.equal(voiceAt(two, 2.5, 10).voice, 1); // the same voice's turns add up
+});
+
+test('A final with no times, or that no voice overlaps, takes none.', () => {
+  const turns = [{ start: 0.4, end: 3.1, voice: 0 }, { start: 8.0, end: 8.3, voice: -1 }];
+  assert.deepEqual(voiceAt(turns, null, null), { voice: -1, seconds: 0 });
+  assert.deepEqual(voiceAt(turns, 4, 7.5), { voice: -1, seconds: 0 });
+  assert.deepEqual(voiceAt(turns, 7.9, 8.5), { voice: -1, seconds: 0 });
+  assert.deepEqual(voiceAt([], 0, 5), { voice: -1, seconds: 0 });
 });

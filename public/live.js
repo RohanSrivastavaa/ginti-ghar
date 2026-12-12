@@ -79,6 +79,28 @@ export function wavOf(parts) {
 // the line flicker, so the longer words stay.
 export const steadyPartial = (shown, text) => (shown.startsWith(text) ? shown : text);
 
+// The language Sarvam is told to listen for, from the screen's language: Hindi, Kannada and
+// Punjabi screens name theirs. Any other screen leaves it to Sarvam (undefined), as an
+// enumerator reading English, say, may well be talking with a family in another language.
+export const liveLanguage = (screen) => ({ hi: 'hi-IN', kn: 'kn-IN', pa: 'pa-IN' })[screen];
+
+// Whose voice a final is in: of the voices heard in the clips cut as always (`turns`, each
+// { start, end, voice } on the session's clock, `voice` being its place among the visit's voices
+// or -1 when there was too little of it to tell), the one that overlaps the final's `start` to
+// `end` the longest, with how many seconds it overlaps. -1 when none does, or the final has no times.
+export function voiceAt(turns, start, end) {
+  const heard = new Map();
+  if (Number.isFinite(start) && Number.isFinite(end)) {
+    for (const turn of turns) {
+      const overlap = Math.min(end, turn.end) - Math.max(start, turn.start);
+      if (turn.voice >= 0 && overlap > 0) heard.set(turn.voice, (heard.get(turn.voice) || 0) + overlap);
+    }
+  }
+  let voice = -1;
+  for (const [who, seconds] of heard) if (voice === -1 || seconds > heard.get(voice)) voice = who;
+  return { voice, seconds: voice === -1 ? 0 : heard.get(voice) };
+}
+
 const level = (samples) => Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
 
 // One live session over a WebSocket to `url` (/api/live). push() takes 16 kHz samples as they
@@ -273,8 +295,10 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
 // Live words from a microphone stream the app has opened, in `language` (such as 'hi-IN') or
 // any language when not given. Resolves to { stop } once the microphone is being read, and
 // throws when this browser cannot read it that way: the app then records clips instead. The
-// stream stays the app's: stopping here, or a failure, leaves its tracks running.
-export async function startLive({ stream, language, onPartial, onFinal, onError }) {
+// stream stays the app's: stopping here, or a failure, leaves its tracks running. While
+// `muted()` is true, as while the phone itself speaks in Try it, Sarvam is sent silence in place
+// of what the microphone hears, so the phone's own voice never becomes words.
+export async function startLive({ stream, language, muted = () => false, onPartial, onFinal, onError }) {
   const url = new URL('/api/live', location.href);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   if (language) url.searchParams.set('language', language);
@@ -290,7 +314,10 @@ export async function startLive({ stream, language, onPartial, onFinal, onError 
   quiet.connect(audio.destination);
   const resample = makeResampler(audio.sampleRate);
   let session = null;
-  const heard = (samples) => session?.push(resample(samples));
+  const heard = (samples) => {
+    const out = resample(samples);
+    session?.push(muted() ? new Float32Array(out.length) : out);
+  };
 
   let reader;
   try {

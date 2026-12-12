@@ -2,7 +2,7 @@
 
 Today the phone records a clip, waits for a pause, sends the clip to Sarvam, and only then has words to show or send to Claude. With live words the microphone goes to Sarvam's real-time speech to text as it records, and words come back while the person is still talking.
 
-**Status: phase 1.** The server bridge (`/api/live` in `server.js`) and the phone's module (`public/live.js`) are built, tested (`test/live.test.js`) and measured against the live service. `public/app.js` does not use them yet, so nothing changes for anyone until it does. It is meant to be opt-in, with `?stt=live` on the app's address. "How app.js should use it" below is the plan for phase 2.
+**Status: in the app, opt-in.** Opening the app with `?stt=live` on its address, where this copy has Sarvam (`/api/config` says `stt` and not `localSpeech`), turns live words on. Without it nothing changes: the app records clips as before. The server bridge (`/api/live` in `server.js`) and the phone's module (`public/live.js`) came first (phase 1); `public/app.js` uses them as "In the app" below says (phase 2).
 
 **Measured** numbers were timed on 12 December 2026 on a Mac, through the real pipeline: `public/live.js` → `server.js` → Sarvam, all in one process, so the phone-to-server network is not in them. On a phone, add the time a message takes between phone and server (about 0.05 to 0.15 seconds on a good 4G network; not measured). **Estimates** are worked out and say so.
 
@@ -142,23 +142,48 @@ ginti.example.in {
 
 The server itself closes a live socket after `LIVE_SESSION_MINUTES`, after 20 seconds without audio, and when a phone or Sarvam stops reading, so no socket outlives a visit.
 
-## How app.js should use it (phase 2)
+## In the app (phase 2)
 
-Phase 2 waits until the other changes to `app.js` (PRs #19 and #26) are merged; both now are. The coordinator settled its open questions on 12 December: voice labels stay, Try it drops what the phone itself says, and the language is passed for Hindi, Kannada and Punjabi screens. Only finals feed the instant answers and Claude; partials are only shown. Live finals follow the same visit rules as clips (PR #19): each session belongs to the visit it was started in (`visitRun`), and a partial, final or handed-back clip that arrives after the visit has changed is dropped, as a clip's words are; clips handed back by `onError` or `stop()` go through the same held-clip queue (`holdClip`, `clipQueue` in `public/voiceprints.js`) and its rules, never around it.
+Built as the coordinator settled it on 12 December: voice labels stay, what the phone itself says in Try it is not used, the language is named for Hindi, Kannada and Punjabi screens, only finals feed the instant answers and Claude (partials are only shown), and live words follow the same visit rules as clips (PR #19). All of it is in `listenWithSarvam` and `openLive` in `public/app.js`.
 
-1. **Opt-in.** Only when the address has `?stt=live` and `/api/config` says Sarvam is there (`stt` true, `localSpeech` false). Load the module with `import('./live.js')` then, so nothing changes for anyone else; add `/live.js` to the cached files in `public/sw.js` (its test requires every module `app.js` loads, `import()` included).
-2. **Start.** Open the microphone as `listenWithSarvam` does, keep its level meter (it drives the wave and "bring the phone closer"), and call `startLive({ stream, language, ... })`. Pass the screen's language when it is Hindi, Kannada or Punjabi (`hi-IN`, `kn-IN`, `pa-IN`); otherwise leave it out, and Sarvam tells the language itself. If `startLive` throws, use `listenWithSarvam` as today.
-3. **Show live words.** On `onPartial`, show the words in the conversation as one provisional line per `utterance`, in grey, replaced in place by each new partial. Never read answers from a partial.
-4. **On each final**, replace that line with the final words. Run the instant answers of `public/quick.js` (`quickAnswers({ line, before, persons })`) on it at once, and add the words to the stretch waiting for Claude.
-5. **Claude, in batches as today.** `fill()` sends one stretch at a time and sends what was heard meanwhile with the next. A final can start `fill()` straight away: the half second of quiet that ended it is the pause the clip path waits for anyway.
-6. **Fall back, losing nothing.** On `onError`, switch to `listenWithSarvam` for the rest of the visit, and send each of `clips`, in order and before any new clip, through `clipRecorded(clip, false, false)`. On `limit_reached`, say so as the clip path does. When the enumerator stops, or the microphone is lost (`micLost`), `await stop()` and send any clips it gives back the same way, so they are held on the phone when offline.
-7. **Try it.** While the phone itself is speaking, the clip path throws its own voice away. In live mode, drop the partials and finals that arrive while it speaks.
-8. **Voices.** Live finals come without voiceprint turns, so voice labels come from the clips as today: in live mode the phone still cuts clips at pauses and sends each to `/api/voiceprint` for its turns only (the server's own models, no cost, no words from Sarvam). Each final takes the voice of the turn it overlaps most in time, using its `start` and `end` (seconds from the moment `startLive` began reading the microphone). If that fails, the final is shown without a voice label.
+1. **Opt-in.** Live words start only with `?stt=live` on the address and Sarvam there (`stt` true, `localSpeech` false), and not again in a visit where they failed. `public/live.js` is loaded then, with `import('./live.js')`, and kept for offline use in `public/sw.js` (cache `gintighar-v7`).
+2. **One microphone.** `listenWithSarvam` opens the microphone and its level meter as always (the wave, "bring the phone closer"), and hands the same stream to `startLive`. The language is the screen's for Hindi, Kannada and Punjabi (`hi-IN`, `kn-IN`, `pa-IN`, `liveLanguage`), and Sarvam's to tell otherwise. If `startLive` throws, the clips carry the words as before.
+3. **Live words in grey.** Each partial shows in the conversation as one grey line for its sentence, replaced in place by the next partial and by the final. Nothing is read from a partial.
+4. **Each final** takes its sentence's place in the conversation and goes through `understand()` at once, so the instant answers of `public/quick.js` show straight away, and joins the words waiting for Claude.
+5. **Voices.** The clips are still cut at pauses as always, but in live mode each goes only to `/api/voiceprint` for its turns (no words, no Sarvam), one at a time and in order, and their times are put on the live session's clock. A final takes the voice it overlaps most (`voiceAt`), labelled for Claude as the clip path labels a turn, once the enumerator's voice is known. A final waits at most 1.5 seconds for its voice before going to Claude (`fill()` holds a line marked `waitVoice` and everything after it); without voiceprints, or with no times from Sarvam, it does not wait. If the voices cannot be read, the final goes without a label. Talk too soft to hear well since the last final marks what comes of it for checking, as a faint clip does.
+6. **Claude, in batches as today.** `fill()` sends one stretch at a time, and what is heard meanwhile goes with the next.
+7. **Visits.** Everything a live session brings is for the visit it was started in (`visitRun`): a partial, final or clip handed back after the visit has changed is dropped.
+8. **Fall back, losing nothing.** When live words fail (`onError`, whatever the reason), the clip being recorded is thrown away, the clips the session hands back go to `clipRecorded` in order, ahead of every clip after them, and the clips carry the words for the rest of the visit; the enumerator sees "Live words stopped. The words now come after each pause, as usual, and nothing said is lost." When the microphone stops, or is lost (`micLost`), the session's last words still come, and the clips it hands back go the same way, so they are kept on the phone when there is no connection (the held-clip rules of PR #19).
+9. **Try it.** While the phone itself speaks, Sarvam is sent silence instead of the microphone (`muted`), and any partial or final that arrives then is dropped, so the phone's own voice never becomes words.
+
+### Measured in the app
+
+Timed on 12 December 2026 through the whole app: a headless Brave, muted, with a made-up visit as its microphone (the enumerator's introduction and seven lines of the demo visit, `public/demo-audio/` 01, 02, 03, 05, 07, 08, 10 and 20, 68 seconds with 1.2 seconds between lines), the app on an English screen, and this server on the same machine with its keys, Sarvam and Claude live. Each run started from an empty phone. From the end of a line's speech to its first answer on the sheet (watched every 20 ms), three runs with `?stt=live` and two without:
+
+| Line | What it gives first | Clips (default) | Live |
+| --- | --- | --- | --- |
+| 5, "69। यह मेरी पत्नी है, कमला देवी, 63 की।" (6 s) | Kamla Devi, instant answer | 0.98, 0.85 s | 0.97, 0.92, 0.92 s |
+| 10, "मैं चिंटू, 6 साल का, class 1 में।" (3.5 s) | Chintu, instant answer | 0.92, 0.82 s | 0.88, 1.04, 0.85 s |
+| 10, the same | Class 1, Claude | 2.92, 9.74 s | 3.02, 3.09, 3.05 s |
+| 8, "मैं मनोज, इनका बेटा, 38 साल, … 12वीं तक पढ़ा हूँ।" (6.8 s) | Class 12, Claude, said last | 3.81, 13.98 s | 3.67, 3.57, 3.82 s |
+| 3, "ठीक है बेटा। मैं जगदीश प्रसाद, … 10वीं पास।" (11 s) | Class 10, Claude, said last | 3.73, 6.01 s | 5.35, 3.80, 3.71 s |
+| 3, the same | Jagdish Prasad, said in its first two seconds | 7.31, 6.85 s **before** the line ended | 1.45, 0.68, 0.70 s after |
+| 8, the same | Manoj, said first | 3.19, 3.14 s before | 0.97, 0.92, 0.92 s after |
+| 20, "mobile 9876543210, Aadhaar 12345678901." (12.4 s) | the mobile number, Claude, said in the first half | 3.42 s before, 1.76 s after | 2.58, 3.28, 2.44 s after |
+
+What this shows:
+
+- **A short reply, or an answer at the end of one: about the same.** The instant answers came 0.85 to 1.04 seconds after the speech ended either way. Here the clip path has only a fast local hop to make: a phone on a mobile network adds the upload of each clip, which live words have already sent as they went, so on a phone live words should gain a little.
+- **Claude's answers came steadier with live words**: 3.0 to 3.8 seconds (one 5.35, in the first run), against 2.9 to 14 seconds with clips, where a stretch can wait behind another and several clips make more requests (10 and 13 requests to Claude a run, against 8 with live words: one a sentence).
+- **An answer early in a long reply comes later with live words.** The clip path cuts a long reply at its short pauses (half a second, never under 2.5 seconds a clip), so "मैं जगदीश प्रसाद" was on the sheet 0.7 seconds after it was said, while the reply went on for 8 more. Sarvam's own end of a sentence, half a second of quiet as it hears it, did not come inside these replies (their pauses are 0.3 to 0.5 seconds), so their finals, and every answer in them, waited for the end: the name came 8.7 seconds after it was said. Measured from when the words were said, the first answers of lines 3, 8 and 20 came 0.7, 2.8 and 2.8 to 7.9 seconds after with clips, and 8.7, 6.9 and 8.6 to 9.4 seconds after with live words.
+- One run before a fix: a final waiting for its voice did not show its instant answers until the voice came (1.45 seconds for line 3, first run). They now show at once (0.68 and 0.70).
+
+So live words, as they are set now, are not the faster way to the first answer: they bring the words on screen while people talk, and steadier answers from Claude, but they wait for the end of a long reply. A shorter end of a sentence for Sarvam (`silence_duration_ms` in `server.js`, now 500) would split long replies the way the clip cutter does; it was not tried, and it is a decision with a measurement to make.
 
 ## Not done
 
-- **Not in `app.js`** (phase 2, above).
-- **Not tried on a phone.** The capture in `startLive` (AudioWorklet, the ScriptProcessor fallback, Safari's suspended audio) has no browser test here; everything after it is tested in Node.
+- **Not tried on a phone.** The capture in `startLive` ran in a desktop browser (headless Brave, its AudioWorklet), not on a phone: the ScriptProcessor fallback and Safari's suspended audio are not tried. Everything after the capture is tested in Node.
+- **Live words in the clip cutter's place for long replies**: a shorter end of a sentence for Sarvam (above).
 - **Sending only speech.** The phone could stop sending after a few seconds of quiet (keeping Sarvam's socket open with pings) to pay for less silence. Not built.
 - **Half the data.** Sarvam also takes 8-bit μ-law audio, half the size. Not tried, as it may cost accuracy.
 
@@ -176,3 +201,5 @@ Every call to Sarvam made for this note, at ₹0.49 a minute. Each was checked a
 | H | 604.8 s | 604.8 s | ₹4.94 |
 
 In all **₹15.45 counted**. The ledger counts every second planned for a run, so it is above what Sarvam billed, which comes to about ₹11.
+
+For the measurement in the app (phase 2), against a cap of ₹15: five visits of 68.2 seconds through the app, three live and two with clips, counted whole at ₹0.56 each, **₹2.78 counted** (the clip path sends Sarvam only its clips, so it was billed less). The app also made its usual requests to Claude for them: 47 stretches (8 a live visit, 13 and 10 a clip visit) and a warm-up each, not priced here. Before them, one visit with no keys at all checked the run itself, at no cost.

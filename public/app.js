@@ -233,6 +233,7 @@ let lastSpoke = 0;   // when the mic last heard someone speak
 let lastSoft = 0;    // and when it last heard someone talk softly (clipCutter)
 let regain = null;   // a recording a call or a locked screen took away, to open again once the app is back on screen (micLost)
 let extracting = null; // the request to Claude in flight, stopped when the visit changes (clearVisit)
+let livePartials = null; // with live words on: each sentence still being said, by its number, as its words so far (openLive)
 let stageTimer = null;
 
 // ---------- telling the enumerator what happened, without making them look ----------
@@ -753,6 +754,14 @@ function drawTranscript() {
   $('talkPanel').hidden = !state.showTalk;
   $('heard').textContent = '';
   for (const line of state.lines.slice(-30)) $('heard').append(bubble(line));
+  // Live words still being said: one grey line for each sentence, until its final takes its place.
+  // They are only shown: nothing is read from them.
+  for (const text of livePartials?.values() || []) {
+    const p = el('p', 'turn raw', text);
+    p.style.fontStyle = 'italic';
+    p.setAttribute('aria-hidden', 'true'); // read out once settled, not at every change
+    $('heard').append(p);
+  }
   $('heard').scrollTop = $('heard').scrollHeight;
 }
 
@@ -983,8 +992,11 @@ async function fill() {
   // While the waiting lines are to be sent again after a passing failure, new ones join them and
   // wait too, so a busy server is not asked again sooner than it was told.
   if (state.filling || !state.waiting.length || state.backoff?.timer) return;
+  // A live final still waiting for its voice (openLive) holds back itself and every line after it.
+  const held = state.waiting.findIndex((line) => line.waitVoice);
+  if (held === 0) return;
   // A line whose voice was recognised carries a label for Claude.
-  const said = state.waiting.map((line) => (line.voice ? `[${line.voice}] ${line.text}` : line.text));
+  const said = state.waiting.slice(0, held === -1 ? undefined : held).map((line) => (line.voice ? `[${line.voice}] ${line.text}` : line.text));
   // No more goes in one request than the server takes. The rest goes straight after.
   const batch = state.waiting.splice(0, fitting(said));
   const utterance = said.slice(0, batch.length).join(' ');
@@ -1136,7 +1148,7 @@ function understand(said, faint, held) {
   if (state.guide) said = said.map((piece) => ({ ...piece, voice: 'family', visit: false }));
   const beforeCount = state.lines.length;
   const lines = [];
-  for (const { text, voice, visit, speaker, seconds } of said) {
+  for (const { text, voice, visit, speaker, seconds, waitVoice } of said) {
     // A piece longer than a request can carry, such as a long paste, becomes several lines.
     for (const clean of splitText(text)) {
       const line = heard(clean, voice && (voice === 'enumerator' ? 'Enumerator' : 'Family'));
@@ -1147,6 +1159,7 @@ function understand(said, faint, held) {
       line.faint = faint;
       if (held != null) line.held = held;
       Object.assign(line, { speaker, seconds }); // which of the known voices said it, and for how long (byVoiceprint)
+      if (waitVoice) line.waitVoice = true; // a live final, which goes on to Claude once its voice is known (openLive)
       lines.push(line);
     }
   }
@@ -1176,11 +1189,11 @@ function understand(said, faint, held) {
     notice(t(state.config.limited?.includes('claude') ? 'limitClaude' : 'noClaudeTyped'));
     return lines;
   }
-  const queued = state.filling || Boolean(state.backoff?.timer);
+  const queued = state.filling || Boolean(state.backoff?.timer) || lines.some((line) => line.waitVoice);
   state.waiting.push(...lines);
   fill();
-  // Queued or backed-off speech returns from fill() early without rendering, so schedule a redraw
-  // for any quick answers added to state.preview.
+  // Queued or backed-off speech, and a live final waiting for its voice, return from fill() early
+  // without rendering, so schedule a redraw for any quick answers added to state.preview.
   if (queued && state.preview) {
     $('sheet').hidden = !state.persons.length && !state.lines.length;
     drawPreviewSoon();
@@ -1568,6 +1581,17 @@ const visitChanged = () => Object.assign(new Error(t('noServer')), { later: true
 // with a time limit for one request where the browser can (an older one keeps the clip's alone).
 const clipSignal = (signal, ms) => (signal && AbortSignal.any ? AbortSignal.any([signal, timeout(ms)].filter(Boolean)) : signal || timeout(ms));
 
+// The turns the server finds in some sound samples, each with its voiceprint (turnsIn), from
+// `path`: /api/voiceprint, with ?words=1 for the words of each turn too. Null when that failed.
+async function askTurns(samples, path, signal) {
+  try {
+    const reply = await fetch(path, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: clipSignal(signal, SPEECH_MS) });
+    return reply.ok ? turnsIn(await reply.json()) : null;
+  } catch {
+    return null;
+  }
+}
+
 // A clip as turns, each with the words (from Sarvam) and whose voice it is (from the
 // voiceprints kept for this visit). Gives null when the voices could not be read, or no
 // turn was found in the clip, and fails like transcribe() when the words could not be fetched.
@@ -1580,14 +1604,7 @@ async function byVoiceprint(clip, signal) {
   } catch {
     return null;
   }
-  const turnsOf = async (path) => {
-    try {
-      const reply = await fetch(path, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: clipSignal(signal, SPEECH_MS) });
-      return reply.ok ? turnsIn(await reply.json()) : null;
-    } catch {
-      return null;
-    }
-  };
+  const turnsOf = (path) => askTurns(samples, path, signal);
   // Where the server offers it, the words of each turn come back with the turns, so the clip
   // goes up once. If that fails, takes too long or cannot be read, the clip goes up for its
   // turns alone and each turn for its words, as before.
@@ -1818,8 +1835,135 @@ async function fillAll() {
   showPage('homes');
 }
 
+// ---------- live words (?stt=live, docs/live.md) ----------
+
+// Opening the app with ?stt=live, where Sarvam is there, brings the words while people talk: the
+// microphone goes to Sarvam's real-time speech to text (public/live.js), and the clips cut as
+// always only tell the voices apart. When live words fail, the clips carry the words again, for
+// the rest of the visit.
+const LIVE_ASKED = new URLSearchParams(location.search).get('stt') === 'live';
+const LABEL_WAIT_MS = 1500; // the longest a final waits for its voice before it goes on to Claude without one
+const VOICE_SLACK = 0.5;    // a final ends with the half second of quiet that ended it: its voice is known once the clips reach its speech
+let liveOffRun = -1;        // the visit in which live words failed
+const liveWanted = () => LIVE_ASKED && state.config.stt && !state.config.localSpeech && liveOffRun !== visitRun;
+
+// Live words for the visit `run`, from the microphone's `stream`. Partials show in grey as they
+// come (drawTranscript). Each final takes its sentence's place, goes to the instant answers at
+// once (understand), and waits for its voice, at most LABEL_WAIT_MS, before it goes on to Claude
+// (fill). The voices come from the clips cut as always, sent to /api/voiceprint for their turns
+// alone (`voices`): a final takes the voice it overlaps most (voiceAt). Nothing reaches another
+// visit, and nothing heard while the phone itself speaks in Try it is used: Sarvam hears silence
+// then. `fail(problem)` is told when live words stop working, with what they had not turned into
+// words as clips. Gives { faint, clock(), voices(), end() }, or throws when they cannot start.
+async function openLive(stream, run, fail) {
+  const { startLive, liveLanguage, voiceAt } = await import('./live.js');
+  const partials = new Map();
+  const turns = [];        // the voices heard in the clips, on the live clock: { start, end, voice }
+  let heardTo = -Infinity; // how far along the live clock the voices are known
+  let voiced = Promise.resolve(); // clips are read for their voices one at a time, in the order recorded
+  const pending = [];      // finals waiting for their voice, in order: { lines, start, end, since }
+  let started = Date.now();
+  const used = () => run === visitRun && !state.guide?.speaking;
+  // A final's lines take the voice it overlaps most, labelled for Claude as the clip path labels a
+  // turn (byVoiceprint): once the enumerator's voice is known, and never in Try it, where all that
+  // is heard is the family's (understand).
+  const label = ({ lines, start, end }) => {
+    const { voice, seconds } = voiceAt(turns, start, end);
+    const labelled = !state.guide && voice >= 0 && state.voices.some((known) => known.role === 'enumerator');
+    for (const line of lines) {
+      delete line.waitVoice;
+      if (state.guide) continue;
+      Object.assign(line, { speaker: voice, seconds });
+      if (!labelled) continue;
+      line.voice = labelOf(state.voices, voice);
+      line.visit = true;
+      line.who = line.voice === 'enumerator' ? 'Enumerator' : 'Family';
+      line.name = voiceOf(state.voices, line.voice)?.name;
+    }
+  };
+  // The finals whose voice is known, or that have waited long enough, take it and go on to
+  // Claude, in order. With `all`, every one goes now.
+  const release = (all = false) => {
+    let moved = false;
+    while (pending.length) {
+      const final = pending[0];
+      const known = !state.config.voice || state.guide || !Number.isFinite(final.end) || heardTo >= final.end - VOICE_SLACK;
+      if (!all && !known && Date.now() - final.since < LABEL_WAIT_MS) break;
+      label(pending.shift());
+      moved = true;
+    }
+    if (moved && run === visitRun) {
+      drawTranscript();
+      fill();
+    }
+  };
+  const done = () => {
+    release(true);
+    if (livePartials === partials) livePartials = null;
+  };
+  const live = {
+    faint: false, // someone talked too softly since the last final: what comes of it is marked for checking
+    clock: () => (Date.now() - started) / 1000,
+    // A clip recorded from `from` to `to` on the live clock: its voices, when it was kept (`sound`).
+    voices(sound, from, to) {
+      voiced = voiced.then(async () => {
+        let cut = null;
+        if (sound && state.config.voice) {
+          try {
+            cut = await askTurns(await toSamples(sound), '/api/voiceprint');
+          } catch { /* this browser could not read the clip back: no voices from it */ }
+        }
+        if (run !== visitRun) return; // its voices must not join the next visit's
+        for (const turn of cut || []) turns.push({ start: from + turn.start, end: from + turn.end, voice: recognise(state.voices, turn) });
+        heardTo = Math.max(heardTo, to);
+        release();
+      });
+    },
+    // The microphone has stopped: the last words still come, and what was not turned into words goes as clips.
+    end() {
+      session.stop().then((kept) => {
+        done();
+        if (run !== visitRun) return;
+        for (const sound of kept) clipRecorded(sound, false, live.faint);
+        drawTranscript();
+      });
+    },
+  };
+  const session = await startLive({
+    stream,
+    language: liveLanguage(language()),
+    muted: () => Boolean(state.guide?.speaking),
+    onPartial({ utterance, text }) {
+      if (!used()) return;
+      partials.set(utterance, text);
+      if (!state.filling) setStage('heard');
+      drawTranscript();
+    },
+    onFinal({ utterance, text, start, end }) {
+      partials.delete(utterance);
+      const lines = used() && text.trim() ? understand([{ text, waitVoice: true }], live.faint) : null;
+      if (lines?.length) {
+        live.faint = false;
+        pending.push({ lines, start, end, since: Date.now() });
+        setTimeout(release, LABEL_WAIT_MS);
+        release();
+      }
+      drawTranscript();
+    },
+    onError(problem) {
+      done();
+      fail(problem);
+    },
+  });
+  started = Date.now(); // the live clock starts with the first sound the session reads
+  livePartials = partials;
+  return live;
+}
+
 // Records the whole visit as a chain of short clips, cut at pauses, because Sarvam's quick
-// endpoint takes clips under 30 seconds. Silent clips are dropped.
+// endpoint takes clips under 30 seconds. Silent clips are dropped. With live words on (openLive)
+// the words come from those instead, and each clip only tells the voices apart; when live words
+// stop working, the clips carry the words again for the rest of the visit.
 async function listenWithSarvam() {
   const run = visitRun; // the visit these clips belong to
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1833,6 +1977,15 @@ async function listenWithSarvam() {
   audio.createMediaStreamSource(stream).connect(meter);
   const samples = new Float32Array(meter.fftSize);
   const type = recorderType((kind) => MediaRecorder.isTypeSupported?.(kind));
+  // Live words where asked for. If they cannot start, the clips carry the words as always.
+  let live = null;
+  if (liveWanted()) {
+    try {
+      live = await openLive(stream, run, (problem) => fallBack(problem));
+    } catch {
+      liveOffRun = run;
+    }
+  }
 
   let clip;
   // Where each clip ends is clipCutter's (voiceprints.js): by the fixed levels, or by the level
@@ -1841,14 +1994,17 @@ async function listenWithSarvam() {
   let deaf = false; // in Try it, while the phone itself is speaking: the microphone is open but takes nothing in
   const startClip = () => {
     const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
-    const mine = { recorder, parts: [], how: null };
+    const mine = { recorder, parts: [], how: null, live, from: live?.clock() };
     recorder.ondataavailable = (event) => event.data.size && mine.parts.push(event.data);
     // The last clip finishes only after the microphone has stopped. If the visit has changed by
     // then, it is dropped, and so is a clip that holds no sound. It goes with the type it was recorded in.
     recorder.onstop = () => {
       const { keep, first, faint } = mine.how || cutter.sofar(); // a microphone taken away stops the clip by itself
       const sound = new Blob(mine.parts, { type: recorder.mimeType || type });
-      if (keep && sound.size && run === visitRun) clipRecorded(sound, first, faint);
+      if (run !== visitRun) return;
+      // With live words on, the words come from them, and the clip only tells the voices apart.
+      if (mine.live) mine.live.voices(keep && sound.size ? sound : null, mine.from, mine.to ?? mine.live.clock());
+      else if (keep && sound.size) clipRecorded(sound, first, faint);
     };
     recorder.start();
     clip = mine;
@@ -1856,7 +2012,22 @@ async function listenWithSarvam() {
   // `how` is the clip's ending from clipCutter: whether it is kept, faint, and may be the introduction.
   const endClip = (how) => {
     clip.how = how;
+    clip.to = clip.live?.clock();
     if (clip.recorder.state !== 'inactive') clip.recorder.stop(); // a microphone taken away has stopped it already
+  };
+  // Live words stopped working: the clips carry the words for the rest of the visit. The clip
+  // being recorded is thrown away, as the live session hands back the same speech as clips, which
+  // go first, in order.
+  const fallBack = ({ clips: kept }) => {
+    if (!live || run !== visitRun) return;
+    const { faint } = live;
+    live = null;
+    liveOffRun = run;
+    endClip({ keep: false });
+    startClip();
+    cutter.restart(Date.now());
+    for (const sound of kept) clipRecorded(sound, false, faint);
+    notice(t('liveStopped'));
   };
   startClip();
 
@@ -1874,6 +2045,7 @@ async function listenWithSarvam() {
     const { heard: sound, end, faint, talking } = cutter.hear(level, Date.now(), deaf);
     if (sound === 'speech') lastSpoke = Date.now();
     else if (talking) lastSoft = Date.now();
+    if (live && faint) live.faint = true;
     waveHeard = deaf ? 0 : Math.min(1, level / (LOUD * 4)); // the line shows what the phone hears
     $('faint').hidden = !faint;
     if (end) {
@@ -1886,6 +2058,8 @@ async function listenWithSarvam() {
     clearInterval(timer);
     $('faint').hidden = true;
     endClip(cutter.sofar()); // what was said up to now is sent
+    live?.end(); // its last words still come
+    live = null;
     stream.getTracks().forEach((track) => track.stop());
     audio.onstatechange = null;
     audio.close();
@@ -2079,6 +2253,7 @@ function clearVisit() {
   extracting?.abort(); // and a request still on its way for them is stopped
   extracting = null;
   regain = null; // nor is its microphone opened again
+  livePartials = null; // nor are its live words still being said shown
   $('consentAsk').hidden = true;
   $('houseAsk').hidden = true;
   afterHouse = null;
