@@ -3,7 +3,7 @@ import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
 import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from './showcase.js';
-import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
+import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcriptOf, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
 import { addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from './quick.js';
@@ -1499,25 +1499,35 @@ const SHORT_SECONDS = 3;  // a turn shorter than this is sent with the language 
 async function byVoiceprint(clip) {
   const run = visitRun;
   let samples;
-  let cut;
   try {
     samples = await toSamples(clip);
-    // Where the server offers it, the words of each turn come back with the turns, so the clip goes up once.
-    const reply = await fetch(state.config.voiceWords ? '/api/voiceprint?words=1' : '/api/voiceprint', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: timeout(SPEECH_MS) });
-    if (!reply.ok) return null;
-    cut = await reply.json();
   } catch {
     return null;
   }
+  const turnsOf = async (path) => {
+    try {
+      const reply = await fetch(path, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: toWav([samples]), signal: timeout(SPEECH_MS) });
+      return reply.ok ? await reply.json() : null;
+    } catch {
+      return null;
+    }
+  };
+  // Where the server offers it, the words of each turn come back with the turns, so the clip
+  // goes up once. If that fails or takes too long, the clip goes up for its turns alone and
+  // each turn for its words, as before.
+  const cut = (state.config.voiceWords && (await turnsOf('/api/voiceprint?words=1'))) || (await turnsOf('/api/voiceprint'));
+  if (!cut) return null;
   if (run !== visitRun) return []; // the visit changed meanwhile: its voices must not join the next visit's
   // The turn cutter found nobody, as it can in a cough or in soft talk: the clip is heard whole instead.
   if (!cut.turns?.length) return null;
   const who = cut.turns.map((turn) => recognise(state.voices, turn));
   // Turns by the same person that follow one another are sent for their words as one.
   const turns = joinTurns(cut.turns, who);
-  const words = await Promise.all(turns.map(async (turn) => {
+  // Each turn goes with the language its voice was known to speak before this clip.
+  const known = turns.map((turn) => state.voices[turn.voice]?.language);
+  const words = await Promise.all(turns.map(async (turn, i) => {
     const voice = state.voices[turn.voice];
-    const ready = wordsHeard(turn.heard, voice?.language, SHORT_SECONDS);
+    const ready = wordsHeard(turn.heard, known[i], SHORT_SECONDS);
     if (ready) {
       if (voice && ready.language) voice.language = ready.language;
       return ready.text;
@@ -1526,7 +1536,7 @@ async function byVoiceprint(clip) {
     // two-second Bhojpuri line came back in Gujarati letters), so it is told the
     // language this voice spoke in its longer turns.
     const short = turn.end - turn.start < SHORT_SECONDS;
-    const hint = short && voice?.language ? `?language=${voice.language}` : '';
+    const hint = short && known[i] ? `?language=${known[i]}` : '';
     const from = Math.max(0, Math.round((turn.start - PAD_SECONDS) * RATE));
     const to = Math.min(samples.length, Math.round((turn.end + PAD_SECONDS) * RATE));
     let reply;
@@ -1537,10 +1547,11 @@ async function byVoiceprint(clip) {
     } catch {
       throw Object.assign(new Error(t('noServer')), { later: true });
     }
-    if (reply.ok && voice && !short && data.language) voice.language = data.language;
-    if (reply.ok) return data.transcript;
-    const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
-    throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
+    const text = transcriptOf(reply, data);
+    if (text !== null && voice && !short && data.language) voice.language = data.language;
+    if (text !== null) return text;
+    const later = reply.ok || reply.status === 503 || reply.status === 429 || data?.error === 'stt_unreachable';
+    throw Object.assign(new Error(data?.message || 'Speech recognition failed.'), { later, limit: data?.error === 'limit_reached' });
   }));
   // Until the enumerator's voice is known, a label would only say "some voice", so none is sent.
   const labelled = state.voices.some((voice) => voice.role === 'enumerator');
@@ -1574,11 +1585,13 @@ async function transcribe(clip, first) {
     if (turns) return turns;
     throw Object.assign(new Error(t('noServer')), { later: true });
   }
-  if (reply.ok) return [{ text: data.transcript, voices }];
+  const text = transcriptOf(reply, data);
+  if (text !== null) return [{ text, voices }];
   const turns = await voiced();
   if (turns) return turns;
-  const later = reply.status === 503 || reply.status === 429 || data.error === 'stt_unreachable';
-  throw Object.assign(new Error(data.message || 'Speech recognition failed.'), { later, limit: data.error === 'limit_reached' });
+  // A reply that said it worked but could not be used is a passing failure: the clip is kept.
+  const later = reply.ok || reply.status === 503 || reply.status === 429 || data?.error === 'stt_unreachable';
+  throw Object.assign(new Error(data?.message || 'Speech recognition failed.'), { later, limit: data?.error === 'limit_reached' });
 }
 
 // A clip that has just been recorded. With no connection it is kept on the phone. So is

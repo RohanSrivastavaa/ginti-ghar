@@ -405,10 +405,11 @@ test('The configuration offers the words of each turn with its voiceprints only 
 
 const warm = { method: 'POST' };
 
-test('When a visit starts, the phone hears back at once, Sarvam is opened with no audio, and Claude is asked for one token with the instructions and answer format of a stretch.', async (t) => {
-  const claude = await startClaude(t, claudeReply, { holdPlain: true });
+for (const [format, reply] of [['lean', claudeReply], ['current', currentReply]]) {
+  test(`When a visit starts, the phone hears back at once, Sarvam is opened with no audio, and Claude is asked for one token with the instructions and answer format of a stretch in the ${format} format.`, async (t) => {
+  const claude = await startClaude(t, reply, { holdPlain: true });
   const sarvam = await startSarvam(t, [{ status: 405, body: { detail: 'Method Not Allowed' } }]);
-  const request = await startServer(t, '0', claude.url, sarvam.url);
+  const request = await startServer(t, '0', claude.url, sarvam.url, format === 'current' ? { EXTRACT_FORMAT: 'current' } : {});
   assert.equal((await request('/api/warm', warm)).status, 204);
   await until(() => claude.requests.length === 1 && sarvam.requests.length === 1, 'the warm-up did not reach Claude and Sarvam');
   claude.release(); // Claude was still holding its reply when the phone heard back
@@ -422,6 +423,19 @@ test('When a visit starts, the phone hears back at once, Sarvam is opened with n
   // The same instructions and answer format make the same cache entry, so the stretch reads what the warm-up wrote.
   assert.deepEqual(warmUp.system, stretchRequest.system);
   assert.deepEqual(warmUp.output_config, stretchRequest.output_config);
+  assert.equal(Object.keys(warmUp.output_config.format.schema.properties)[0], format === 'current' ? 'enumerator_name' : 'updates');
+  });
+}
+
+test('A visitor gets at most one warm-up a minute, however often the phone asks.', async (t) => {
+  const claude = await startClaude(t, claudeReply);
+  const sarvam = await startSarvam(t, [{ status: 405, body: { detail: 'Method Not Allowed' } }]);
+  const request = await startServer(t, '0', claude.url, sarvam.url);
+  for (let i = 0; i < 3; i += 1) assert.equal((await request('/api/warm', warm)).status, 204);
+  await until(() => claude.requests.length === 1 && sarvam.requests.length === 1, 'the first warm-up did not reach Claude and Sarvam');
+  await delay(300);
+  assert.equal(claude.requests.length, 1);
+  assert.equal(sarvam.requests.length, 1);
 });
 
 test('A warm-up counts against the Claude budget, and none is sent once the budget is used up.', async (t) => {
@@ -459,16 +473,37 @@ async function startCounting(t, body, status = 200) {
   return counting;
 }
 
+const claudeMessage = (text) => ({ id: 'msg_made_up', type: 'message', role: 'assistant', model: 'claude-fable-5-2', content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 8, output_tokens: 1 } });
+
 test('Requests to Claude and to Sarvam more than four seconds apart go over the connection already open.', async (t) => {
   // Node's own fetch closes a connection that has been idle for 4 seconds.
-  const claude = await startCounting(t, { id: 'msg_made_up', type: 'message', role: 'assistant', model: 'claude-fable-5-2', content: [{ type: 'text', text: '{' }], stop_reason: 'max_tokens', stop_sequence: null, usage: { input_tokens: 8, output_tokens: 1 } });
-  const sarvam = await startCounting(t, { detail: 'Method Not Allowed' }, 405);
+  const claude = await startCounting(t, claudeMessage(JSON.stringify({ updates: [], enumerator_name: null, turns: [], speakers: [], remove_ids: [] })));
+  const sarvam = await startCounting(t, { transcript: '', language_code: 'hi-IN' });
   const request = await startServer(t, '0', claude.url, sarvam.url);
   await request('/api/warm', warm);
-  await until(() => claude.requests === 1 && sarvam.requests === 1, 'the first warm-up did not reach Claude and Sarvam');
+  await until(() => claude.requests === 1 && sarvam.requests === 1, 'the warm-up did not reach Claude and Sarvam');
   await delay(4500);
-  await request('/api/warm', warm);
-  await until(() => claude.requests === 2 && sarvam.requests === 2, 'the second warm-up did not reach Claude and Sarvam');
+  assert.equal((await request('/api/extract', asJson(stretch))).status, 200);
+  assert.equal((await request('/api/transcribe', clip)).status, 200);
+  assert.equal(claude.requests, 2);
+  assert.equal(sarvam.requests, 2);
   assert.equal(claude.connections, 1);
   assert.equal(sarvam.connections, 1);
+});
+
+for (const status of [500, 529]) {
+  test(`A warm-up Claude answers ${status} is not sent again, so each warm-up is one metered request.`, async (t) => {
+    const claude = await startCounting(t, { type: 'error', error: { type: 'api_error', message: 'made-up failure' } }, status);
+    const request = await startServer(t, '0', claude.url);
+    assert.equal((await request('/api/warm', warm)).status, 204);
+    await until(() => claude.requests === 1, 'the warm-up never reached Claude');
+    await delay(1500); // the library would have tried again by now
+    assert.equal(claude.requests, 1);
+  });
+}
+
+test('When Sarvam says it worked but sends no transcript, the reply tells the app to keep the clip and send it again later.', async (t) => {
+  const sarvam = await startSarvam(t, [{ status: 200, body: { request_id: 'made-up' } }]);
+  const request = await startServer(t, '0', null, sarvam.url);
+  await assertError(await request('/api/transcribe', clip), 502, 'stt_unreachable');
 });

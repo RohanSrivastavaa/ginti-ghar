@@ -31,19 +31,30 @@ export async function openSarvam(key) {
   await reply.arrayBuffer();
 }
 
-// The words of each turn of a clip, fetched from Sarvam all at once and written into the turn
-// as `text`, with the language Sarvam heard as `language`. `pieces` are the turns' own WAV
-// files (piecesOf in src/voiceprint.js), sent as the phone would send them, with no language.
-// `room(seconds)` is asked before each piece goes: it counts the piece against the speech
-// budget and says yes, or says no, and then the piece is not sent. A turn whose words could
-// not be fetched is left without them, for the phone to send itself.
+// Whether a reply from Sarvam can be used: it says it worked and carries a transcript, even an
+// empty one for silence. Anything else is a failure, so the clip is kept and sent again.
+export const usable = (reply, data) => reply.ok && typeof data?.transcript === 'string';
+
+const AT_ONCE = 4; // turns of one clip with Sarvam at the same time
+
+// The words of each turn of a clip, fetched from Sarvam and written into the turn as `text`,
+// with the language Sarvam heard as `language`. Up to AT_ONCE turns go at a time. `pieces` are
+// the turns' own WAV files (piecesOf in src/voiceprint.js), sent as the phone would send them,
+// with no language. `room(seconds)` is asked just before each piece goes: it counts the piece
+// against the speech budget and says yes, or says no, and then the piece is not sent. Each
+// piece is sent once at most. A turn whose words could not be fetched, or came back unusable,
+// is left without them, for the phone to send itself.
 export async function addWords(turns, pieces, key, room) {
-  await Promise.all(pieces.map(async ({ index, wav }) => {
-    if (!room(clipSeconds(wav, 'audio/wav'))) return;
-    try {
-      const { reply, data } = await toSarvam(wav, 'audio/wav', 'unknown', key);
-      if (reply.ok && data) Object.assign(turns[index], { text: data.transcript || '', language: data.language_code || null });
-    } catch { /* left for the phone to send */ }
-  }));
+  const waiting = [...pieces];
+  const sender = async () => {
+    for (let piece = waiting.shift(); piece; piece = waiting.shift()) {
+      if (!room(clipSeconds(piece.wav, 'audio/wav'))) continue;
+      try {
+        const { reply, data } = await toSarvam(piece.wav, 'audio/wav', 'unknown', key);
+        if (usable(reply, data)) Object.assign(turns[piece.index], { text: data.transcript, language: data.language_code || null });
+      } catch { /* left for the phone to send */ }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, pieces.length) }, sender));
   return turns;
 }

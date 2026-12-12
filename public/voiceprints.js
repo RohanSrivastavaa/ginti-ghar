@@ -117,17 +117,25 @@ export function joinTurns(turns, voices) {
 }
 
 // The words of a joined turn from those the server sent with the clip's turns, as { text,
-// language }, or null when the turn has to be sent for its words by itself. A turn shorter
-// than `short` seconds gives the speech service too little to tell the language from (a
-// two-second Bhojpuri line came back in Gujarati letters), and the server sent it without
-// a language. So once a voice's language is known, its short turns stand only if they came
-// back in that language. `language` is what this voice is heard speaking, from its longest
-// turn here if that is long enough to tell, else null.
+// language }, or null when the turn has to be sent for its words by itself, as before. They
+// stand only when they are what that sending would bring back:
+// - the joined turn is one turn as the server cut it, so the server sent Sarvam the same WAV
+//   file. Turns joined by voice go up as one, gaps and all, so words fetched turn by turn could
+//   miss what was said between them, or repeat a word their padding shares;
+// - it is not a short turn (under `short` seconds) of a voice whose language is `known`. The
+//   phone sends one of those naming that language, as a short turn gives the speech service
+//   too little to tell it from (a two-second Bhojpuri line came back in Gujarati letters).
+// `language` is the language to learn for the voice: what Sarvam heard, for a turn long enough.
 export function wordsHeard(heard, known, short) {
-  if (!heard?.length || (known && heard.some((piece) => piece.seconds < short && piece.language !== known))) return null;
-  const longest = heard.reduce((a, b) => (b.seconds > a.seconds ? b : a));
-  return { text: heard.map((piece) => piece.text).filter(Boolean).join(' '), language: longest.seconds >= short ? longest.language || null : null };
+  if (heard?.length !== 1) return null;
+  const [{ text, language, seconds }] = heard;
+  if (typeof text !== 'string' || (known && seconds < short)) return null;
+  return { text, language: seconds < short ? null : language || null };
 }
+
+// The words in a reply from /api/transcribe, or null when the reply cannot be used. A reply
+// that says it worked but carries no transcript is a failure, so its clip is kept, not dropped.
+export const transcriptOf = (reply, data) => (reply.ok && typeof data?.transcript === 'string' ? data.transcript : null);
 
 // The voice heard longest in some lines of the conversation, as its place in the known
 // voices, or -1 when none of the lines came with one. Each line has the voice it was heard

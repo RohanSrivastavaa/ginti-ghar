@@ -66,6 +66,17 @@ export function clipSeconds(bytes, type = '') {
   return (bytes.length - 44) / (rate * frame);
 }
 
+// Asked just before a piece of a visitor's audio goes to the speech service from the server
+// itself (each turn of a clip, /api/voiceprint?words=1): the piece goes only if all of it fits
+// in today's speech budget and the visitor is under their speed limit for /api/transcribe, as
+// the phone would be if it sent the piece itself. A piece that goes is counted (`charge`)
+// before it is sent. Gives true when it may go.
+export const speechRoom = ({ limits, rate, visitor, charge }) => (seconds) => {
+  if (!limits.fits('speech', visitor, seconds) || !rate.allows(visitor)) return false;
+  charge(seconds);
+  return true;
+};
+
 // A speed limit for one visitor on one kind of request, so a script cannot fire requests
 // as fast as it likes: at most `perMinute` in any 60 seconds. 0 means no limit. Old
 // visitors are forgotten as their minute runs out, so the memory it uses stays small.
@@ -106,7 +117,7 @@ export function createTally() {
     take() {
       const n = (kind) => Math.round(counts[kind] || 0);
       const line = Object.keys(counts).length
-        ? `Last hour: ${visitors.size} visitors | Sarvam ${n('sarvam')} clips (${n('sarvamSeconds')} s) | own speech model ${n('local')} clips | Claude ${n('claude')} requests | voice checks ${n('voiceprint')} | refused: ${n('overBudget')} over budget, ${n('tooFast')} too fast, ${n('tooLarge')} too large`
+        ? `Last hour: ${visitors.size} visitors | Sarvam ${n('sarvam')} clips (${n('sarvamSeconds')} s) | own speech model ${n('local')} clips | Claude ${n('claude')} requests | voice checks ${n('voiceprint')} | warm-ups ${n('warm')} | refused: ${n('overBudget')} over budget, ${n('tooFast')} too fast, ${n('tooLarge')} too large`
         : '';
       counts = {};
       visitors = new Set();

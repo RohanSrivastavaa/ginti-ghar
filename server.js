@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { extractChanges, describeError, hasKey, warmUp } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
 import { hasVoiceprints, turnsOf, piecesOf } from './src/voiceprint.js';
-import { createLimits, capsFromEnv, clipSeconds, createRate, createTally } from './src/limits.js';
+import { createLimits, capsFromEnv, clipSeconds, createRate, createTally, speechRoom } from './src/limits.js';
 import { hasLocalSpeech, transcribeLocally } from './src/speech.js';
-import { toSarvam, openSarvam, addWords } from './src/sarvam.js';
+import { toSarvam, openSarvam, addWords, usable } from './src/sarvam.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
@@ -25,6 +25,8 @@ const LIMIT_REACHED = { error: 'limit_reached', message: 'Today\'s limit for liv
 // few seconds at most, so a limit of 40 never touches one.
 const PER_MINUTE = Math.max(0, Number(process.env.VISITOR_REQUESTS_PER_MINUTE) || 0);
 const rate = { voiceprint: createRate(PER_MINUTE), transcribe: createRate(PER_MINUTE), extract: createRate(PER_MINUTE), warm: createRate(PER_MINUTE) };
+// A visit needs one warm-up, so each visitor gets at most one a minute, whatever the phone sends.
+const warmedLately = createRate(1);
 const TOO_FAST = { error: 'too_fast', message: 'Too many requests at once. Wait a moment and try again.' };
 const slowDown = (kind) => (req, res, next) => {
   if (rate[kind].allows(req.ip)) return next();
@@ -70,12 +72,14 @@ function chargeSpeech(visitor, seconds) {
 
 // A clip in; its turns, each with a voiceprint, out. Open models on this
 // server do it, so it needs no key and the audio goes nowhere else.
-// With ?words=1, each turn also goes to Sarvam from here, all at once, and comes back with its
-// words as `text` and the language Sarvam heard as `language`. The phone then uploads a clip
-// once instead of twice: before, it waited for the turns and sent the same audio again, turn
-// by turn, to /api/transcribe. A turn whose words could not be fetched (Sarvam failing, or no
-// speech budget left) comes back without them, and the phone sends it to /api/transcribe,
-// which sends again, keeps the clip or says the budget is used up, as before.
+// With ?words=1, each turn also goes to Sarvam from here, a few at a time, and comes back with
+// its words as `text` and the language Sarvam heard as `language`. The phone then uploads a
+// clip once instead of twice: before, it waited for the turns and sent the same audio again,
+// turn by turn, to /api/transcribe. Each turn counts as one request to /api/transcribe against
+// the visitor's speed limit, and goes only if all of it fits in the speech budget, which it is
+// counted against before it goes. A turn whose words could not be fetched (Sarvam failing, no
+// room left) comes back without them, and the phone sends it to /api/transcribe, which sends
+// again, keeps the clip or says the budget is used up, as before.
 app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*', limit: '6mb' }), async (req, res) => {
   if (!hasVoiceprints()) return res.status(503).json({ error: 'no_voiceprints', message: 'The voiceprint models are not installed.' });
   if (!req.body?.length) return res.status(400).json({ error: 'no_audio', message: 'No audio received.' });
@@ -87,11 +91,7 @@ app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*
     return res.status(422).json({ error: 'voiceprint_failed', message: 'Could not read the voices in that clip.' });
   }
   if (req.query.words === '1' && SARVAM_KEY) {
-    const room = (seconds) => {
-      if (!limits.allows('speech', req.ip)) return false;
-      chargeSpeech(req.ip, seconds);
-      return true;
-    };
+    const room = speechRoom({ limits, rate: rate.transcribe, visitor: req.ip, charge: (seconds) => chargeSpeech(req.ip, seconds) });
     await addWords(turns, piecesOf(req.body, turns), SARVAM_KEY, room);
   }
   res.json({ turns });
@@ -99,17 +99,20 @@ app.post('/api/voiceprint', slowDown('voiceprint'), express.raw({ type: 'audio/*
 
 // A visit is starting. The connections to Claude and Sarvam are opened now, and Claude's
 // instructions made ready in its cache, so the first clip and the first stretch wait for
-// neither. The phone does not wait for any of it. The request to Claude asks for one token
-// and counts against the Claude budget like any other. The one to Sarvam carries no audio,
-// so it costs nothing.
+// neither. The phone does not wait for any of it. At most one warm-up a minute for each
+// visitor goes ahead. The request to Claude asks for one token, is never sent again, and
+// counts against the Claude budget like any other. The one to Sarvam carries no audio, so it
+// costs nothing.
 app.post('/api/warm', slowDown('warm'), (req, res) => {
+  res.status(204).end();
+  if (!warmedLately.allows(req.ip)) return;
+  tally.add('warm', req.ip);
   if (SARVAM_KEY && limits.allows('speech', req.ip)) openSarvam(SARVAM_KEY).catch(() => {});
   if (hasKey() && limits.allows('claude', req.ip)) {
     limits.spend('claude', req.ip);
     tally.add('claude', req.ip);
     warmUp().catch(() => {});
   }
-  res.status(204).end();
 });
 
 // Sarvam busy or failing for a moment. The clip is sent once more, and if that fails too, the
@@ -177,8 +180,9 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
     if (!reply.ok) {
       return res.status(502).json({ error: 'stt_failed', message: data?.error?.message || 'Speech recognition failed.' });
     }
-    if (!data) throw new Error('Not a reply that can be read.');
-    res.json({ transcript: data.transcript || '', language: data.language_code || null });
+    // A reply that says it worked but has no transcript is a failure: the app keeps the clip.
+    if (!usable(reply, data)) throw new Error('Not a reply that can be read.');
+    res.json({ transcript: data.transcript, language: data.language_code || null });
   } catch {
     res.status(502).json({ error: 'stt_unreachable', message: 'Could not reach speech recognition.' });
   }

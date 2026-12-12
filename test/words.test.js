@@ -3,7 +3,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { piecesOf } from '../src/voiceprint.js';
 import { addWords } from '../src/sarvam.js';
-import { joinTurns, wordsHeard } from '../public/voiceprints.js';
+import { joinTurns, wordsHeard, transcriptOf } from '../public/voiceprints.js';
 
 const RATE = 16000;
 const PAD_SECONDS = 0.15;
@@ -102,6 +102,35 @@ test('Each turn goes to Sarvam at once, as the phone would send it with no langu
   assert.deepEqual(spent, pieces.map((piece) => (piece.wav.length - 44) / (RATE * 2)));
 });
 
+test('At most four turns of a clip are with Sarvam at once, and each is counted just before it goes.', async (t) => {
+  const long = Float32Array.from({ length: 20 * RATE }, (_, i) => Math.sin(i / 9) / 2);
+  const many = Array.from({ length: 9 }, (_, i) => ({ start: i * 2, end: i * 2 + 1.5 }));
+  const pieces = piecesOf(phoneWav(long), many);
+  const events = [];
+  const sarvam = standIn(t, () => {
+    events.push('sent');
+    return { status: 200, body: { transcript: 'haan', language_code: 'hi-IN' } };
+  });
+  const heard = await addWords(structuredClone(many), pieces, 'made-up-key', () => events.push('counted') > 0);
+  assert.equal(sarvam.sent.length, 9);
+  assert.equal(sarvam.most, 4);
+  assert.equal(events.filter((event) => event === 'counted').length, 9);
+  // Every sending was counted before it went.
+  let ahead = 0;
+  for (const event of events) {
+    ahead += event === 'counted' ? 1 : -1;
+    assert.ok(ahead >= 0);
+  }
+  assert.ok(heard.every((turn) => turn.text === 'haan'));
+});
+
+test('A reply from Sarvam that says it worked but has no transcript leaves the turn for the phone, which keeps the clip.', async (t) => {
+  const pieces = piecesOf(phoneWav(samples), turns);
+  standIn(t, (audio) => ({ status: 200, body: audio.length === pieces[0].wav.length ? {} : { transcript: null, language_code: 'hi-IN' } }));
+  const heard = await addWords(structuredClone(turns), pieces, 'made-up-key', () => true);
+  assert.ok(heard.every((turn) => !('text' in turn)));
+});
+
 test('A turn Sarvam fails on, or the speech budget has no room for, comes back without words, for the phone to send itself.', async (t) => {
   const pieces = piecesOf(phoneWav(samples), turns);
   const sarvam = standIn(t, () => ({ status: 503, body: { error: { code: 'internal_server_error' } } }));
@@ -141,16 +170,38 @@ test('A joined turn missing the words of any turn in it has to be sent for its w
   assert.equal(wordsHeard(second.heard, null, 3), null);
 });
 
-test('A short turn stands only in the language its voice is known to speak, so it is otherwise sent again with that language.', () => {
+test('Words fetched by the server stand for a joined turn only when it is one turn as the server cut it, so they are what the phone would have fetched.', () => {
+  const one = joinTurns([{ start: 0, end: 4, text: 'aapka naam?', language: 'hi-IN' }, { start: 1, end: 2 }], [0, 1]);
+  assert.deepEqual(wordsHeard(one[0].heard, null, 3), { text: 'aapka naam?', language: 'hi-IN' });
+  // Two turns of one voice go up as one WAV file, gaps and all, as before.
+  const two = joinTurns([{ start: 0, end: 4, text: 'hum', language: 'bho-IN' }, { start: 4.4, end: 8, text: 'kheti karila', language: 'bho-IN' }], [0, 0]);
+  assert.equal(wordsHeard(two[0].heard, null, 3), null);
+  assert.equal(wordsHeard(two[0].heard, 'bho-IN', 3), null);
+});
+
+test('A short turn of a voice whose language is known is sent again naming that language, as before.', () => {
   const short = [{ text: 'હા', language: 'gu-IN', seconds: 1.2 }];
   assert.equal(wordsHeard(short, 'bho-IN', 3), null);
-  assert.deepEqual(wordsHeard([{ text: 'haan', language: 'bho-IN', seconds: 1.2 }], 'bho-IN', 3), { text: 'haan', language: null });
-  // A voice whose language is not known yet is sent with no language by the phone too.
+  assert.equal(wordsHeard([{ text: 'haan', language: 'bho-IN', seconds: 1.2 }], 'bho-IN', 3), null);
+  // The phone names no language for a voice it has not heard at length yet, and learns none from a short turn.
   assert.deepEqual(wordsHeard(short, undefined, 3), { text: 'હા', language: null });
 });
 
-test('A long turn stands whatever its language and teaches the voice the language of its longest turn.', () => {
+test('A long turn stands whatever language was known for its voice and teaches the voice what Sarvam heard.', () => {
   assert.deepEqual(wordsHeard([{ text: 'mera naam Ravi hai', language: 'hi-IN', seconds: 5 }], 'bho-IN', 3), { text: 'mera naam Ravi hai', language: 'hi-IN' });
-  const pieces = [{ text: 'hum', language: 'bho-IN', seconds: 3.5 }, { text: '', language: 'bho-IN', seconds: 0.4 }, { text: 'kheti karila', language: 'bho-IN', seconds: 6 }];
-  assert.deepEqual(wordsHeard(pieces, null, 3), { text: 'hum kheti karila', language: 'bho-IN' });
+  assert.deepEqual(wordsHeard([{ text: '', language: null, seconds: 4 }], null, 3), { text: '', language: null });
+});
+
+test('Words that are not text never stand.', () => {
+  assert.equal(wordsHeard([{ text: undefined, language: 'hi-IN', seconds: 5 }], null, 3), null);
+  assert.equal(wordsHeard([{ text: null, language: 'hi-IN', seconds: 5 }], null, 3), null);
+});
+
+test('A transcript reply that says it worked but carries no transcript is a failure, so its clip is kept.', () => {
+  assert.equal(transcriptOf({ ok: true }, { transcript: 'मेरा नाम रवि है' }), 'मेरा नाम रवि है');
+  assert.equal(transcriptOf({ ok: true }, { transcript: '' }), ''); // silence is a usable answer
+  assert.equal(transcriptOf({ ok: true }, {}), null);
+  assert.equal(transcriptOf({ ok: true }, { transcript: 42 }), null);
+  assert.equal(transcriptOf({ ok: true }, null), null);
+  assert.equal(transcriptOf({ ok: false }, { transcript: 'मेरा नाम रवि है' }), null);
 });

@@ -96,6 +96,11 @@ Tests (`test/extract.test.js`, `test/server.test.js`), with Claude stubbed or st
 - **The plain request keeps its settings.** The library waits up to a minute and tries once more by itself, as before. Fast mode falls back to standard speed on 400, 403 and 429 as before, and now on 529 (over capacity) too. The two speeds keep separate prompt caches, so the standard request reads the instructions afresh.
 - **A streamed try has a time limit of its own: 60 seconds** from sending, wherever the reply has got to. The library's own limit only waits for the reply to start, so without this a streamed reply that stalled halfway would wait for ever. 60 seconds is above the slowest stretch the lab measured (39 seconds, at standard speed). A try that runs out of time ends with `504`, "Claude did not answer in time." A fast try that runs out of time goes again at standard speed, but only if no answer line has gone out yet, so every early answer comes from the reply that ends the stretch. For the same reason, a reply that breaks off after an answer line is never sent again.
 - **When the phone goes away, the request to Claude is stopped**, plain or streamed, so nothing is spent on a reply nobody will read. It is not sent again.
+- **Behind Caddy, the stream must not be buffered**, or the early answers wait in Caddy and a phone that hangs up never reaches this server, which then keeps Claude writing. The streamed reply has no length, so Caddy passes each line on at once by itself. In the `reverse_proxy` block for this app, check that:
+  - `flush_interval` is not set to `-1`. Caddy's docs say that "low-latency mode" "does not cancel the request to the backend even if the client disconnects early". Leave it unset.
+  - there is no `request_buffers` or `response_buffers`.
+
+  The server's Caddy config is not in this repository and was not changed.
 - **`/api/transcribe`**: when Sarvam answers 429, 500, 502 or 503, the clip is sent once more after a second (or the wait Sarvam asks for, up to 3 seconds), but only if the whole clip still fits under both the day's and the visitor's speech caps (`src/limits.js`), and the second sending is counted against them before it goes. Some budget left is not enough: with 0.75 seconds of budget, a half-second clip is sent once, not twice. If the clip is not sent again, or fails again, the reply is `503 stt_unreachable`, so the app keeps the clip and sends it again later. Before, these were `502 stt_failed` and the clip was dropped. A used-up Sarvam budget (`seat_budget_exhausted_error`) is not sent again and stays a final failure.
 
 Tests for these, with Claude and Sarvam stubbed or stood in for: the plain request's own limits; which statuses fall back and which do not; the 60-second limit, with and without an answer gone out; a phone that hangs up during a plain or a streamed reply, which stops the request to the stand-in Claude and leaves the server running; and a Sarvam retry that is counted against the budget, or not made when the whole clip does not fit under the day's or the visitor's cap. Each of the last three was checked by taking its fix out: the tests then fail.
@@ -163,14 +168,21 @@ Asked for by the owner on the evening of 12 December, for the finale, with the `
 - `/api/config` says `voiceWords: true` when the server can do this: Sarvam key set, speech budget left, voice models installed. Only then does the phone ask for it.
 - Each turn goes to Sarvam as the same WAV file, sample for sample, that the phone would have sent for it: the same 0.15-second padding, the same header, no language named (`piecesOf` in `src/voiceprint.js`). A test compares the bytes. A turn wholly inside the one before it is not sent, as before.
 - In every live run the words came back the same as by the old way.
-- The phone still decides whose voice each turn is, and joins turns by one voice (`joinTurns` now carries their words along).
-- A short turn (under 3 seconds) used to go with the language its voice spoke before. Its words now stand only if Sarvam heard that same language. Otherwise that turn alone goes to `/api/transcribe` with the language, as before (`wordsHeard` in `public/voiceprints.js`).
-- Each turn is counted against the speech budget before it goes. A turn Sarvam fails on, or that the budget has no room for, comes back without words. The phone then sends it to `/api/transcribe`, which still sends it again, keeps the clip or says the budget is used up.
-- `/api/transcribe` and the two-step path are unchanged. They are the fallback, and what an older server or one without Sarvam gets.
+- The phone still decides whose voice each turn is, and joins turns by one voice. The server's words stand only where they are exactly what the old way would have fetched (`wordsHeard` in `public/voiceprints.js`). Anywhere else, the phone sends that turn to `/api/transcribe` itself, exactly as before:
+  - The phone's turn must be one turn as the server cut it. Turns of one voice that the phone joins go up as one WAV file, gaps and all, so it does not stitch together words fetched turn by turn. Those could miss speech between the turns, or repeat a word their padding shares.
+  - It must not be a short turn (under 3 seconds) of a voice whose language is already known. The phone sends those naming the language; the server's words came without one.
+  - The phone learns a voice's language from the server's words only where the old way would have: from a long turn, and every turn of a clip goes with what was known before that clip.
+- Turns go to Sarvam at most four at a time. Each is sent once at most, and counted before it goes. A turn goes only if all of it fits in the speech budget and the visitor is under the speed limit for `/api/transcribe`, as if the phone had sent it (`speechRoom` in `src/limits.js`).
+- A turn Sarvam fails on, or one with no room, comes back without words. So does one whose reply said it worked but had no transcript. The phone then sends that turn to `/api/transcribe`, which still sends it again, keeps the clip or says the budget is used up.
+- If the combined request fails or runs out of time, the phone sends the clip to the plain `/api/voiceprint` and each turn to `/api/transcribe`, the old way. It does not fall back to the whole clip without voices.
+- A transcript reply that says it worked but has no transcript is now a failure everywhere, so the clip is kept to send again. It used to count as nothing said, and a clip held on the phone was then deleted. `/api/transcribe` answers it with `502 stt_unreachable`, and the phone treats such a reply as one to send again later.
+- `/api/transcribe` and the two-step path are otherwise unchanged. They are the fallback, and what an older server or one without Sarvam gets.
 
-**Warm-up: `POST /api/warm`.** When the mic starts for a visit (consent given, mic tapped, or Try it), the phone sends this once and does not wait for it. The server answers at once, then:
+**Warm-up: `POST /api/warm`.** When the mic starts for a visit (consent given, mic tapped, or Try it), the phone sends this once and does not wait for it. The server answers at once. It goes ahead at most once a minute for each visitor, whatever the phone sends, and the hourly usage line counts warm-ups. When it goes ahead, the server:
 - sends Sarvam a request with no audio. This opens the connection; Sarvam turns the request away and charges nothing.
-- asks Claude for a single token (`max_tokens: 1`) in fast mode, with the same instructions and answer format as a stretch. This opens the connection and reads or writes the same cache entry a stretch reads. It counts as one Claude request against the budgets. It costs about $0.003 when the cache is already written (8 new tokens, 7,762 read, 1 written out).
+- asks Claude for a single token (`max_tokens: 1`) in fast mode, with the instructions and answer format of the reply format in use (lean, or current with `EXTRACT_FORMAT=current`). This opens the connection and reads or writes the same cache entry a stretch reads.
+  - It counts as one Claude request against the budgets, and it is never sent again: not by the library, and not at standard speed when fast mode is turned away.
+  - It costs about $0.003 when the cache is already written: 8 new tokens, 1 written out, and 7,809 read in the lean format (7,762 in the current one).
 
 **Connections kept open.** One `undici` `Agent` (`src/connections.js`) now carries every request to Claude and Sarvam. It keeps an idle connection for 2 minutes instead of Node's 4 seconds.
 - `undici` is the library Node's own `fetch` is built on. It is pinned to version 7, the one inside Node 24, so its `Agent` works with Node's `fetch`.
@@ -188,6 +200,8 @@ How: the live services, on this Mac.
 - The first clip of each visit went to a server just started, so nothing was open yet ("cold"). The later clips are "warm".
 - The phone's upload was either not held back (a fast network) or held to 1 Mbit/s.
 - Each figure is from the clip being ready to go up to the first answer arriving on the phone. From the end of speech, add the pause that ends a clip (0.5 to 0.6 seconds) and making the WAV (0.05 to 0.2 seconds).
+
+These timings were taken before the review fixes listed above, which send a turn the old way in more cases; such a turn takes the old way's time. A smoke visit after the fixes is under "Live calls".
 
 Fast network, seconds, every run:
 
@@ -263,3 +277,15 @@ Round 2. Sarvam is priced as above. A stretch through the server is priced at $0
 | 16 | Sarvam | A request with no audio, turned away, for connection timings and warm-ups | ₹0 |
 
 Round 2 in all: **about $3.9 of Claude** and **about ₹3 of Sarvam**, against a Sarvam cap of ₹30.
+
+After the review fixes, on main with the lean format, one smoke visit through the server checked that the new code works live:
+- From the clip being ready to the first answer: short (cold, warmed up) 2.15 s, long 1.37 s, number 2.35 s, two voices 2.78 s.
+- Every turn's words came from the one upload; none went up a second time.
+- Two warm-ups sent directly, each reading 7,809 cached tokens, checked that Claude accepts the lean-format warm-up.
+
+| Calls | Service | What | Cost |
+| --- | --- | --- | --- |
+| 4 + 3 | Claude, fast | The visit's 4 stretches (estimated as above), its warm-up, and the 2 direct warm-ups | about $0.25 |
+| 5 | Sarvam | The visit's turns: 44 seconds of audio | about ₹0.37 |
+
+Round 2 with the fixes: **about $4.15 of Claude** and **about ₹3.37 of Sarvam**.
