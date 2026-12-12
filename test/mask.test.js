@@ -49,3 +49,46 @@ test('a marker Claude made up is left as it is, so it can be dropped', () => {
   assert.ok(hasMarker(numbers.restore('<number 7: 10 digits>')));
   assert.ok(!hasMarker(numbers.restore('<number 1: 10 digits>')));
 });
+
+test('six digits in a row are hidden, and five are not', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('पिन 98765'), 'पिन 98765');
+  assert.equal(numbers.hide('987654'), '<number 1: 6 digits>');
+  assert.equal(numbers.hide('mobile 98765-43210'), 'mobile <number 2: 10 digits>');
+  assert.equal(numbers.hide('९८७६५ ४३२१०'), '<number 2: 10 digits>'); // Devanagari digits are the same number
+  assert.equal(numbers.restore('<number 2: 10 digits>'), '9876543210');
+});
+
+test('digits said one word at a time are one number, in Hindi, Hinglish or English, and among digits', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('nau aath saat chhe paanch char teen do ek shunya'), '<number 1: 10 digits>');
+  assert.equal(numbers.hide('nine eight seven six five four three two one zero'), '<number 1: 10 digits>');
+  assert.equal(numbers.hide('98765 चार तीन दो एक शून्य'), '<number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>', 'said'), 'nau aath saat chhe paanch char teen do ek shunya');
+  assert.equal(numbers.hide('मेरे पाँच बच्चे हैं'), 'मेरे पाँच बच्चे हैं');
+});
+
+test('English tens and teens are read as two digits each, and one by itself is left for Claude', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('ninety eight seventy six fifty four thirty two ten'), '<number 1: 10 digits>');
+  assert.equal(numbers.restore('<number 1: 10 digits>'), '9876543210');
+  assert.equal(numbers.hide('age fifty four'), 'age fifty four');
+});
+
+test('"double" and "triple" repeat the next digit, in English and Hindi, and are hidden with it', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('नौ आठ डबल सात ट्रिपल शून्य एक दो'), '<number 1: 9 digits>');
+  assert.equal(numbers.restore('<number 1: 9 digits>'), '987700012');
+  assert.equal(numbers.hide('mobile 98 double 7 654321'), 'mobile <number 2: 10 digits>');
+  assert.equal(numbers.restore('<number 2: 10 digits>'), '9877654321');
+  assert.equal(numbers.hide('double nine eight seven six five four'), '<number 3: 7 digits>'); // the word "double" goes too
+  assert.equal(digitsHeard('double room, 2 beds'), '2'); // "double" with no digit after it repeats nothing
+});
+
+test('a pause joins the pieces of a number, but a sentence end or another word splits it', () => {
+  const numbers = numberHider();
+  assert.equal(numbers.hide('98765… 43210'), '<number 1: 10 digits>');
+  assert.equal(numbers.hide('98765 ... 43210'), '<number 1: 10 digits>');
+  for (const text of ['98765. 43210', '98765। 43210', 'नंबर 98765? हाँ, 43210', '98765 और 43210']) assert.equal(numbers.hide(text), text);
+  assert.equal(numbers.count(), 1);
+});
