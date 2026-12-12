@@ -53,18 +53,53 @@ export function judgeAnswer(field, want, got) {
 }
 
 // Each person quick.js put on the sheet, paired with the member of the key they stand for.
+// Identity-aware: requires matching sex/relation when both are known, avoids pairing an
+// ambiguous first-name-only person when multiple key members share that first name, and does
+// not match distinct first names like Ramesh/Rakesh via loose edit distance.
+const norm = (s) => String(s ?? '').toLowerCase().trim();
 function pair(persons, key) {
-  const scored = [];
-  persons.forEach((p, pi) => key.forEach((m, mi) => {
+  const keyFirstCounts = new Map();
+  const keyInfo = key.map((m) => {
     const name = m.answers.find((a) => a.field === 'name')?.value ?? m.name;
-    const s = sameNameSpelt(name, p.name) || sameNameSpelt(m.name, p.name) ? 1 : Math.max(similarity(name, p.name), ...String(name).split(/\s+/).map((part) => similarity(part, p.name)));
-    scored.push({ pi, mi, s });
-  }));
+    const parts = String(name).trim().split(/\s+/).map(spelling);
+    if (parts[0]) keyFirstCounts.set(parts[0], (keyFirstCounts.get(parts[0]) || 0) + 1);
+    return {
+      name,
+      parts,
+      relation: norm(m.answers.find((a) => a.field === 'relation')?.value),
+      sex: norm(m.answers.find((a) => a.field === 'sex')?.value),
+    };
+  });
+  const scored = [];
+  persons.forEach((p, pi) => {
+    const pParts = String(p.name || '').trim().split(/\s+/).map(spelling);
+    const pRel = norm(p.relation);
+    const pSex = norm(p.sex);
+    keyInfo.forEach((m, mi) => {
+      if (pSex && m.sex && pSex !== m.sex) return;
+      if (pRel && m.relation && pRel !== m.relation) return;
+      const exactFull = pParts.length === m.parts.length && pParts.every((part, i) => part === m.parts[i]);
+      const singleFirstOnly = pParts.length === 1 && pParts[0] === m.parts[0];
+      const ambiguousFirst = singleFirstOnly && (keyFirstCounts.get(pParts[0]) || 0) > 1 && (!pRel || pRel !== m.relation);
+      if (ambiguousFirst) return;
+      let s = 0;
+      if (exactFull) s = 1;
+      else if (singleFirstOnly) s = 0.9;
+      else if (sameNameSpelt(m.name, p.name) || sameNameSpelt(key[mi].name, p.name)) s = 0.95;
+      else {
+        const fullSim = similarity(m.name, p.name);
+        const firstSim = pParts.length === 1 && m.parts.length >= 1 ? similarity(String(m.name).split(/\s+/)[0], p.name) : 0;
+        s = Math.max(fullSim, firstSim >= 0.88 ? firstSim : 0);
+      }
+      if (pRel && m.relation && pRel === m.relation) s += 0.2;
+      scored.push({ pi, mi, s });
+    });
+  });
   scored.sort((a, b) => b.s - a.s);
   const byPerson = new Map();
   const taken = new Set();
   for (const { pi, mi, s } of scored) {
-    if (s < 0.55 || taken.has(mi) || byPerson.has(pi)) continue;
+    if (s < 0.7 || taken.has(mi) || byPerson.has(pi)) continue;
     byPerson.set(pi, mi);
     taken.add(mi);
   }
@@ -92,9 +127,13 @@ export function play(turns) {
   return { persons, given };
 }
 
+const SELF_RULES = new Set(['own name', 'head: says so', 'head: answers', 'age: I am', 'age: my age', 'sex: how they speak', 'married: my spouse']);
+
 // Scores one played conversation against the key. `claude` is the lab's scored rows for
-// Claude's final sheet of the same conversation, if there are any.
-export function scoreVisit(key, { persons, given }, claude = []) {
+// Claude's final sheet of the same conversation, if there are any. When `lines` (the
+// household's ground-truth turns with `speaker`) matches the turns, self-attributed rules are
+// also checked against the actual speaker identity.
+export function scoreVisit(key, { persons, given }, claude = [], lines = null) {
   const byPerson = pair(persons, key);
   const memberOf = (id) => {
     const pi = persons.findIndex((p) => p.id === id);
@@ -103,7 +142,13 @@ export function scoreVisit(key, { persons, given }, claude = []) {
   const want = (member, field) => member?.answers.find((a) => a.field === field)?.value;
   const answers = given.map((g) => {
     const member = memberOf(g.id);
-    const outcome = member ? judgeAnswer(g.field, want(member, g.field), g.value) : 'extra person';
+    let outcome = member ? judgeAnswer(g.field, want(member, g.field), g.value) : 'extra person';
+    if (member && outcome === 'right' && lines?.[g.turn]?.speaker && (SELF_RULES.has(g.rule) || g.rule.startsWith('yesno:'))) {
+      const trueSpeaker = lines[g.turn].speaker;
+      if (!['enumerator', 'TV'].includes(trueSpeaker) && !sameNameSpelt(trueSpeaker, member.name) && similarity(trueSpeaker, member.name) < 0.75) {
+        outcome = 'wrong';
+      }
+    }
     return { ...g, member: member?.name ?? null, want: member ? want(member, g.field) ?? null : null, outcome };
   });
   // The sheet quick.js ended with, field by field, against the key and against Claude's sheet.
@@ -175,11 +220,23 @@ function table(answers, final) {
   return lines.join('\n');
 }
 
+function wilson(k, n) {
+  if (!n) return '-';
+  const z = 1.96;
+  const p = k / n;
+  const z2 = z * z;
+  const denom = 1 + z2 / n;
+  const center = (p + z2 / (2 * n)) / denom;
+  const half = (z * Math.sqrt((p * (1 - p) + z2 / (4 * n)) / n)) / denom;
+  return `${(100 * Math.max(0, center - half)).toFixed(1)} to ${(100 * Math.min(1, center + half)).toFixed(1)}%`;
+}
+
 function ruleTable(answers) {
-  const lines = ['| Rule | Answers | Right | Wrong | Precision |', '|---|---|---|---|---|'];
+  const lines = ['| Rule | Answers | Right | Wrong | Precision | 95% CI (Wilson) |', '|---|---|---|---|---|---|'];
   const tally = tallyAnswers(answers, (a) => `${a.field}: ${a.rule}`);
   for (const [rule, t] of [...tally.entries()].sort((a, b) => b[1].given - a[1].given)) {
-    lines.push(`| ${rule} | ${t.given} | ${t.right} | ${t.wrong + t.extraPerson} | ${t.precision === null ? '-' : pct(t.right, t.right + t.wrong + t.extraPerson)} |`);
+    const n = t.right + t.wrong + t.extraPerson;
+    lines.push(`| ${rule} | ${t.given} | ${t.right} | ${t.wrong + t.extraPerson} | ${t.precision === null ? '-' : pct(t.right, n)} | ${wilson(t.right, n)} |`);
   }
   return lines.join('\n');
 }
@@ -201,9 +258,11 @@ export function run(folder) {
     const household = readJson(path.join(dir, 'household.json'));
     for (const file of fs.readdirSync(dir).filter((f) => /^turns-.+\.json$/.test(f)).sort()) {
       const version = file.slice('turns-'.length, -'.json'.length);
+      const turns = readJson(path.join(dir, file));
       const claudeFile = path.join(dir, `score-${version}.json`);
       const claude = fs.existsSync(claudeFile) ? readJson(claudeFile) : [];
-      add(version, id, scoreVisit(household.key, play(readJson(path.join(dir, file))), claude));
+      const lines = turns.length === household.lines?.length ? household.lines : null;
+      add(version, id, scoreVisit(household.key, play(turns), claude, lines));
     }
   }
   for (const [name, demo] of [['demo (Hindi)', DEMO_HI], ['demo (Kannada)', DEMO_KN]]) {
@@ -213,20 +272,26 @@ export function run(folder) {
   return { homes, results };
 }
 
+export const DEV_CUTOFF = 'h100';
+
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
   const args = process.argv.slice(2);
   const folder = args.find((a) => !a.startsWith('--') && !args[args.indexOf(a) - 1]?.startsWith('--json')) || path.join(RUNS, 'households');
   const { homes, results } = run(folder);
-  const half = Math.ceil(homes.length / 2);
-  const first = new Set(homes.slice(0, half));
-  const out = [`# Quick answers on ${homes.length} lab households\n`, `Target precision per field: ${pct(TARGET, 1)}. Precision counts an answer for someone who is not in the key as wrong.\n`];
+  const dev = new Set(homes.filter((h) => h <= DEV_CUTOFF));
+  const held = new Set(homes.filter((h) => h > DEV_CUTOFF));
+  const out = [`# Quick answers on ${homes.length} lab households\n`, `Target precision per field and per rule on held-out: ${pct(TARGET, 1)}. Precision counts an answer for someone who is not in the key or written to the wrong person as wrong.\n`];
   for (const [version, { answers, final }] of Object.entries(results)) {
-    out.push(`## ${version} (${new Set(answers.map((a) => a.household).concat(final.map((r) => r.household))).size} households)\n`, table(answers, final), '');
+    const count = new Set(answers.map((a) => a.household).concat(final.map((r) => r.household))).size;
+    out.push(`## ${version} (${count} households)\n`, table(answers, final), '', 'By rule (all):\n', ruleTable(answers), '');
     if (homes.length > 1 && !version.startsWith('demo')) {
-      const [a, b] = [(r) => first.has(r.household), (r) => !first.has(r.household)];
-      out.push(`First half (${homes[0]} to ${homes[half - 1]}):\n`, table(answers.filter(a), final.filter(a)), '', `Second half (${homes[half]} to ${homes.at(-1)}):\n`, table(answers.filter(b), final.filter(b)), '');
+      const isDev = (r) => dev.has(r.household);
+      const isHeld = (r) => held.has(r.household);
+      const devCount = new Set(answers.filter(isDev).map((a) => a.household).concat(final.filter(isDev).map((r) => r.household))).size;
+      const heldCount = new Set(answers.filter(isHeld).map((a) => a.household).concat(final.filter(isHeld).map((r) => r.household))).size;
+      if (devCount) out.push(`### ${version} — Development (h001 to ${DEV_CUTOFF}, ${devCount} households)\n`, table(answers.filter(isDev), final.filter(isDev)), '', 'By rule (dev):\n', ruleTable(answers.filter(isDev)), '');
+      if (heldCount) out.push(`### ${version} — Held-out (h101 to ${homes.at(-1)}, ${heldCount} households)\n`, table(answers.filter(isHeld), final.filter(isHeld)), '', 'By rule (held-out):\n', ruleTable(answers.filter(isHeld)), '');
     }
-    out.push('By rule:\n', ruleTable(answers), '');
   }
   console.log(out.join('\n'));
   if (args.includes('--errors')) {

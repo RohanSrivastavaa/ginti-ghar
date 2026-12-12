@@ -59,7 +59,7 @@ const BOTH = set(['दोनों', 'दोनो', 'दुनो', 'दोन�
 // read that way only when no word for several people follows.
 const I = set(['मैं', 'मै', 'हम', 'हमहीं', 'हमही', 'म्हैं', 'म्हूं', 'म्हूँ', 'म्हे', 'main', 'mai', 'ನಾನು', 'ನಾನೇ']);
 const SEVERAL = set(['दोनों', 'दोनो', 'दुनो', 'लोग', 'सब', 'सभी', 'सबे', 'तीनों', 'चारों', 'मियाँ', 'मियां', 'माँ-बेटी', 'भाई-बहन']);
-const NAME_IS = [['मेरा', 'नाम'], ['मेरो', 'नाम'], ['हमार', 'नाम'], ['हमरा', 'नाम'], ['हमारा', 'नाम'], ['म्हारा', 'नाम'], ['mera', 'naam'], ['my', 'name', 'is'], ['my', "name's"], ["name's"], ['ನನ್ನ', 'ಹೆಸರು']];
+const NAME_IS = [['मेरा', 'नाम'], ['मेरो', 'नाम'], ['हमार', 'नाम'], ['हमरा', 'नाम'], ['हमारा', 'नाम'], ['म्हारा', 'नाम'], ['mera', 'naam'], ['my', 'name', 'is'], ['my', "name's"], ['ನನ್ನ', 'ಹೆಸರು']];
 const I_AM = [['i', 'am'], ["i'm"], ['i', 'm'], ['ನಾನು']];
 // What may follow a name: "hai", "hoon", or dialect copulas ("hiai", "ba", "bani").
 const IS = set(['है', 'हैं', 'हूँ', 'हूं', 'हईं', 'हई', 'हइ', 'हअ', 'हिअइ', 'हवीं', 'बानी', 'बा', 'बाड़ी', 'बाड़ें', 'बाड़े', 'हवें', 'हवे', 'ह', 'सै', 'सूं', 'सूँ', 'छै', 'छी', 'रहे', 'रही', 'रहा', 'थे', 'थी', 'था', 'hai', 'hain', 'hoon', 'hun', 'hu', 'ಇದ್ದೇನೆ', 'ಇದ್ದಾರೆ', 'ಆಗಿದ್ದೇನೆ']);
@@ -70,6 +70,8 @@ const AGE_UNIT = set(['साल', 'बरस', 'बरिस', 'वर्ष', 
 const AGE_TAIL = set(['का', 'की', 'के', 'हैं', 'है', 'हूँ', 'हूं', 'बा', 'हईं', 'बानी', 'सै', 'सूं', 'सूँ', 'old', 'ka', 'ki', 'ke', 'hai', 'hoon', 'hun', 'ಆಯ್ತು']);
 const AGE_WORD = set(['उम्र', 'उमर', 'उमिर', 'age', 'umar', 'umr', 'ವಯಸ್ಸು']);
 const NOT = set(['नहीं', 'नही', 'ना', 'नाहीं', 'नइखे', 'नै', 'न', 'मत', 'no', 'not', 'nahi', 'nahin', 'na', 'mat', 'ಇಲ್ಲ', 'ಅಲ್ಲ']);
+const CORRECTION = set(['नहीं', 'नही', 'ना', 'नाहीं', 'नइखे', 'नै', 'न', 'मत', 'गलत', 'गलती', 'सॉरी', 'माफ़', 'माफ', 'मतलब', 'अल्ल', 'no', 'not', 'nahi', 'nahin', 'na', 'mat', 'sorry', 'actually', 'wait', 'mistake', 'wrong', 'correction', 'changed', 'ಇಲ್ಲ', 'ಅಲ್ಲ', 'ತಪ್ಪು', 'ಕ್ಷಮಿಸಿ', 'ಬದಲಾಗಿ']);
+const SEPARATION = set(['तलाक', 'तलाक़', 'तलाकशुदा', 'अलग', 'विधवा', 'विधुर', 'छोड़ा', 'छोड़', 'छूट', 'पूर्व', 'divorce', 'divorced', 'separated', 'separate', 'widow', 'widowed', 'widower', 'ex', 'former', 'ವಿಚ್ಛೇದನ', 'ಬೇರೆ', 'ವಿಧವೆ', 'ವಿಧುರ']);
 // An age said roughly, or worked out, is left for Claude to read and mark.
 const ROUGHLY = set(['लगभग', 'करीब', 'क़रीब', 'आसपास', 'आस-पास', 'अंदाज़न', 'अंदाजन', 'शायद', 'होगी', 'होगा', 'होंगे', 'होंगी', 'होई', 'होइहें', 'पार', 'ऊपर', 'ज़्यादा', 'ज्यादा', 'about', 'around', 'approx', 'approximately', 'maybe', 'nearly', 'almost', 'over', 'lagbhag', 'karib', 'shayad', 'ಸುಮಾರು']);
 const HEAD = set(['मुखिया', 'सरबराह', 'head', 'mukhiya', 'ಯಜಮಾನ', 'ಯಜಮಾನರು', 'ಮುಖ್ಯಸ್ಥ']);
@@ -84,22 +86,22 @@ const VISIT_OR_DEAD = /(?:चल गए|चले गए|चल दिए|चल
 const AWAY_IN_PLACE = /(?:में है|में बा|में रहते|में रहती|में रहता)(?=$|[\s,।.!?])/u;
 const HERE = set(['यहाँ', 'यहां', 'यहीं', 'इहाँ', 'इहे', 'इहें', 'here']);
 const MARRIED_OUT = /(?:बियाह|शादी).*(?:में हो गया|में हो गई|में हो गइल)/u;
-const JUST_THIS = set(['इसकी', 'इसका', 'इनकी', 'इनका', 'उनकी', 'उनका', 'ಅವಳಿಗೆ', 'ಅವನಿಗೆ', 'ಅವರಿಗೆ', 'ಇವಳಿಗೆ', 'ಇವನಿಗೆ', 'ಇವರಿಗೆ']);
 const YOU_WORDS = set(['आप', 'तुम', 'आपको', 'तुम्हें', 'आपकी', 'आपका', 'तुम्हारी', 'तुम्हारा', 'you', 'your', 'aap', 'tum', 'ನೀವು', 'ನಿಮಗೆ', 'ನಿಮ್ಮ']);
-const YES = set(['हाँ', 'हां', 'जी', 'yes', 'yeah', 'haan', 'ha', 'ಹೌದು']);
+const YES = set(['हाँ', 'हां', 'yes', 'yeah', 'haan', 'ha', 'ಹೌದು']);
 const NO = set(['नहीं', 'नही', 'ना', 'नाहीं', 'नइखे', 'no', 'nahi', 'nahin', 'na', 'ಇಲ್ಲ']);
 const VOCATIVE = set(['जी', 'बेटा', 'बबुनी', 'बाबू', 'मैडम', 'सर', 'भाई', 'बाई', 'sir', 'madam', 'maam', 'ರೀ', 'ಮೇಡಂ', 'ಸರ್']);
-const THUMB_OR_ONLY = set(['अंगूठा', 'अँगूठा', 'सिर्फ', 'बस', 'only', 'thumb']);
 const PLURAL_Q = /(सबके|सबको|सबकी|everyone|anyone|anybody|ಯಾರಿಗಾದ್ರೂ)/;
 const POSTPOSITIONS = set(['से', 'में', 'पर', 'पे', 'को', 'तक', 'ने', 'नै', 'तै', 'मा', 'खातिर', 'लिए', 'ला', 'ले', 'कनै', 'अंदर', 'बाहर', 'पास', 'साथ', 'अಲ್ಲಿ', 'ಇಂದ', 'ಗೆ', 'ಲ್ಲಿ', 'ಕಡೆ', 'from', 'in', 'at', 'on', 'to', 'for', 'with']);
 // A name is never one of these everyday words, verbs, places or spoken letter names.
 const NOT_NAME = set(
   ['और', 'या', 'भी', 'ही', 'तो', 'त', 'तऽ', 'जी', 'हाँ', 'हां', 'है', 'हैं', 'था', 'थी', 'थे', 'हो', 'अब', 'अभी', 'बस', 'सब', 'सभी', 'कोई', 'कुछ', 'यह', 'ये', 'वह', 'वो', 'ई', 'ऊ', 'उ', 'इ', 'ओ', 'इसे', 'उसे', 'यहाँ', 'यहां', 'वहाँ', 'वहां', 'यहीं', 'वहीं', 'इहाँ', 'उहाँ', 'इहें', 'इहे', 'उहें', 'उहे', 'हमको', 'हमके', 'हमरा', 'हमने', 'मुझको', 'मुझे', 'इनको', 'उनको', 'इनका', 'उनका', 'कि', 'जो', 'जब', 'अगर', 'लेकिन', 'घर', 'घरे', 'गाँव', 'गांव', 'काम', 'नौकरी', 'जॉब', 'प्राइवेट', 'सरकारी', 'ऑफिस', 'फैक्ट्री', 'कंपनी', 'मिल', 'दुकान', 'खेती', 'पढ़ाई', 'स्कूल', 'कॉलेज', 'शादी', 'ब्याह', 'बियाह', 'विधवा', 'अकेली', 'अकेला', 'ठीक', 'सही', 'पास', 'फेल', 'अनपढ़', 'पढ़ी', 'पढि', 'पढी', 'पढ़ा', 'पढ़े', 'पढ़ल', 'लिखी', 'लिखा', 'मेहमान', 'पाहुन', 'पहुना', 'पड़ोसी', 'पड़ोसन', 'खुद', 'आप', 'तुम', 'हम', 'मैं', 'वे', 'लोग', 'जने', 'जणे', 'एक', 'दूसरा', 'दूसरी', 'पहला', 'पहली', 'तीसरा', 'बहुत', 'थोड़ा', 'थोड़ी', 'कहाँ', 'क्या', 'कौन', 'कब', 'कद', 'कठे', 'कितने', 'कितनी', 'कैसे', 'क्यों', 'बालक', 'बच्चा', 'बच्चे', 'बच्ची', 'बच्चों', 'मालिक', 'साहब', 'मैडम', 'सर', 'अंकल', 'आंटी', 'बाबू', 'भैया', 'दीदी', 'ताऊ', 'ताई', 'चाचा', 'चाची', 'मामा', 'मामी', 'बिटिया', 'जीवित', 'ज़िंदा', 'जिंदा', 'बीमार', 'फोन', 'फ़ोन', 'मोबाइल', 'आधार', 'कार्ड', 'चाय', 'पानी', 'पाणी', 'खाना', 'मकान', 'कमरे', 'किराए', 'इंटर', 'मैट्रिक', 'पहली', 'दूसरी', 'तीसरी', 'चौथी', 'पाँचवा', 'पाँचवीं', 'पाँचवाँ', 'छठी', 'छठवीं', 'सातवा', 'सातवीं', 'आठवा', 'आठवाँ', 'आठवीं', 'नौवा', 'नौवाँ', 'नौवीं', 'दसवा', 'दसवीं', 'ग्यारहवीं', 'बारहवीं', 'क्लास', 'कक्षा', 'बी', 'एम', 'हिंदू', 'हिन्दू', 'मुसलमान', 'मुस्लिम', 'सिख', 'ईसाई', 'हिंदी', 'हिन्दी', 'अंग्रेजी', 'अंग्रेज़ी', 'इंग्लिश', 'मराठी', 'भोजपुरी', 'हरियाणवी', 'मारवाड़ी', 'पंजाबी', 'कन्नड़', 'उर्दू', 'कमाता', 'कमाती', 'कमाते', 'पढ़ता', 'पढ़ती', 'पढ़ते', 'पढ़ावै', 'पढ़ाती', 'पढ़ाते', 'पढ़नी', 'करता', 'करती', 'करते', 'रहता', 'रहती', 'रहते', 'जाता', 'जाती', 'जाते', 'जात', 'आता', 'आती', 'आते', 'बोलता', 'बोलती', 'सँभालती', 'संभालती', 'सँभालता', 'जानता', 'जानती', 'लिखता', 'लिखती', 'लिखिए', 'लिखिएगा', 'लिखिहऽ', 'बतावेला', 'बताता', 'बताती', 'बता', 'कहता', 'दीनी', 'लाऊँ', 'लाऊं', 'दूँ', 'दूं', 'लूँ', 'लूं', 'देतीं', 'चलूँ', 'चलती', 'चलता', 'आवेलो', 'देखल', 'बोल', 'जा', 'आ', 'बैठ', 'बैठो', 'बइठ', 'बइठऽ', 'देख', 'सुन', 'आवत', 'जावत', 'चल', 'चले', 'चला', 'गया', 'गई', 'गयी', 'गए', 'आया', 'आई', 'आए', 'आइल', 'जनमे', 'जन्मे', 'पैदा', 'हुआ', 'हुई', 'हुए', 'छोड़के', 'छोड़कर', 'लेकर', 'देकर', 'पधारो', 'लौट', 'आर्', 'एच', 'केच', 'आर', 'के', 'सी', 'डी', 'पी', 'वी', 'एस', 'एन', 'एल', 'बक्सर', 'गाजीपुर', 'गाज़ीपुर', 'बिहार', 'बलिया', 'सूरत', 'दिल्ली', 'रोहतक', 'झज्जर', 'बैंगलोर', 'बेंगलुरु', 'बेंगलूरु', 'लखनऊ', 'इंदौर', 'पटना', 'गया', 'जयपुर', 'जोधपुर'],
-  ['hi', 'hello', 'ok', 'okay', 'yes', 'no', 'sir', 'madam', 'maam', 'ma', 'am', 'sorry', 'please', 'thank', 'thanks', 'the', 'is', 'my', 'and', 'also', 'here', 'there', 'basically', 'actually', 'job', 'class', 'school', 'college', 'tv', 'bus', 'mobile', 'phone', 'aadhaar', 'card', 'number', 'sales', 'private', 'government', 'retired', 'retire', 'student', 'housewife', 'married', 'single', 'widow', 'widowed', 'divorced', 'separated', 'graduate', 'literate', 'illiterate', 'unemployed', 'employed', 'driver', 'teacher', 'farmer', 'tailor', 'doctor', 'engineer', 'nurse', 'clerk', 'cook', 'maid', 'cleaner', 'guard', 'labourer', 'worker', 'owner', 'pensioner', 'dependent', 'fine', 'good', 'well', 'home', 'sick', 'ill', 'busy', 'ready', 'sure', 'done', 'dead', 'born', 'english', 'hindi', 'kannada', 'punjabi', 'bhojpuri', 'marwari', 'haryanvi', 'urdu', 'tamil', 'telugu', 'marathi', 'bengali', 'gujarati', 'malayalam', 'hindu', 'muslim', 'sikh', 'christian', 'indian', 'sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'delhi', 'mumbai', 'bengaluru', 'bangalore', 'mysuru', 'mysore', 'patna', 'lucknow', 'indore', 'surat', 'rohtak', 'jaipur', 'from', 'with', 'working', 'cousin'],
+  ['hi', 'hello', 'ok', 'okay', 'yes', 'no', 'sir', 'madam', 'maam', 'ma', 'am', 'sorry', 'please', 'thank', 'thanks', 'the', 'is', 'my', 'and', 'also', 'here', 'there', 'basically', 'actually', 'job', 'class', 'school', 'college', 'tv', 'bus', 'mobile', 'phone', 'aadhaar', 'card', 'number', 'sales', 'private', 'government', 'retired', 'retire', 'student', 'housewife', 'married', 'unmarried', 'single', 'widow', 'widowed', 'divorced', 'separated', 'graduate', 'literate', 'illiterate', 'unemployed', 'employed', 'driver', 'teacher', 'farmer', 'tailor', 'doctor', 'engineer', 'nurse', 'clerk', 'cook', 'maid', 'cleaner', 'guard', 'labourer', 'worker', 'owner', 'pensioner', 'dependent', 'fine', 'good', 'great', 'well', 'happy', 'sad', 'angry', 'tired', 'hungry', 'home', 'sick', 'ill', 'busy', 'free', 'ready', 'sure', 'done', 'dead', 'alive', 'born', 'young', 'old', 'new', 'big', 'small', 'tall', 'short', 'local', 'native', 'poor', 'rich', 'better', 'best', 'same', 'other', 'different', 'absent', 'present', 'available', 'pregnant', 'blind', 'deaf', 'dumb', 'handicapped', 'disabled', 'educated', 'uneducated', 'male', 'female', 'true', 'false', 'right', 'wrong', 'elder', 'younger', 'older', 'little', 'middle', 'senior', 'junior', 'first', 'second', 'third', 'last', 'next', 'only', 'own', 'self', 'both', 'each', 'every', 'some', 'any', 'many', 'few', 'more', 'most', 'english', 'hindi', 'kannada', 'punjabi', 'bhojpuri', 'marwari', 'haryanvi', 'urdu', 'tamil', 'telugu', 'marathi', 'bengali', 'gujarati', 'malayalam', 'hindu', 'muslim', 'sikh', 'christian', 'indian', 'american', 'british', 'sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'delhi', 'mumbai', 'bengaluru', 'bangalore', 'mysuru', 'mysore', 'patna', 'lucknow', 'indore', 'surat', 'rohtak', 'jaipur', 'from', 'with', 'working', 'living', 'staying', 'studying', 'coming', 'going', 'speaking', 'hearing', 'cousin'],
   ['ಮನೆ', 'ಇಲ್ಲಿ', 'ಅಲ್ಲಿ', 'ಈಗ', 'ಸರಿ', 'ಹೌದು', 'ಇಲ್ಲ', 'ಎಲ್ಲರೂ', 'ಕೂಡ', 'ಇನ್ನೂ', 'ಕನ್ನಡ', 'ಬೆಂಗಳೂರು', 'ಮೈಸೂರು', 'ಮೇಡಂ', 'ಸರ್', 'ಕೆಲಸ', 'ಶಾಲೆ', 'ಕಾಲೇಜು'],
 );
-// Unambiguous verb endings in Hindi, Bhojpuri, Haryanvi and Kannada (never used for names like Sunita or Meena).
+// Unambiguous verb endings in Hindi, Bhojpuri, Haryanvi and Kannada (never used for names like Sunita or Meena),
+// plus English adjective/participle suffixes so capitalised English adjectives are not read as names.
 const VERB_END = /(ऊँ|ऊं|उँ|तीं|तिन|वेला|वै|तानी|तेनी|लन|लीं|नीं|इहऽ|इएगा|इयेगा|एगा|एगी|एंगे|ाऊँ|ाऊं|ाएँ|ायें|ोँ|ौं|ುತ್ತೇನೆ|ುತ್ತಾರೆ|ುತ್ತಾಳೆ|ುತ್ತಾನೆ|ತ್ತೇನೆ|ಿದ್ದೇನೆ|ಿದ್ದಾಳೆ|ಿದ್ದಾನೆ|ಿದ್ದಾರೆ)$/;
+const ADJ_END = /(?:able|ible|ful|less|ous|ical|ingly|ness|ment|tion|sion|ing|ied|ated|ized|ised|tive|sive|ly)$/i;
 // Second words of a name: "Ramesh Kumar", "Kamla Devi".
 const NAME_ENDS = set(['देवी', 'कुमार', 'कुमारी', 'सिंह', 'कौर', 'प्रसाद', 'लाल', 'राम', 'दास', 'चंद', 'चन्द', 'नाथ', 'बाई', 'बेगम', 'खातून', 'शर्मा', 'वर्मा', 'यादव', 'ठाकुर', 'मीणा', 'पटेल', 'गुप्ता', 'जोशी', 'दहिया', 'सिद्दीक़ी', 'सिद्दीकी', 'अहमद', 'खान', 'ख़ान', 'मलिक']);
 
@@ -159,11 +161,12 @@ export function roman(name) {
   return String(name).split(/\s+/).filter(Boolean).map(romanWord).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 }
 
-// Two spellings of one first name, as speech to text or Claude may write it, come out the
-// same: "Pooja" and "Puja", "Kamala" and "Kamla", "Pharaj" and "Faraz".
-const nameKey = (name) => String(name).toLowerCase().trim().split(/\s+/)[0]
+// Two spellings of one name word come out the same: "Pooja" and "Puja", "Pharaj" and "Faraz".
+const wordKey = (word) => String(word).toLowerCase().trim()
   .replace(/ph/g, 'f').replace(/w/g, 'v').replace(/z/g, 'j').replace(/q/g, 'k').replace(/ee/g, 'i').replace(/oo/g, 'u').replace(/y$/, 'i')
   .replace(/(?!^)a/g, '').replace(/(.)\1+/g, '$1');
+const nameParts = (name) => String(name).trim().split(/\s+/).filter(Boolean).map(wordKey);
+const nameKey = (name) => nameParts(name)[0] || '';
 
 // ---------- reading a line ----------
 
@@ -237,21 +240,24 @@ function ageAt(ws, i) {
   return { value: number.value, from: i, to, marked: said.some((w) => AGE_UNIT.has(w.w) || AGE_CASE.has(w.w)) };
 }
 
-// An age is read only when nothing around it says no or roughly: "पैंतालीस ना, चौवन",
-// "pachas ke aas-paas". A bare number followed by another number after a pause ("नौ, आठ, सात")
-// is a spoken digit sequence, not an age.
-function plainAge(ws, age) {
+// An age is read only when nothing around it says no, roughly, or a correction ("nahi",
+// "sorry", "I mean", "ಅಲ್ಲ"). A bare number followed by another number after a pause is skipped.
+function plainAge(ws, age, text) {
   const next = ws.slice(age.to).find((w) => w.pause);
   if (!age.marked && next && !next.stop && isNumber(next.w)) return false;
-  return !has(clauseAt(ws, age.from), NOT) && !has(sentenceAt(ws, age.from), ROUGHLY) && !(next && NOT.has(next.w));
+  const sent = sentenceAt(ws, age.from);
+  const sentText = text.slice(sent[0].start, sent.at(-1).end);
+  if (has(sent, CORRECTION) || /\bi\s+mean\b/i.test(sentText)) return false;
+  return !has(sent, ROUGHLY) && !(next && CORRECTION.has(next.w));
 }
 
 function nameWord(w) {
   if (NOT_NAME.has(w.w) || RELATION.has(w.w) || MINE.has(w.w) || HIS.has(w.w) || OF.has(w.w) || POSTPOSITIONS.has(w.w)
     || I.has(w.w) || IS.has(w.w) || HONORIFIC.has(w.w) || AND.has(w.w) || AGE_UNIT.has(w.w) || AGE_WORD.has(w.w)
-    || NOT.has(w.w) || HEAD.has(w.w) || NAME.has(w.w) || YOUR.has(w.w) || WHO.has(w.w) || ENUMERATOR.has(w.w)
-    || isNumber(w.w) || VERB_END.test(w.w) || /्$/u.test(w.raw)) return false;
-  return /^[\p{Script=Devanagari}]{2,}$/u.test(w.raw) || /^[\p{Script=Kannada}]{2,}$/u.test(w.raw) || /^[A-Z][a-z]{2,}$/.test(w.raw);
+    || NOT.has(w.w) || CORRECTION.has(w.w) || SEPARATION.has(w.w) || HEAD.has(w.w) || NAME.has(w.w) || YOUR.has(w.w)
+    || WHO.has(w.w) || ENUMERATOR.has(w.w) || isNumber(w.w) || VERB_END.test(w.w) || /्$/u.test(w.raw)) return false;
+  if (/^[A-Z][a-z]{2,}$/.test(w.raw)) return !ADJ_END.test(w.raw);
+  return /^[\p{Script=Devanagari}]{2,}$/u.test(w.raw) || /^[\p{Script=Kannada}]{2,}$/u.test(w.raw);
 }
 
 // A name at word i, of one to three words, that stands whole. Returns { name, from, last, to,
@@ -285,12 +291,23 @@ function nameAt(ws, i) {
 // ---------- the people on the sheet ----------
 
 // The one person on the sheet a heard name stands for: { id }, or { name } for someone new.
-// A name two people could both have gives null, and nothing is filled for it.
+// Requires an unambiguous full-name match (matching every word). A first-name-only mention when
+// the sheet has a full name (or multiple people with that first name) abstains with null.
 function whoIs(persons, heard) {
-  const key = nameKey(roman(heard));
-  const hits = persons.filter((p) => p.name && !/^[([]/.test(p.name.trim()) && nameKey(p.name) === key);
-  if (hits.length > 1) return null;
-  return hits.length ? { id: hits[0].id } : { name: roman(heard) };
+  const h = nameParts(roman(heard));
+  if (!h.length) return null;
+  const named = persons.filter((p) => p.name && !/^[([]/.test(p.name.trim())).map((p) => ({ id: p.id, parts: nameParts(p.name) }));
+  const exact = named.filter((p) => p.parts.length === h.length && p.parts.every((part, i) => part === h[i]));
+  if (exact.length > 1) return null;
+  if (exact.length === 1) {
+    // If a single-word person on the sheet shares this first name while a full name was heard, abstain.
+    if (h.length > 1 && named.some((p) => p.id !== exact[0].id && p.parts.length === 1 && p.parts[0] === h[0])) return null;
+    return { id: exact[0].id };
+  }
+  const sameFirst = named.filter((p) => p.parts[0] === h[0]);
+  if (h.length === 1 && sameFirst.length > 0) return null;
+  if (h.length > 1 && sameFirst.some((p) => p.parts.length === 1)) return null;
+  return { name: roman(heard) };
 }
 
 // Gathers the answers from one line by person, each with its quote. An answer already on the
@@ -341,8 +358,9 @@ export function quickAnswers({ line, before = [], persons = [] }) {
   const speakers = [];
   const none = { updates: [], speakers };
   if (!ws.length || /^enumerator/i.test(voice) || has(ws, ENUMERATOR)) return none;
-  // With no voice labels, a question is taken to be the enumerator's.
+  // With no voice labels, or when a mislabelled line asks an enumerator question, skip.
   if (!voice && /\?/.test(text)) return none;
+  if (/\?\s*$/.test(text.trim()) && (has(ws, YOUR) || /(क्या|कौन|कितने|कितनी|कहाँ|बताइए|लिखूँ|लिखूं|do you|can you|are you|have you|ನೀವು|ನಿಮ್ಮ)/i.test(text))) return none;
 
   // The question this line answers: the enumerator's last line, or with no voice labels the
   // last line that asked something. Only its last sentence counts.
@@ -354,14 +372,25 @@ export function quickAnswers({ line, before = [], persons = [] }) {
   const headAsked = has(question, HEAD) && has(question, WHO) && !answeredBefore && !persons.some((p) => p.relation === 'head');
 
   // Who is speaking: the person the voice belongs to, or the name in its label.
+  // If the line opens with a different person's name followed by a stop ("पीहू। मैं..."), do not
+  // assume the voice label's previous speaker is talking.
   let speaker = null;
   if (line?.person && persons.some((p) => p.id === line.person)) speaker = { id: line.person };
   else if (/^family(?: \d+)?: /i.test(voice)) {
     const who = whoIs(persons, voice.replace(/^family(?: \d+)?: /i, ''));
     if (who?.id) speaker = who;
   }
+  if (speaker?.id && ws[0] && nameWord(ws[0]) && ws[1]?.stop) {
+    const holder = persons.find((p) => p.id === speaker.id);
+    if (holder?.name && nameParts(holder.name)[0] !== wordKey(roman(ws[0].raw))) speaker = null;
+  }
   const relationOf = (who) => who?.id && persons.find((p) => p.id === who.id)?.relation;
   const nameFor = (who, name, rule) => add(who, 'name', who.id ? null : who.name, name.name, rule);
+  const sentenceHas = (idx, words) => has(sentenceAt(ws, idx), words);
+  const sentenceHasCorrection = (idx) => {
+    const sent = sentenceAt(ws, idx);
+    return has(sent, CORRECTION) || /\bi\s+mean\b/i.test(text.slice(sent[0].start, sent.at(-1).end));
+  };
 
   // Checks if a person mentioned at word index `idx` is described as deceased, visiting, or
   // living away, either in that sentence or in an immediately following follow-up sentence.
@@ -406,23 +435,33 @@ export function quickAnswers({ line, before = [], persons = [] }) {
     if (!ws[i].pause && !HEAD.has(ws[i - 1]?.w)) continue;
     let at = null;
     let strict = true;
+    let englishIAm = false;
     for (const phrase of NAME_IS) if (phraseAt(ws, i, phrase)) [at, strict] = [i + phrase.length, false];
-    for (const phrase of I_AM) if (at === null && phraseAt(ws, i, phrase)) at = i + phrase.length;
+    for (const phrase of I_AM) {
+      if (at === null && phraseAt(ws, i, phrase)) {
+        at = i + phrase.length;
+        englishIAm = phrase[0] === 'i';
+      }
+    }
     if (at === null && I.has(ws[i].w) && !SEVERAL.has(ws[i + 1]?.w)) {
       at = i + 1;
       while (ws[at] && !ws[at].pause && ['ही', 'तो', 'हूँ', 'हूं', 'हैं', 'हईं', 'हई', 'हिअइ', 'बानी'].includes(ws[at].w)) at += 1;
       // "main, meri patni ...": a list of the household, not a name.
       if (at === i + 1 && ws[at]?.pause) continue;
     }
-    if (at === null || has(clauseAt(ws, i), NOT)) continue;
+    if (at === null || sentenceHasCorrection(i)) continue;
     const name = nameAt(ws, at);
     if (!name || (strict && name.by === 'is' && !nameAsked) || isAway(at, name.name) || isPlaceOrigin(name)) continue;
+    // English "I am <Word>" must look like an actual name introduction (2+ words, age, or asked).
+    if (englishIAm && name.last === name.from && !nameAsked && name.by !== 'age') continue;
     const who = whoIs(persons, name.name);
     if (!who) continue;
+    // If the speaker's identity was already known as someone else, do not overwrite or write to another.
+    if (speaker?.id && who.id && who.id !== speaker.id) continue;
     own = { ...name, who };
     nameFor(who, name, 'own name');
     ageAfter(name, who);
-    speaker = who;
+    if (!speaker) speaker = who;
     if (/^family(?: \d+)?$/i.test(voice)) speakers.push({ voice, name: who.id ? persons.find((p) => p.id === who.id).name : who.name });
   }
 
@@ -453,7 +492,7 @@ export function quickAnswers({ line, before = [], persons = [] }) {
   //    the relation to the head. "aao beti, baitho" names nobody, so nothing is read.
   for (let i = 0; i < ws.length; i += 1) {
     const relation = RELATION.get(ws[i].w);
-    if (!relation) continue;
+    if (!relation || sentenceHasCorrection(i)) continue;
     let k = i;
     while (k > 0 && !ws[k].pause && (BEFORE_RELATION.has(ws[k - 1].w) || BOTH.has(ws[k - 1].w))) k -= 1;
     const owner = k > 0 && !ws[k].pause ? ws[k - 1].w : null;
@@ -470,6 +509,7 @@ export function quickAnswers({ line, before = [], persons = [] }) {
       const second = nameAt(ws, first.to + 1);
       if (second && !isAway(i, second.name)) names.push(second);
     }
+    const noMarried = sentenceHas(i, SEPARATION) || has(ws, SEPARATION);
     const from = owner === null ? k : k - 1;
     for (const name of names) {
       othersAt.push(name.from);
@@ -478,11 +518,11 @@ export function quickAnswers({ line, before = [], persons = [] }) {
       const quote = name === first ? text.slice(ws[from].start, ws[name.last].end) : `${text.slice(ws[from].start, ws[i].end)}...${name.name}`;
       nameFor(who, name, 'relation word');
       add(who, 'sex', relation.sex, quote, 'sex: relation word');
-      if (relation.married) add(who, 'marital_status', 'currently married', quote, 'married: relation word');
+      if (relation.married && !noMarried) add(who, 'marital_status', 'currently married', quote, 'married: relation word');
       if (mine) {
         const toHead = speakerIsHead ? relation.head : speakerIsWife ? relation.wife : null;
         if (toHead) add(who, 'relation', toHead, quote, `relation: ${speakerIsHead ? 'head' : 'wife'} says my`);
-        if (relation.married && toHead && speaker) add(speaker, 'marital_status', 'currently married', quote, 'married: my spouse');
+        if (relation.married && !noMarried && toHead && speaker) add(speaker, 'marital_status', 'currently married', quote, 'married: my spouse');
       }
       ageAfter(name, who);
     }
@@ -503,7 +543,7 @@ export function quickAnswers({ line, before = [], persons = [] }) {
       who = whoIs(persons, name.name);
       quoteStart = ws[i + 1].start;
     }
-    if (!name || !who || !ws[name.to] || ws[name.to].stop) continue;
+    if (!name || !who || !ws[name.to] || ws[name.to].stop || sentenceHasCorrection(i)) continue;
     const relClause = clauseAt(ws, name.to);
     if (has(relClause, NOT) || has(relClause, AWAY) || ['यह', 'ये', 'ई', 'वह', 'वो'].includes(relClause[0]?.w)) continue;
     const relIdx = relClause.findIndex((w) => RELATION.has(w.w));
@@ -514,56 +554,32 @@ export function quickAnswers({ line, before = [], persons = [] }) {
     if (!owner || (!MINE.has(owner) && !HIS.has(owner))) continue;
     const relation = RELATION.get(relClause[relIdx].w);
     const mine = MINE.has(owner);
+    const noMarried = sentenceHas(i, SEPARATION) || has(ws, SEPARATION);
     if (!(own && i === own.from)) othersAt.push(name.from);
     const quote = text.slice(quoteStart, relClause[relIdx].end);
     if (!(own && i === own.from)) nameFor(who, name, 'relation after name');
     add(who, 'sex', relation.sex, quote, 'sex: relation word');
-    if (relation.married) add(who, 'marital_status', 'currently married', quote, 'married: relation word');
+    if (relation.married && !noMarried) add(who, 'marital_status', 'currently married', quote, 'married: relation word');
     if (mine) {
       const toHead = speakerIsHead ? relation.head : speakerIsWife ? relation.wife : null;
       if (toHead) add(who, 'relation', toHead, quote, `relation: ${speakerIsHead ? 'head' : 'wife'} says my`);
-      if (relation.married && toHead && speaker) add(speaker, 'marital_status', 'currently married', quote, 'married: my spouse');
+      if (relation.married && !noMarried && toHead && speaker) add(speaker, 'marital_status', 'currently married', quote, 'married: my spouse');
     }
     const afterRel = ws.indexOf(relClause.at(-1)) + 1;
     if (ws[afterRel] && !ws[afterRel].stop) {
       const age = ageAt(ws, afterRel);
-      if (age && age.marked && plainAge(ws, age)) {
+      if (age && age.marked && plainAge(ws, age, text)) {
         add(who, 'age', age.value, text.slice(ws[name.from].start, ws[age.to - 1].end), 'age: after relation');
       }
     }
   }
 
   // 4. An age with its person: after a name ("beta Rakesh, chhabbis ka"), or said of oneself
-  //    ("main saintalis ka hoon", "meri umar pachas", "हम उनहत्तर के बानी", "I am 30", and in
-  //    one's own introduction, "ನಾನು ಶಿವಕುಮಾರ್, ಮನೆ ಯಜಮಾನ, 61 ವರ್ಷ"), or for a person just named
-  //    in the previous clause/sentence ("ये राकेश है, इसकी उम्र चौदह है", "ಮಗಳು ಕಾವ್ಯ... ಅವಳಿಗೆ 20 ವರ್ಷ").
+  //    ("main saintalis ka hoon", "meri umar pachas", "हम उनहत्तर के बानी", "I am 30 years old").
+  //    Must be tied to an age word/case and free of correction markers.
   function ageAfter(name, who) {
     const age = ageAt(ws, name.to);
-    if (age && plainAge(ws, age)) add(who, 'age', age.value, text.slice(ws[name.from].start, ws[age.to - 1].end), 'age: after name');
-  }
-  // Pronominal age ("इसकी उम्र चौदह है", "ಅವಳಿಗೆ 20 ವರ್ಷ") when one person was named right before.
-  for (let i = 0; i < ws.length; i += 1) {
-    if (!ws[i].pause || !JUST_THIS.has(ws[i].w)) continue;
-    const hasAgeWord = AGE_WORD.has(ws[i + 1]?.w);
-    const at = hasAgeWord ? (ws[i + 2] && IS.has(ws[i + 2].w) ? i + 3 : i + 2) : i + 1;
-    if (!ws[at] || ws[at].pause) continue;
-    const age = ageAt(ws, at);
-    if (!age || !plainAge(ws, age) || (!hasAgeWord && !age.marked)) continue;
-    // Only if one person was introduced earlier in this turn before i, with nobody else between.
-    let target = null;
-    if (own && own.last < i && !othersAt.some((n) => n > own.last && n < i) && !ws.slice(own.last + 1, i).some((w) => RELATION.has(w.w))) {
-      const anyOther = othersAt.some((n) => n < i);
-      if (!anyOther) target = { who: own.who, from: own.from };
-    }
-    if (!target) {
-      const prevOthers = othersAt.filter((n) => n < i);
-      if (prevOthers.length === 1 && (!own || own.last > i)) {
-        const prevName = nameAt(ws, prevOthers[0]);
-        const who = prevName && whoIs(persons, prevName.name);
-        if (who) target = { who, from: prevOthers[0] };
-      }
-    }
-    if (target) add(target.who, 'age', age.value, text.slice(ws[target.from].start, ws[age.to - 1].end), 'age: just named');
+    if (age && age.marked && plainAge(ws, age, text)) add(who, 'age', age.value, text.slice(ws[name.from].start, ws[age.to - 1].end), 'age: after name');
   }
   if (speaker) {
     for (let i = 0; i < ws.length; i += 1) {
@@ -583,9 +599,9 @@ export function quickAnswers({ line, before = [], persons = [] }) {
       }
       if (at === null || (at !== i && ws[at]?.pause && !I.has(ws[i].w))) continue;
       const age = ageAt(ws, at);
-      if (!age || !plainAge(ws, age)) continue;
+      if (!age || !plainAge(ws, age, text)) continue;
       // "hum do" is two people, and "main do bachchon ki maa" no age: after "main" an age needs
-      // "saal" or "ka".
+      // an age word or case.
       if (rule === 'age: I am' && !age.marked) continue;
       add(speaker, 'age', age.value, text.slice(ws[i].start, ws[age.to - 1].end), rule);
     }
@@ -616,45 +632,37 @@ export function quickAnswers({ line, before = [], persons = [] }) {
     }
   }
 
-  // 6. Clear yes/no answers to a yes/no question the enumerator just asked about one person:
-  //    literate ("पढ़ी-लिखी हैं?", "Can read and write?", "ಓದಲು ಮತ್ತು ಬರೆಯಲು ಸಾಧ್ಯವೇ?"),
-  //    digital_literate ("मोबाइल या इंटरनेट चला लेते हैं?", "Can use a mobile phone or the internet?"),
-  //    or driving_licence ("ड्राइविंग लाइसेंस है?", "Is there a driving licence?").
-  if (question.length && !answeredBefore && !/\?/.test(text) && !has(question, NOT) && !has(question, SEVERAL)) {
+  // 6. Bare yes/no answers to a single, clear yes/no question the enumerator asked in the
+  //    immediately preceding turn (`before.at(-1)`): literate, digital_literate, or driving_licence.
+  const prevTurn = before.at(-1);
+  const prevIsEnum = prevTurn && /^\[?enumerator/i.test(prevTurn.voice || '') && /\?\s*$/.test(prevTurn.text.trim()) && (prevTurn.text.match(/\?/g) || []).length === 1;
+  const prevWords = prevIsEnum ? wordsOf(prevTurn.text) : [];
+  if (prevIsEnum && prevWords.length && prevWords.length === question.length && !/\?/.test(text) && !has(question, NOT) && !has(question, SEVERAL)) {
     const qText = question.map((w) => w.w).join(' ');
     let ynField = null;
     if (!PLURAL_Q.test(qText)) {
       if (/(पढ़ी-लिखी|पढ़े-लिखे|पढ़ा-लिखा|पढ़-लिख|पढ़ना-लिखना|पढ़ने-लिखने|साक्षर|padhi-likhi|padhe-likhe|padha-likha|padh-likh|padhna-likhna|literate|read and write|ಓದಲು ಮತ್ತು ಬರೆಯಲು|ಓದೋಕೆ|ಬರೆಯೋಕೆ)/.test(qText)
-        && !/(कितना|कितनी|कहाँ|कहां|kitna|kitni|how much|where|class|ಎಷ್ಟು)/.test(qText)) ynField = 'literate';
+        && !/(कितना|कितनी|कहाँ|कहां|काम|स्कूल|कॉलेज|kitna|kitni|how much|where|class|school|work|ಎಷ್ಟು|ಕೆಲಸ)/.test(qText)) ynField = 'literate';
       else if (/(चला|इस्तेमाल|उपयोग|chala|istemal|use|ಬಳಸಲು|ಬಳಸುತ್ತ)/.test(qText) && /(इंटरनेट|internet|स्मार्टफोन|मोबाइल|फोन|फ़ोन|mobile|phone|smartphone|ಫೋನ್|ಮೊಬೈಲ್|ಇಂಟರ್ನೆಟ್)/.test(qText)
-        && !/(गाड़ी|नंबर|number|ಸಂಖ್ಯೆ)/.test(qText)) ynField = 'digital_literate';
-      else if (/(लाइसेंस|licence|license|ಪರವಾನಗಿ|ಲೈಸೆನ್ಸ್)/.test(qText) && !/(नंबर|number|ಸಂಖ್ಯೆ)/.test(qText)) ynField = 'driving_licence';
+        && !/(गाड़ी|नंबर|काम|पढ़|car|vehicle|number|work|ಸಂಖ್ಯೆ)/.test(qText)) ynField = 'digital_literate';
+      else if ((/(ड्राइविंग|गाड़ी|वाहन|driving|driver|ಚಾಲನಾ|ಡ್ರೈವಿಂಗ್)/.test(qText) && /(लाइसेंस|licence|license|ಪರವಾನಗಿ|ಲೈಸೆನ್ಸ್)/.test(qText))
+        && !/(नंबर|number|ಸಂಖ್ಯೆ|कब|when)/.test(qText)) ynField = 'driving_licence';
     }
     if (ynField) {
-      const named = persons.filter((p) => p.name && question.some((w) => nameKey(roman(w.raw)) === nameKey(p.name)));
+      const hasFullName = (p) => {
+        const parts = nameParts(p.name);
+        return parts.length && question.some((_, k) => k <= question.length - parts.length && parts.every((part, j) => wordKey(roman(question[k + j].raw)) === part));
+      };
+      const named = persons.filter((p) => p.name && !/^[([]/.test(p.name.trim()) && hasFullName(p));
       const addressedYou = has(question, YOU_WORDS);
       const target = named.length === 1 ? { id: named[0].id } : (!named.length && addressedYou && speaker?.id ? speaker : null);
-      if (target && !ws.some((w) => RELATION.has(w.w))) {
-        let idx = 0;
-        let yn = null;
-        if (YES.has(ws[idx]?.w)) {
-          if (ws[idx].w === 'जी' && YES.has(ws[idx + 1]?.w) && !ws[idx + 1].pause) idx += 1;
-          yn = 'yes';
-        } else if (NO.has(ws[idx]?.w)) {
-          yn = 'no';
-        } else if (VOCATIVE.has(ws[idx]?.w) && ws[idx + 1]?.pause) {
-          idx += 1;
-          if (YES.has(ws[idx]?.w)) yn = 'yes';
-          else if (NO.has(ws[idx]?.w)) yn = 'no';
-        }
-        // Reject mixed or qualified answers ("हाँ, पर ये नहीं", "नहीं, हाँ", "सिर्फ नाम").
-        const rest = ws.slice(idx + 1);
-        const mixed = (yn === 'yes' && (has(rest, NO) || has(ws, THUMB_OR_ONLY)))
-          || (yn === 'no' && has(rest, set(['हाँ', 'हां', 'yes', 'ಹೌದು'])));
-        const mentionsOther = persons.some((p) => p.id !== target.id && p.name && ws.some((w) => nameKey(roman(w.raw)) === nameKey(p.name)));
-        if (yn && !mixed && !mentionsOther && (yn !== 'yes' || ws[idx].w !== 'जी' || ws[idx + 1]?.pause || !ws[idx + 1])) {
-          const endIdx = VOCATIVE.has(ws[idx + 1]?.w) && !ws[idx + 1].pause ? idx + 1 : idx;
-          add(target, ynField, yn, text.slice(ws[0].start, ws[endIdx].end), `yesno: ${ynField}`);
+      // Reply must be a bare yes/no (only yes/no + optional polite vocative, no other words).
+      if (target && ws.length <= 2) {
+        const ynWords = ws.filter((w) => YES.has(w.w) || NO.has(w.w));
+        const otherWords = ws.filter((w) => !YES.has(w.w) && !NO.has(w.w) && !VOCATIVE.has(w.w));
+        if (ynWords.length === 1 && !otherWords.length) {
+          const yn = YES.has(ynWords[0].w) ? 'yes' : 'no';
+          add(target, ynField, yn, text.slice(ws[0].start, ws.at(-1).end), `yesno: ${ynField}`);
         }
       }
     }

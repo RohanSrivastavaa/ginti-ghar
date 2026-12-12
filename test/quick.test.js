@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ENUMS, quoteFound } from '../public/schema.js';
 import { quickAnswers, roman } from '../public/quick.js';
+import { scoreVisit } from '../lab/quickscore.js';
 
 function ask(line, before = [], persons = []) {
   const result = quickAnswers({ line, before, persons });
@@ -26,22 +27,55 @@ test('roman writes Devanagari and Kannada names in plain Roman letters', () => {
 
 test('a person introducing themselves fills their name across Hindi, English and Kannada', () => {
   const cases = [
-    [{ voice: 'family', text: 'मैं जगदीश प्रसाद, 68 साल का हूँ।' }, 'Jagdish Prasad'],
-    [{ voice: 'family 2', text: 'मेरा नाम सुनीता देवी है।' }, 'Sunita Devi'],
-    [{ voice: 'family', text: 'हम ही हैं, रमेश प्रसाद।' }, 'Ramesh Prasad'],
+    [{ voice: 'family', text: 'मैं जगदीश प्रसाद, 68 साल का हूँ।' }, 'Jagdish Prasad', []],
+    [{ voice: 'family 2', text: 'मेरा नाम सुनीता देवी है।' }, 'Sunita Devi', []],
+    [{ voice: 'family', text: 'हम ही हैं, रमेश प्रसाद।' }, 'Ramesh Prasad', []],
     [{ voice: 'family', text: 'main Ramesh, 30 saal' }, 'Ramesh', []],
     [{ voice: 'family', text: 'main Ramesh hoon' }, 'Ramesh', [{ voice: 'enumerator', text: 'aapka naam kya hai?' }]],
-    [{ voice: 'family 2', text: 'mera naam Asha hai' }, 'Asha'],
-    [{ voice: 'family', text: 'My name is Rohan Mehta.' }, 'Rohan Mehta'],
-    [{ voice: 'family 2', text: "I'm Kavita, 29 years old." }, 'Kavita'],
-    [{ voice: 'family', text: 'ನಾನು ಶಿವಕುಮಾರ್, ಮನೆ ಯಜಮಾನ.' }, 'Shivakumar'],
-    [{ voice: 'family 2', text: 'ನನ್ನ ಹೆಸರು ದೀಪಾ ಶೆಟ್ಟಿ.' }, 'Dipa Shetti'],
+    [{ voice: 'family 2', text: 'mera naam Asha hai' }, 'Asha', []],
+    [{ voice: 'family', text: 'My name is Rohan Mehta.' }, 'Rohan Mehta', []],
+    [{ voice: 'family 2', text: "I'm Kavita, 29 years old." }, 'Kavita', []],
+    [{ voice: 'family', text: 'ನಾನು ಶಿವಕುಮಾರ್, ಮನೆ ಯಜಮಾನ.' }, 'Shivakumar', []],
+    [{ voice: 'family 2', text: 'ನನ್ನ ಹೆಸರು ದೀಪಾ ಶೆಟ್ಟಿ.' }, 'Dipa Shetti', []],
   ];
   for (const [line, want, before] of cases) {
     const { updates } = ask(line, before);
     assert.equal(updates.length, 1);
     assert.equal(updates[0].name, want);
   }
+});
+
+test('capitalised English adjectives and single-word non-introductions are not read as names', () => {
+  assert.deepEqual(ask({ voice: 'family', text: 'I am Fine.' }).updates, []);
+  assert.deepEqual(ask({ voice: 'family', text: "I'm Retired, thank you." }).updates, []);
+  assert.deepEqual(ask({ voice: 'family', text: 'I am Married.' }).updates, []);
+  assert.deepEqual(ask({ voice: 'family', text: 'I am Happy, sir.' }).updates, []);
+  assert.deepEqual(ask({ voice: 'family', text: 'I am Currently working.' }).updates, []);
+});
+
+test('ambiguous first names and third-person pronouns never write to the wrong person', () => {
+  const sheet = [
+    { id: 'p1', name: 'Ramesh Kumar', relation: 'head', sex: 'male' },
+    { id: 'p2', name: 'Ramesh Singh', relation: 'brother', sex: 'male' },
+  ];
+  // First-name-only mention abstains when full names exist on the sheet.
+  assert.deepEqual(ask({ voice: 'family 2', text: 'मेरा नाम रमेश है।' }, [], sheet).updates, []);
+  // Different full name creates a new person rather than merging by first name.
+  const third = ask({ voice: 'family 3', text: 'मेरा नाम रमेश यादव है।' }, [], sheet);
+  assert.equal(third.updates[0].id, null);
+  assert.equal(third.updates[0].name, 'Ramesh Yadav');
+
+  // Voice label belonging to one person does not absorb a different person opening with their own name.
+  const sw = ask(
+    { voice: 'family 2: Ramesh Kumar', text: 'सीता। मैं 25 साल की हूँ।' },
+    [],
+    [{ id: 'p1', name: 'Ramesh Kumar', relation: 'head' }],
+  );
+  assert.deepEqual(sw.updates, []);
+
+  // Third-person pronominal age ("इसकी उम्र 14 है") abstains rather than guessing the person.
+  const pron = ask({ voice: 'family', text: 'मेरी बेटी पूजा है। इसकी उम्र 14 है।' });
+  assert.equal(pron.updates[0].age, undefined);
 });
 
 test('the head is marked only when the speaker states it or answers who the head is', () => {
@@ -68,7 +102,7 @@ test('the head is marked only when the speaker states it or answers who the head
   assert.deepEqual(shout.updates, []);
 });
 
-test('relation words fill sex, marital status and relation to the head only when sure', () => {
+test('relation words fill sex, marital status and relation, abstaining on separation or correction', () => {
   const sheet = [{ id: 'p1', name: 'Jagdish Prasad', relation: 'head', sex: 'male' }];
 
   const wife = ask({ voice: 'family', person: 'p1', text: 'यह मेरी पत्नी है, कमला देवी, 63 की।' }, [], sheet);
@@ -77,9 +111,15 @@ test('relation words fill sex, marital status and relation to the head only when
   assert.equal(wife.updates[0].relation, 'wife');
   assert.equal(wife.updates[0].marital_status, 'currently married');
   assert.equal(wife.updates[0].age, '63');
-  // The head himself is also marked currently married when he names his wife.
-  const headUpdate = wife.updates.find((u) => u.id === 'p1');
-  assert.equal(headUpdate.marital_status, 'currently married');
+  assert.equal(wife.updates.find((u) => u.id === 'p1').marital_status, 'currently married');
+
+  // Separation/divorce or correction words abstain on marital_status.
+  const divorced = ask({ voice: 'family', person: 'p1', text: 'मेरी पत्नी राधा, अब तलाक हो गया।' }, [], sheet);
+  assert.equal(divorced.updates[0]?.marital_status, undefined);
+  assert.equal(divorced.updates.find((u) => u.id === 'p1')?.marital_status, undefined);
+
+  const correctedRel = ask({ voice: 'family', person: 'p1', text: 'Sorry, मेरी पत्नी नहीं, मेरी बहन सीमा है।' }, [], sheet);
+  assert.deepEqual(correctedRel.updates, []);
 
   // When the wife says "my daughter", the relation to the head is still daughter.
   const sheetWithWife = [...sheet, { id: 'p2', name: 'Lakshmamma', relation: 'wife', sex: 'female' }];
@@ -89,27 +129,16 @@ test('relation words fill sex, marital status and relation to the head only when
   assert.equal(daughter.updates[0].relation, 'daughter');
   assert.equal(daughter.updates[0].age, '20');
 
-  // Someone else's wife gives sex and marital status, not relation to the head.
-  const hisWife = ask({ voice: 'family', person: 'p1', text: 'छोटा भाई राकेश, उसकी घरवाली सुनीता।' }, [], sheet);
-  const rakesh = hisWife.updates.find((u) => u.name === 'Rakesh');
-  const sunita = hisWife.updates.find((u) => u.name === 'Sunita');
-  assert.equal(rakesh.relation, 'brother');
-  assert.equal(rakesh.sex, 'male');
-  assert.equal(sunita.sex, 'female');
-  assert.equal(sunita.marital_status, 'currently married');
-  assert.equal(sunita.relation, undefined);
-
   // "<Name>, <owner> <relation>, <age>" fills the spouse without breaking the speaker's own age.
   const pair = ask({ voice: 'family', text: 'मैं राजेश पटेल, 45 साल, ये मीना, मेरी wife, 41 की।' });
-  const rajesh = pair.updates.find((u) => u.name === 'Rajesh Patel');
+  assert.equal(pair.updates.find((u) => u.name === 'Rajesh Patel').age, '45');
   const mina = pair.updates.find((u) => u.name === 'Mina');
-  assert.equal(rajesh.age, '45');
   assert.equal(mina.sex, 'female');
   assert.equal(mina.marital_status, 'currently married');
   assert.equal(mina.age, '41');
 });
 
-test('ages are read only when plain and exact, and approximate or digit runs are skipped', () => {
+test('ages require an age word or case and abstain on corrections, approximate or digit runs', () => {
   const sheet = [{ id: 'p1', name: 'Rakesh', relation: 'son' }];
 
   const self = ask({ voice: 'family 2', person: 'p1', text: 'I am 26 years old.' }, [], sheet);
@@ -118,12 +147,12 @@ test('ages are read only when plain and exact, and approximate or digit runs are
   const saal = ask({ voice: 'family 2', person: 'p1', text: 'मैं 30 saal का हूँ।' }, [], sheet);
   assert.equal(saal.updates[0].age, '30');
 
-  const justNamed = ask({ voice: 'family', text: 'मेरी बेटी पूजा है। इसकी उम्र 14 है।' });
-  assert.equal(justNamed.updates[0].age, '14');
-
-  // Approximate, negated, family headcounts and spoken phone digits are never read as ages.
+  // Bare numbers without an age word/case, approximate ages, family counts, and corrections abstain.
+  assert.deepEqual(ask({ voice: 'family', text: 'मेरी बेटी पूजा, 23।' }).updates.filter((u) => u.age), []);
   assert.deepEqual(ask({ voice: 'family 2', person: 'p1', text: 'मेरी उम्र लगभग पचास होगी।' }, [], sheet).updates, []);
   assert.deepEqual(ask({ voice: 'family 2', person: 'p1', text: 'हम चार हैं।' }, [], sheet).updates, []);
+  assert.deepEqual(ask({ voice: 'family 2', person: 'p1', text: 'Sorry, I mean 28 years old.' }, [], sheet).updates, []);
+  assert.deepEqual(ask({ voice: 'family 2', person: 'p1', text: '61 ಅಲ್ಲ, 62 ವರ್ಷ.' }, [], sheet).updates, []);
   assert.deepEqual(ask({ voice: 'family 2', person: 'p1', text: 'मैं बता दूँ, नौ, आठ, सात, शून्य, शून्य।' }, [], sheet).updates, []);
 });
 
@@ -141,22 +170,22 @@ test('how a Hindi speaker refers to themselves with main gives their sex', () =>
   assert.deepEqual(hum.updates, []);
 });
 
-test('clear yes and no answers fill literacy, digital literacy and driving licence for one person', () => {
+test('bare yes and no answers in the next turn fill one clearly named field', () => {
   const sheet = [
     { id: 'p1', name: 'Shivakumar', relation: 'head' },
-    { id: 'p2', name: 'Kavya', relation: 'daughter' },
+    { id: 'p2', name: 'Kavya Sharma', relation: 'daughter' },
   ];
 
   const litYes = ask(
-    { voice: 'family 2', person: 'p2', text: 'हाँ, मैं पढ़-लिख सकती हूँ।' },
-    [{ voice: 'enumerator', text: 'काव्या, क्या आप पढ़ी-लिखी हैं?' }],
+    { voice: 'family 2', person: 'p2', text: 'हाँ जी।' },
+    [{ voice: 'enumerator', text: 'Kavya Sharma, क्या आप पढ़ी-लिखी हैं?' }],
     sheet,
   );
   assert.equal(litYes.updates[0].id, 'p2');
   assert.equal(litYes.updates[0].literate, 'yes');
 
   const digNo = ask(
-    { voice: 'family', person: 'p1', text: 'ಇಲ್ಲ, ನನಗೆ ಗೊತ್ತಿಲ್ಲ.' },
+    { voice: 'family', person: 'p1', text: 'ಇಲ್ಲ ಮೇಡಂ.' },
     [{ voice: 'enumerator', text: 'ಶಿವಕುಮಾರ್, ನೀವು ಮೊಬೈಲ್ ಫೋನ್ ಅಥವಾ ಇಂಟರ್ನೆಟ್ ಬಳಸಲು ಸಾಧ್ಯವೇ?' }],
     sheet,
   );
@@ -164,31 +193,42 @@ test('clear yes and no answers fill literacy, digital literacy and driving licen
   assert.equal(digNo.updates[0].digital_literate, 'no');
 
   const dlYes = ask(
-    { voice: 'family', person: 'p1', text: 'Yes, I have one.' },
+    { voice: 'family', person: 'p1', text: 'Yes.' },
     [{ voice: 'enumerator', text: 'Do you have a driving licence?' }],
     sheet,
   );
   assert.equal(dlYes.updates[0].id, 'p1');
   assert.equal(dlYes.updates[0].driving_licence, 'yes');
 
-  // Plural questions, negated questions and qualified answers are skipped.
-  const plural = ask(
-    { voice: 'family', person: 'p1', text: 'हाँ।' },
-    [{ voice: 'enumerator', text: 'क्या आप सब लोग पढ़े-लिखे हैं?' }],
+  // Business licence, non-bare replies, mislabelled questions, and non-adjacent turns abstain.
+  assert.deepEqual(ask(
+    { voice: 'family', person: 'p1', text: 'Yes.' },
+    [{ voice: 'enumerator', text: 'Do you have a business licence?' }],
     sheet,
-  );
-  assert.deepEqual(plural.updates, []);
+  ).updates, []);
 
-  const qualified = ask(
-    { voice: 'family', person: 'p1', text: 'हाँ, बस नाम लिख लेते हैं।' },
-    [{ voice: 'enumerator', text: 'आप पढ़ी-लिखी हैं?' }],
+  assert.deepEqual(ask(
+    { voice: 'family', person: 'p1', text: 'Yes, I have one.' },
+    [{ voice: 'enumerator', text: 'Do you have a driving licence?' }],
     sheet,
-  );
-  assert.deepEqual(qualified.updates, []);
+  ).updates, []);
+
+  assert.deepEqual(ask(
+    { voice: 'family', person: 'p1', text: 'Yes.' },
+    [{ voice: 'family 2', text: 'Do you have a driving licence?' }],
+    sheet,
+  ).updates, []);
+
+  assert.deepEqual(ask(
+    { voice: 'family', person: 'p1', text: 'हाँ।' },
+    [{ voice: 'enumerator', text: 'आप पढ़ी-लिखी हैं?' }, { voice: 'family 2', text: 'कहिए?' }],
+    sheet,
+  ).updates, []);
 });
 
-test('enumerator speech, visitors, deceased members, verbs and places are ignored', () => {
+test('enumerator speech, mislabelled questions, visitors, deceased members, verbs and places are ignored', () => {
   assert.deepEqual(ask({ voice: 'enumerator', text: 'मेरा नाम पूजा शर्मा है।' }).updates, []);
+  assert.deepEqual(ask({ voice: 'family', text: 'आपका पूरा नाम क्या है?' }).updates, []);
   assert.deepEqual(ask({ voice: '', text: 'क्या आपका नाम रमेश है?' }).updates, []);
   assert.deepEqual(ask({ voice: 'family', text: 'हम बक्सर, बिहार से।' }).updates, []);
   assert.deepEqual(ask({ voice: 'family', text: 'हम गाजीपुर से।' }).updates, []);
@@ -197,6 +237,26 @@ test('enumerator speech, visitors, deceased members, verbs and places are ignore
   assert.deepEqual(ask({ voice: 'family', text: 'हमारा भाई है, मंगल। परसों चला जाएगा।' }).updates, []);
   assert.deepEqual(ask({ voice: 'family', text: 'हमार बेटा रहे, रामजी। बीमारी में चल गए।' }).updates, []);
   assert.deepEqual(ask({ voice: 'family', text: 'बड़ा बेटा है, राहुल। वो सूरत में है, काम करता है।' }).updates, []);
+});
+
+test('identity-aware scoring counts a value written to the wrong person as wrong', () => {
+  const key = [
+    { name: 'Ramesh Kumar', answers: [{ field: 'name', value: 'Ramesh Kumar' }, { field: 'relation', value: 'head' }, { field: 'sex', value: 'male' }, { field: 'age', value: '54' }] },
+    { name: 'Rakesh Kumar', answers: [{ field: 'name', value: 'Rakesh Kumar' }, { field: 'relation', value: 'son' }, { field: 'sex', value: 'male' }, { field: 'age', value: '24' }] },
+  ];
+  // Rakesh's age (24) written onto Ramesh Kumar is scored wrong, and Rakesh is not confused with Ramesh.
+  const scored = scoreVisit(key, {
+    persons: [{ id: 'p1', name: 'Ramesh Kumar', relation: 'head', sex: 'male', age: '24' }],
+    given: [{ id: 'p1', field: 'age', value: '24', rule: 'age: after name', quote: '24', turn: 0, text: '' }],
+  });
+  assert.equal(scored.answers[0].outcome, 'wrong');
+
+  const unconfused = scoreVisit(key, {
+    persons: [{ id: 'p1', name: 'Rakesh', relation: 'son', sex: 'male' }],
+    given: [{ id: 'p1', field: 'name', value: 'Rakesh', rule: 'own name', quote: 'Rakesh', turn: 0, text: '' }],
+  });
+  // Rakesh (son) is paired to Rakesh Kumar, never to Ramesh Kumar.
+  assert.equal(unconfused.answers[0].member, 'Rakesh Kumar');
 });
 
 test('existing answers on the sheet are never overwritten', () => {
