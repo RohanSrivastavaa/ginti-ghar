@@ -29,15 +29,31 @@ phone (public/live.js)  --binary PCM, 100 ms-->  server.js /api/live  --base64 J
 - `liveSession({ url, onPartial, onFinal, onError })` is the part that talks to the server. It cuts the audio into 100 ms pieces of 16-bit samples and waits for `{ event: 'ready' }` before it sends any, so nothing said while the socket opens is lost: it goes as soon as Sarvam is listening.
 - `onPartial({ utterance, text })`: the words of the sentence so far. Sarvam reads an utterance again from its start every half second or so, so its partial words can fall back to a shorter piece before growing again. A partial that is only the start of the words on screen is not passed on (`steadyPartial`), so the line does not flicker. Of 652 partials Sarvam sent in one run, 199 reached the app.
 - `onFinal({ utterance, text, language, start, end })`: the settled words of one sentence. Utterances are numbered from 0 for the whole session, across reconnections. `start` and `end` say where the sentence lies, in seconds from the first audio the session was given, across reconnections too (null when Sarvam did not say), so a final can be matched with the voices heard at the same time.
-- `onError({ error, message, clips })`: the session is over. `clips` is the speech no final covered, as WAV clips of at most 25 seconds, ready for the clip path. Silence is not handed back.
+- `onError({ error, message, clips })`: the session is over. `clips` is the speech no final covered, to the sample, with the last few milliseconds not yet a whole piece, as WAV clips of at most 25 seconds, ready for the clip path. Silence is not handed back.
+- **What the phone keeps.** No audio is let go before a final covers it. A final's `end` lets go of the audio up to that sample, but only when it lies within the audio that socket sent (a twentieth of a second past it counts as rounding); one that does not is not trusted, and its times are left out. If no final covers anything for 5 minutes, live words are not working: the session ends with `no_words` and hands every kept sample back. That bounds what a phone holds to about 10 MB.
 - `stop()` sends what is left, asks for the last final, and resolves to the clips of any speech no final covered (most often none) once the socket closes, or after 5 seconds at most.
 
 **On the server** (`/api/live` in `server.js`):
 
 - The Sarvam key stays on the server. The phone sends binary pieces; the server passes each on as `{ "event": "audio_input", "audio": "<base64>" }`, with `model=saaras:v4`, `mode=codemix` (as the clip path asks), `stream_type=fast`, `silence_duration_ms=500`, `return_timestamps=true`, `sample_rate=16000`, `encoding=linear16`, and `language_code` from `?language=` when it is one Sarvam streams in, `auto` otherwise.
 - It passes back only `{ event: 'ready' }`, `{ event: 'partial', utterance, text }`, `{ event: 'final', utterance, text, language, start, end }` and, before closing on a failure, `{ event: 'error', error, message, retry }`. `start` and `end` are where the final lies in the socket's audio, in seconds; `end` is how the phone knows what audio it can let go.
-- **The speech budget** (`src/limits.js`) is checked for each piece before it goes on: a 100 ms piece counts 0.1 seconds against the day's and the visitor's speech minutes. Past either, the phone is told `limit_reached` and the socket closes. Each second also counts in the hourly usage log line as Sarvam seconds.
-- **Limits.** A socket counts as a request for `VISITOR_REQUESTS_PER_MINUTE`. A piece of more than half a second (Sarvam's own limit) closes the socket. A phone that sends no audio for 20 seconds is let go (Sarvam's own limit is 60). Only pages from this server may open the socket, so another site cannot spend this copy's budget through its visitors' browsers.
+- **The speech budget** (`src/limits.js`) is checked for each piece before it goes on, and the piece is charged like every other sending to Sarvam (`chargeSpeech`): a 100 ms piece counts 0.1 seconds against the day's and the visitor's speech minutes when those caps are set. Past either, the phone is told `limit_reached` and the socket closes. Each second also counts in the hourly usage log line as Sarvam seconds.
+- **Limits that hold whether or not those caps are set**, each can be raised in the environment:
+
+  | Setting | Default | What |
+  | --- | --- | --- |
+  | `LIVE_VISITOR_MINUTES` | 120 | Live audio one visitor may send in a day. Past it, `limit_reached`. |
+  | `LIVE_SESSION_MINUTES` | 30 | A socket's longest life, and the most audio one session may send. Past it, `session_over` with `retry: true`: the phone opens a new socket and sends again the audio no final covered. A visit is 10 to 20 minutes. |
+  | `LIVE_SOCKETS_PER_VISITOR` | 2 | Live sockets open at once for one visitor: one, and one more while a broken one is noticed. Past it, `too_many`. |
+  | `LIVE_SOCKETS` | 20 | Live sockets open at once for everyone. Past it, `busy`. |
+  | `LIVE_ORIGINS` | this server's own address | The pages that may open a live socket, exactly as a browser names them (`https://ginti.example.in`), separated by commas. |
+  | `LIVE_IDLE_MS` | 20000 | A phone that sends no audio this long is let go (Sarvam's own limit is 60 seconds). |
+
+- **Who may open a socket.** The `Origin` a browser sends must be exactly one of `LIVE_ORIGINS`, or with none set, exactly this server's own address as Express works it out for every request: the scheme and host, from `X-Forwarded-Proto` and `X-Forwarded-Host` behind a proxy. A request with no `Origin` is not from a page and is turned away, and so is one whose address cannot be read. Another site cannot then spend this copy's budget through its visitors' browsers.
+- **Who the visitor is.** The same as for every other request: Express's `req.ip` under the same `trust proxy` setting, so behind Caddy the address Caddy passes on in `X-Forwarded-For`. A live session and the clip path draw on the same budget for the same visitor. Without a proxy in front, a script can name any address there, as it can for the other requests; the caps on sockets for everyone and the speech caps for the day do not depend on it.
+- **Other limits.** A socket counts as a request for `VISITOR_REQUESTS_PER_MINUTE`. A piece of more than half a second (Sarvam's own limit) closes the socket.
+- **What waits in memory is bounded.** Audio for Sarvam: past a second of it waiting to go out, the server stops reading the phone until Sarvam has taken it, so a phone sending a minute again at once waits its turn instead of filling the server. If none of what waits goes out for 3 seconds, the connection has stalled without closing and the session ends with `stt_unreachable`. That is looked at four times a second on its own timer, so it is noticed even when no more audio comes. Words for the phone: past 256 KB of them waiting, the phone has stopped reading and is let go.
+- **What Sarvam sends is checked.** Only an object that is a partial or a final as Sarvam describes them goes on: a whole-number `utterance_idx` and text. A final's times must be numbers within the audio that socket has sent, and its language a code like `hi-IN`; one that is not is left out. Anything else, `null` included, is dropped.
 - Nothing said is kept or logged.
 
 ## Measured
@@ -90,18 +106,41 @@ Each other failure is covered by a test with a stand-in for Sarvam on the same m
 
 | What | What happens |
 | --- | --- |
-| No Sarvam key, the speech budget used up, or too many sockets | The phone is told `key_not_set`, `limit_reached` or `too_fast` with `retry: false`, and `onError` hands back what it recorded: the app goes on with the clip path, which itself falls back to the server's own model. |
+| No Sarvam key, the speech budget used up, too many sockets in a minute, too many open for this phone or for everyone | The phone is told `key_not_set`, `limit_reached`, `too_fast`, `too_many` or `busy` with `retry: false`, and `onError` hands back what it recorded: the app goes on with the clip path, which itself falls back to the server's own model. |
+| A session reaches `LIVE_SESSION_MINUTES` | `session_over`, `retry: true`: the phone opens a new socket and sends again the audio no final covered. |
 | Sarvam refuses the request: a bad key, a parameter, an account over its rate or out of credit (close codes 1003 and 4000) | `stt_failed`, `retry: false`, the same way. |
 | Sarvam drops the connection or ends its session unexpectedly (1011, a network break) | `stt_unreachable`, `retry: true`: the phone opens the socket again after half a second, sends again the audio no final covered, and the words come. Utterance numbers carry on. |
 | The phone's own connection drops, as on a change of network | The same: opened once more, audio sent again. |
-| A connection dies without closing, as a phone's can | 3 seconds of audio piling up unsent counts as a drop, on the phone and on the server. |
+| A connection dies without closing, as a phone's can | 3 seconds of audio piling up unsent counts as a drop on the phone. On the server, audio for Sarvam that has not gone down for 3 seconds does, looked at on a timer, so it is noticed even when no more audio comes. |
+| The phone stops reading what the server sends | Past 256 KB of words waiting, the server lets it go. |
+| Sarvam sends something that is not an event as it describes them (`null`, a list, a final with times outside the audio) | Dropped, or the bad part left out; the server keeps running. |
+| A request to the server with an address that cannot be read | Turned away; the server keeps running. Before this was fixed, one such request stopped the whole server. |
 | The socket drops again before any final has come | `onError`, with the speech no final covered as WAV clips of at most 25 seconds. The allowance of one more try comes back only with a final, so a socket that keeps opening and dropping cannot pay for the same audio again and again. |
-| The phone sleeps or the screen locks mid-visit | Nothing arrives for 20 seconds, so the server lets it go as idle; Sarvam's socket is usually dead by then. On waking the phone opens a new one and sends again the audio no final covered (up to 2 minutes). Seen in run H's first try. Phase 2 should stop and restart live words when the app goes out of sight, as the clip path does through `micLost`. |
+| The phone sleeps or the screen locks mid-visit | Nothing arrives for 20 seconds, so the server lets it go as idle; Sarvam's socket is usually dead by then. On waking the phone opens a new one and sends again the audio no final covered (up to 5 minutes). Seen in run H's first try. Phase 2 should stop and restart live words when the app goes out of sight, as the clip path does through `micLost`. |
 | Nothing is sent for 20 seconds (the browser's audio suspended, the screen locked) | `idle`: opened once more, then given up. Silence is not handed back. |
 | Sarvam says its session is over but leaves its socket open (it did, every time) | The server closes it. |
 | A weak uplink, under 256 kbit/s | The audio piles up and counts as a stalled connection, so the app falls back to clips. |
-| A proxy in front of the server that rewrites the `Host` header, or does not pass WebSocket upgrades | Every live socket is refused, and the app falls back to clips. Caddy does neither by default. |
-| No final for 2 minutes | The oldest kept audio is let go, so a phone cannot fill up. Not seen. |
+| A proxy in front of the server that does not pass WebSocket upgrades, or the scheme and host the page was loaded from | Every live socket is refused, and the app falls back to clips. Caddy passes both by default (below). |
+| Caddy's settings are reloaded | Caddy closes every open WebSocket at once by default. Each phone opens its socket again and sends again the audio no final covered. `stream_close_delay` avoids it (below). |
+| No final for 5 minutes | Nothing is let go: the session ends with `no_words` and hands every sample back for the clip path. |
+
+## Behind Caddy
+
+Caddy's `reverse_proxy` needs nothing added for live words. From Caddy's documentation (`reverse_proxy`, read 12 December 2026):
+
+- **WebSocket upgrades** are proxied by default: Caddy performs the upgrade request, then passes the connection through both ways.
+- **Headers**: Caddy passes on the incoming `Host` unchanged, and sets `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, ignoring any the visitor sent. With this server's `trust proxy` of 1, Express then reads the visitor's address and the page's scheme and host from them, which is what the origin check and the budgets use. If something else stands in front of Caddy (a CDN), Caddy's `trusted_proxies` and this server's `trust proxy` both have to change.
+- **Timeouts**: `stream_timeout`, which closes a WebSocket after a set time, is off by default. If it is set, keep it above `LIVE_SESSION_MINUTES` (30 minutes), or sessions are cut sooner; the phone opens a new one each time, which is safe but costs a reconnection. On a reload of its settings Caddy closes every WebSocket at once (`stream_close_delay`, off by default). The phones reconnect without losing speech, but all at once. To spare that, give live sockets time to end by themselves:
+
+```
+ginti.example.in {
+	reverse_proxy localhost:8080 {
+		stream_close_delay 5m
+	}
+}
+```
+
+The server itself closes a live socket after `LIVE_SESSION_MINUTES`, after 20 seconds without audio, and when a phone or Sarvam stops reading, so no socket outlives a visit.
 
 ## How app.js should use it (phase 2)
 

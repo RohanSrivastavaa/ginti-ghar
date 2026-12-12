@@ -64,10 +64,11 @@ app.get('/api/config', (req, res) => {
   res.json({ llm: hasKey() && !limited.includes('claude'), stt: sarvam || localSpeech, localSpeech, voice: hasVoiceprints(), voiceWords: sarvam && hasVoiceprints(), limited });
 });
 
-// Each time audio goes to Sarvam, it is counted against the speech budget first.
-function chargeSpeech(visitor, seconds) {
+// Each time audio goes to Sarvam, it is counted against the speech budget first. `clips` is how
+// many clips it counts as in the usage log: a piece of live audio (/api/live) is none.
+function chargeSpeech(visitor, seconds, clips = 1) {
   limits.spend('speech', visitor, seconds);
-  tally.add('sarvam', visitor);
+  tally.add('sarvam', visitor, clips);
   tally.add('sarvamSeconds', null, seconds);
 }
 
@@ -474,9 +475,8 @@ function liveWords(phone, visitor, language) {
       tally.add('overBudget', visitor);
       return finish(LIVE.limit);
     }
-    limits.spend('speech', visitor, seconds);
+    chargeSpeech(visitor, seconds, 0);
     liveLimits.spend('speech', visitor, seconds);
-    tally.add('sarvamSeconds', visitor, seconds);
     sarvam.send(JSON.stringify({ event: 'audio_input', audio: data.toString('base64') }));
     sent += seconds;
     if (sarvam.bufferedAmount > LIVE_QUEUE_BYTES) phone.pause();
