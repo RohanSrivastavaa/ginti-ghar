@@ -147,7 +147,9 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
 
   // The instructions are the same for every request, so Claude keeps them ready between requests.
   // They are kept for an hour, not the default five minutes, so the first stretch at the next
-  // household still finds them ready after the walk to its door. See docs/cost.md.
+  // household still finds them ready after the walk to its door. Just after this rolls out, an
+  // entry written for five minutes by the old code can still be read, and each read keeps it
+  // alive, so the hour only applies from the next write. See docs/cost.md.
   const request = {
     model: MODEL,
     max_tokens: 16000,

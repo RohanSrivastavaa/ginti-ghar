@@ -104,7 +104,7 @@ test('the instructions are one block kept by Claude for an hour, the same at eve
   assert.equal(later.speed, first.speed);
 });
 
-test('apart from the cache mark, the request is the one the lab measured', async (t) => {
+test('the request keeps its keys, model, token limit, speed, effort, answer fields and message', async (t) => {
   const parse = t.mock.method(Anthropic.Messages.prototype, 'parse', async () => emptyReply);
   await extractChanges(laterStretch);
   const body = parse.mock.calls[0].arguments[0];
