@@ -12,6 +12,12 @@ When someone in the family answers, how long until the answer is on the sheet, w
 - The phone does not use it yet. That is the next change, in `public/app.js` (below).
 - From the end of a sentence to its first answer on the sheet: about **4.5 seconds** for a short answer and **7 seconds** for a long one before, about **4 and 5.3 seconds** with streaming (estimates, good network).
 - What is left is mostly Claude's start-up (1.6 to 2.1 seconds, about 1 second of it for the answer format), speech to text (0.4 to 2 seconds), the clip going up twice, and the half-second pause that ends a clip. None of these could be cut without changing what Claude is asked or how the phone records, so each is listed under "Not done" for a decision.
+- **Round 2, the same evening:**
+  - A clip now goes up once, not twice.
+  - The server opens its connections and gets Claude ready as the mic starts.
+  - Those connections now stay open between requests.
+
+  From a clip being ready to its first answer on the sheet, measured: about **0.1 to 0.6 seconds sooner** on a fast network (median 2.38 seconds instead of 2.65 for the first clip of a visit), and **1.5 to 3.5 seconds sooner** on a 1 Mbit/s uplink. Claude's own 1.8 to 2.4 seconds to its first answer is now most of what is left. See "Round 2" below.
 
 ## The clips and stretches
 
@@ -147,15 +153,85 @@ Lean Fable was fastest. Across the 241 stretches where both Fable formats emitte
 
 The finale uses lean Fable fast. Both Fable formats produced five silent errors on the sample, and lean left 1.50 percentage points more fields for the enumerator to ask about. The paired quality intervals still allow lower accuracy or a higher silent-error rate. Sonnet and Haiku filled about 30 percentage points fewer keyed answers than the previous default. The ledger recorded **$45.05** for the six combinations and the lab scorer, within the $60 cap.
 
+## Round 2: one upload, a warm-up, connections kept open
+
+Asked for by the owner on the evening of 12 December, for the finale, with the `undici` package allowed for connections.
+
+### What changed
+
+**One upload: `/api/voiceprint?words=1`.** Before, the phone sent a clip to `/api/voiceprint`, waited for the turns, then sent the same audio again, turn by turn, to `/api/transcribe`. Now the server cuts the turns and sends each one to Sarvam itself, all at once. It returns the words (`text`) and the language Sarvam heard (`language`) with each turn's voiceprint.
+- `/api/config` says `voiceWords: true` when the server can do this: Sarvam key set, speech budget left, voice models installed. Only then does the phone ask for it.
+- Each turn goes to Sarvam as the same WAV file, sample for sample, that the phone would have sent for it: the same 0.15-second padding, the same header, no language named (`piecesOf` in `src/voiceprint.js`). A test compares the bytes. A turn wholly inside the one before it is not sent, as before.
+- In every live run the words came back the same as by the old way.
+- The phone still decides whose voice each turn is, and joins turns by one voice (`joinTurns` now carries their words along).
+- A short turn (under 3 seconds) used to go with the language its voice spoke before. Its words now stand only if Sarvam heard that same language. Otherwise that turn alone goes to `/api/transcribe` with the language, as before (`wordsHeard` in `public/voiceprints.js`).
+- Each turn is counted against the speech budget before it goes. A turn Sarvam fails on, or that the budget has no room for, comes back without words. The phone then sends it to `/api/transcribe`, which still sends it again, keeps the clip or says the budget is used up.
+- `/api/transcribe` and the two-step path are unchanged. They are the fallback, and what an older server or one without Sarvam gets.
+
+**Warm-up: `POST /api/warm`.** When the mic starts for a visit (consent given, mic tapped, or Try it), the phone sends this once and does not wait for it. The server answers at once, then:
+- sends Sarvam a request with no audio. This opens the connection; Sarvam turns the request away and charges nothing.
+- asks Claude for a single token (`max_tokens: 1`) in fast mode, with the same instructions and answer format as a stretch. This opens the connection and reads or writes the same cache entry a stretch reads. It counts as one Claude request against the budgets. It costs about $0.003 when the cache is already written (8 new tokens, 7,762 read, 1 written out).
+
+**Connections kept open.** One `undici` `Agent` (`src/connections.js`) now carries every request to Claude and Sarvam. It keeps an idle connection for 2 minutes instead of Node's 4 seconds.
+- `undici` is the library Node's own `fetch` is built on. It is pinned to version 7, the one inside Node 24, so its `Agent` works with Node's `fetch`.
+- Neither service says how long it keeps an idle connection (no `Keep-Alive` header). Measured:
+  - Claude's side closed one after about 400 seconds; Sarvam's was still open when a 15-minute watch ended.
+  - Both were reused after 5, 15, 45 and 100 seconds idle.
+  - A free request took 231 ms to Sarvam on a new connection and 25 to 91 ms on one kept open; to Claude, 493 ms new and 361 to 445 ms kept open.
+
+### Measured
+
+How: the live services, on this Mac.
+- The server under test ran on the same Mac, with the keys. "Before" is main as it was before this change; "after" is this change.
+- A script stood in for the phone and made the same requests `public/app.js` makes, with the same clips as above.
+- Each visit: the warm-up as the mic opens (after only), 6 seconds for the introduction, then the four clips, each 8 seconds after the last had its answers. 8 seconds is longer than Node's own `fetch` kept a connection.
+- The first clip of each visit went to a server just started, so nothing was open yet ("cold"). The later clips are "warm".
+- The phone's upload was either not held back (a fast network) or held to 1 Mbit/s.
+- Each figure is from the clip being ready to go up to the first answer arriving on the phone. From the end of speech, add the pause that ends a clip (0.5 to 0.6 seconds) and making the WAV (0.05 to 0.2 seconds).
+
+Fast network, seconds, every run:
+
+| Clip | Before | After | Words alone, before | Words alone, after |
+| --- | --- | --- | --- | --- |
+| Short, cold | 2.62, 2.62, 2.65, 2.68, 2.88 | 2.26, 2.32, 2.35, 2.36, 2.40, 2.53, 2.66, 3.65 | 0.59 to 0.90 | 0.35 to 0.57 |
+| Long | 2.76, 2.88 | 2.55, 2.59, 2.81 | 0.78, 0.81 | 0.54 to 0.82 |
+| Number | 2.78, 3.40 | 2.42, 2.47, 2.78 | 0.75, 0.81 | 0.57 to 0.85 |
+| Two voices | 3.28, 3.73 | 3.20, 3.54, 3.55 | 1.06, 1.69 | 1.15 to 1.43 |
+
+1 Mbit/s up, one visit each, seconds:
+
+| Clip | WAV size | Before | After |
+| --- | --- | --- | --- |
+| Short, cold | 125 KB | 4.74 | 3.20 |
+| Long | 345 KB | 8.82 | 5.39 |
+| Number | 405 KB | 9.27 | 5.72 |
+| Two voices | 540 KB | 10.45 | 7.74 |
+
+Notes:
+
+- **One upload is the gain.** On a weak network it saves about the time of one upload: 1.5 to 3.5 seconds here. On a fast one it saves a round trip and the second sending to Sarvam: about 0.1 to 0.3 seconds on the words. No turn had to go up a second time in any run.
+- **Claude did not get visibly faster.** From the words to the first answer took 1.8 to 2.4 seconds before and after, with single slow replies of 2.65, 2.98 and 3.26 seconds. A connection already open saves 0.05 to 0.15 seconds a call, less than that spread.
+- **The warm-up's share.** On the first clip, "after" without the warm-up took 2.65, 2.83, 2.99, 3.01 and 4.17 seconds: no faster than before. Its words came at 0.58 to 1.19 seconds and Claude's first answer 2.0 to 3.0 seconds later. So on the first clip of a visit the warm-up is worth about 0.2 seconds on the words, and probably 0.1 to 0.3 on Claude, though Claude varies too much for 5 runs to show it. It does nothing for later clips, which keep the connections open by themselves.
+- **A cold prompt cache costs little.** Timed directly with the short stretch, on a copy of `src/extract.js` whose instructions began with a fresh line, so no cache entry existed:
+
+  | | Run 1 | Run 2 |
+  | --- | --- | --- |
+  | First answer, writing the cache | 1.98 s | 1.22 s |
+  | First answer, reading it 6 seconds later | 1.97 s | 0.87 s |
+  | First answer after a warm-up had written it | 1.88 s | 1.87 s |
+
+  So a cold cache costs at most about 0.3 seconds, inside the spread between calls. The warm-up is not worth it for the cache alone. It costs nothing extra when the cache is cold: it writes the entry the first stretch would otherwise have written.
+
 ## Not done
 
-Each of these needs a decision, a lab run, or both. On 12 December the coordinator decided: one upload instead of two is the next step after the app streams answers; the answer format stays as it is until the lab can be run; and no new dependency or Node internals for connections.
+Each of these needs a decision, a lab run, or both. On 12 December the coordinator decided: one upload instead of two is the next step after the app streams answers; the answer format stays as it is until the lab can be run; and no new dependency or Node internals for connections. That evening the owner asked for one upload, a warm-up and connections kept open, with `undici` allowed. Those are done (see "Round 2").
 
-- **One upload instead of two (next).** For a clip that is one turn of 3 seconds or more, `/api/voiceprint` could also fetch its words, sending Sarvam the same padded audio the phone would send, so the words would be the same. That saves one upload and one round trip on most clips: about 0.2 to 0.5 seconds on a good network, 1 to 3 seconds on a weak one (estimate). It needs both the server and `public/app.js`. Running the two side by side instead would mean sending Sarvam the whole clip before knowing it is one voice: paid for twice on clips with two voices, and not quite the same audio.
-- **Keeping connections open.** 0.10 to 0.16 seconds a Claude call and 0.15 to 0.26 seconds a Sarvam call (measured from here). Node's built-in `fetch` has no setting for it without the `undici` package (a new dependency) or reaching into Node's internals.
+- **One upload instead of two.** Done in round 2, for every turn, not only clips of one turn. Running the two side by side instead would still mean sending Sarvam the whole clip before knowing it is one voice: paid for twice on clips with two voices, and not quite the same audio.
+- **Keeping connections open.** Done in round 2.
+- **Words from the server's own speech model in the same upload.** When there is no Sarvam key, the server's own model still gets the clip in two steps, as before.
 - **A shorter pause.** Below 500 ms saves at most 0.1 to 0.2 seconds a clip, and cuts more sentences in half. Claude is told to leave a fact that was cut off for the next piece, so such answers would come later, not sooner. Not without replaying visits in the lab.
 - **A smaller message.** Start-up barely depends on its size (above). Little to gain, and it could change answers.
-- **`max_tokens`** is a ceiling and saves no time. **The prompt cache** was already read on every call, and lasts an hour, so warming it at the start of a visit would add nothing.
+- **`max_tokens`** is a ceiling and saves no time. **The prompt cache** was already read on every call, and lasts an hour. Round 2's warm-up writes it at the start of a visit anyway, but a cold cache was measured to cost at most about 0.3 seconds.
 - **A faster model** was not tried.
 
 ## Live calls
@@ -173,3 +249,17 @@ Every call made for this note, with its cost worked out from the token counts th
 | 1 | Sarvam | A made-up key, to see the error format; refused | ₹0 |
 
 In all: **$0.89 of Claude** and **about ₹1 of Sarvam**, against a budget of $3 and ₹10.
+
+Round 2. Sarvam is priced as above. A stretch through the server is priced at $0.061, the average of the 12 stretches above, because the server does not pass Claude's token counts on to the phone. The other Claude costs are worked out from the token counts the API reported.
+
+| Calls | Service | What | Cost |
+| --- | --- | --- | --- |
+| 2 | Claude, fast | The warm-up request on its own, cache already written | $0.007 |
+| 41 | Claude, fast | Stretches through the server: 7 visits of four clips (28) and 13 visits of the first clip only | about $2.50 (estimate) |
+| 9 | Claude, fast | Warm-ups through the server | about $0.03 |
+| 6 + 2 | Claude, fast | The cold cache check: 6 stretches and 2 warm-ups, 4 of them writing a fresh 1-hour cache entry of 7,778 tokens | about $1.36 |
+| 11 | Claude | The free models endpoint, for connection timings | $0 |
+| 48 | Sarvam | The turns of those 20 visits, before and after: 360 seconds of audio | about ₹3.00 |
+| 16 | Sarvam | A request with no audio, turned away, for connection timings and warm-ups | ₹0 |
+
+Round 2 in all: **about $3.9 of Claude** and **about ₹3 of Sarvam**, against a Sarvam cap of ₹30.
