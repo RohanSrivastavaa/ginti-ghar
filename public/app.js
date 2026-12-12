@@ -6,7 +6,7 @@ import { SHOWCASE_HOUSE, SHOWCASE_ENUMERATOR, showcaseVisit, checkStretch } from
 import { recognise, labelOf, voiceOf, nameVoices, joinTurns, mainVoice, recorderType, sendAgain, retryDelay, splitText, fitting, typedNumber, jsonLines, addAnswer } from './voiceprints.js';
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
-import { addQuickPreview, streamPreview, settlePreview, applyPreview } from './quick.js';
+import { addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from './quick.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -1073,6 +1073,8 @@ function drawPreviewSoon() {
 // 'enumerator' or 'family…' when whose voice it is was recognised, and `visit` is true
 // when that label holds for the whole visit (voiceprints) and not just this clip.
 // `faint` is true when the clip they came from was hard to hear.
+let quickLineCount = 0;
+
 function understand(said, faint) {
   if (state.household.showcase) return; // nothing said or typed goes into the sample household, or on to Claude
   // While the phone asks the questions itself, everything the mic hears is the family.
@@ -1083,6 +1085,7 @@ function understand(said, faint) {
     // A piece longer than a request can carry, such as a long paste, becomes several lines.
     for (const clean of splitText(text)) {
       const line = heard(clean, voice && (voice === 'enumerator' ? 'Enumerator' : 'Family'));
+      line.id = (quickLineCount += 1);
       line.voice = voice;
       line.visit = visit; // its voice label holds for the whole visit
       line.name = visit ? voiceOf(state.voices, voice)?.name : undefined;
@@ -1103,7 +1106,7 @@ function understand(said, faint) {
     state.preview = addQuickPreview({
       preview: state.preview,
       line: lines[i],
-      person: voiceOf(state.voices, lines[i].voice)?.person,
+      person: lines[i].visit ? voiceOf(state.voices, lines[i].voice)?.person : undefined,
       before: state.lines.slice(0, beforeCount + i),
       persons: state.persons,
       sources: state.sources,
@@ -1115,10 +1118,18 @@ function understand(said, faint) {
     drawTranscript();
     render();
     notice(t(state.config.limited?.includes('claude') ? 'limitClaude' : 'noClaudeTyped'));
-    return;
+    return lines;
   }
+  const queued = state.filling || Boolean(state.backoff?.timer);
   state.waiting.push(...lines);
   fill();
+  // Queued or backed-off speech returns from fill() early without rendering, so schedule a redraw
+  // for any quick answers added to state.preview.
+  if (queued && state.preview) {
+    $('sheet').hidden = !state.persons.length && !state.lines.length;
+    drawPreviewSoon();
+  }
+  return lines;
 }
 
 // The voices of a clip have arrived. If its words are still waiting for Claude, they
@@ -1623,8 +1634,8 @@ async function fillHeld() {
   let stuck = false;
   try {
     for (const item of (await heldClips()).filter((clip) => clip.home === home)) {
-      const before = state.lines.length;
       let said = [];
+      let replayed = [];
       try {
         said = await transcribe(new Blob([item.bytes], { type: item.type }), item.first);
       } catch (error) {
@@ -1632,17 +1643,33 @@ async function fillHeld() {
         if (error.limit) limitReached('speech'); // the clips wait on the phone for another day
       }
       if (!stuck && state.household.id === home) {
-        understand(said, item.faint);
+        replayed = understand(said, item.faint) || [];
         await idle(() => state.filling);
       }
       if (state.household.id !== home) return; // the enumerator opened another household: the rest waits
-      if (stuck || state.waiting.length) {
-        // Not read into the sheet: take its words back out, and leave the clip for next time.
+      const replayedIds = new Set(replayed.map((line) => line.id).filter(Boolean));
+      const replayedClips = new Set(replayed.map((line) => line.clip).filter(Boolean));
+      const pendingReplay = state.waiting.some((line) => replayed.includes(line) || replayedIds.has(line.id) || (line.clip && replayedClips.has(line.clip)));
+      if (stuck || pendingReplay) {
+        // Not read into the sheet: take only this clip's words back out and rebuild its preview.
         stuck = true;
-        state.waiting = [];
-        clearTimeout(state.backoff?.timer); // the clip is sent again later instead
-        state.backoff = null;
-        state.lines.splice(before);
+        const rolled = rollbackHeld({
+          lines: state.lines,
+          waiting: state.waiting,
+          preview: state.preview,
+          replayed,
+          persons: state.persons,
+          sources: state.sources,
+          llm: state.config.llm,
+          personOf: (line) => (line.visit ? voiceOf(state.voices, line.voice)?.person : undefined),
+        });
+        state.lines = rolled.lines;
+        state.waiting = rolled.waiting;
+        state.preview = rolled.preview;
+        if (!state.waiting.length) {
+          clearTimeout(state.backoff?.timer); // the clip is sent again later instead
+          state.backoff = null;
+        }
         drawTranscript();
         break;
       }

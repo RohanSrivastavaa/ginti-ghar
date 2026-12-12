@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { ENUMS, needsReview, quoteFound } from '../public/schema.js';
-import { quickAnswers, roman, addQuickPreview, streamPreview, settlePreview, applyPreview } from '../public/quick.js';
+import { splitText } from '../public/voiceprints.js';
+import { quickAnswers, roman, addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from '../public/quick.js';
 import { scoreVisit } from '../lab/quickscore.js';
 
 function ask(line, before = [], persons = []) {
@@ -268,8 +271,8 @@ test('existing answers on the sheet are never overwritten', () => {
 test('provisional quick preview respects clears and hand edits, keeps faint unsure, and yields to Claude', () => {
   const persons = [{ id: 'p1', name: 'Ramesh Sharma', cleared: ['age'] }];
   const sources = { p1: { sex: { byHand: true } } };
-  const l1 = { voice: 'family 2', text: 'Mera naam Sunita Sharma hai.' };
-  const l2 = { voice: 'family 2', text: 'Main 28 saal ki hoon.' };
+  const l1 = { voice: 'family 2', visit: true, text: 'Mera naam Sunita Sharma hai.' };
+  const l2 = { voice: 'family 2', visit: true, text: 'Main 28 saal ki hoon.' };
   const l3 = { voice: 'family', text: 'Ramesh Sharma 35 saal ke hain.' };
 
   let preview = addQuickPreview({ preview: null, line: l1, before: [], persons, sources });
@@ -317,4 +320,150 @@ test('provisional quick preview respects clears and hand edits, keeps faint unsu
   assert.equal(queued[0].age, '28');
   assert.equal(settlePreview(streamed, { waiting: [], llm: true }), null);
   assert.equal(settlePreview(full, { waiting: [], llm: false }).length, 2);
+});
+
+test('fillHeld rollback drops only the failed clip lines and rebuilds preview so retries take revised values', () => {
+  const c1 = { id: 1, voice: 'family 2', visit: true, text: 'Mera naam Kavya Verma hai.' };
+  const c2 = { id: 2, voice: 'family 2', visit: true, text: 'Main 35 saal ki hoon.' };
+  const typed = { id: 3, voice: 'family', visit: false, text: 'Mera naam Mohan Lal hai.' };
+
+  let preview = addQuickPreview({ preview: null, line: c1, before: [] });
+  preview = addQuickPreview({ preview, line: c2, before: [c1] });
+  preview = addQuickPreview({ preview, line: typed, before: [c1, c2] });
+
+  const rolled = rollbackHeld({
+    lines: [c1, c2, typed],
+    waiting: [c1, c2, typed],
+    preview,
+    replayed: [c1, c2],
+    persons: [],
+    sources: {},
+    llm: true,
+  });
+
+  // Unrelated typed line and its quick card survive; replayed clip lines and stale 35 age are gone.
+  assert.deepEqual(rolled.lines, [typed]);
+  assert.deepEqual(rolled.waiting, [typed]);
+  const keptSheet = applyPreview([], rolled.preview, {});
+  assert.equal(keptSheet.persons.length, 1);
+  assert.equal(keptSheet.persons[0].name, 'Mohan Lal');
+
+  // Retrying the clip with a revised transcription (36 instead of 35) is not blocked by stale state.
+  const retry1 = { id: 4, voice: 'family 2', visit: true, text: 'Mera naam Kavya Verma hai.' };
+  const retry2 = { id: 5, voice: 'family 2', visit: true, text: 'Main 36 saal ki hoon.' };
+  let retried = addQuickPreview({ preview: rolled.preview, line: retry1, before: [typed] });
+  retried = addQuickPreview({ preview: retried, line: retry2, before: [typed, retry1] });
+  const retriedSheet = applyPreview([], retried, {});
+  const kavya = retriedSheet.persons.find((p) => p.name === 'Kavya Verma');
+  assert.equal(kavya.age, '36');
+});
+
+test('generic and clip-local family labels do not write ages onto the previous speaker', () => {
+  const generic1 = { voice: 'family', visit: false, text: 'Mera naam Sunita Devi hai.' };
+  const generic2 = { voice: 'family', visit: false, text: 'Main 40 saal ka hoon.' };
+  let preview = addQuickPreview({ preview: null, line: generic1, before: [] });
+  preview = addQuickPreview({ preview, line: generic2, before: [generic1] });
+  const genericSheet = applyPreview([], preview, {});
+  assert.equal(genericSheet.persons.find((p) => p.name === 'Sunita Devi')?.age, undefined);
+
+  // Even a numbered label from a single clip (visit: false) stays local and does not link across turns.
+  const clipLocal1 = { voice: 'family 2', visit: false, text: 'Mera naam Sunita Devi hai.' };
+  const clipLocal2 = { voice: 'family 2', visit: false, text: 'Main 40 saal ka hoon.' };
+  let clipPreview = addQuickPreview({ preview: null, line: clipLocal1, before: [] });
+  clipPreview = addQuickPreview({ preview: clipPreview, line: clipLocal2, before: [clipLocal1] });
+  const clipSheet = applyPreview([], clipPreview, {});
+  assert.equal(clipSheet.persons.find((p) => p.name === 'Sunita Devi')?.age, undefined);
+});
+
+test('applyPreview holds ambiguous or incoming streamed cards and never revives a superseded quick name', () => {
+  const persons = [{ id: 'p1', name: 'Ramesh Sharma' }];
+  const s1 = { voice: 'family 2', visit: true, text: 'Mera naam Sunita Sharma hai.' };
+  const s2 = { voice: 'family 2', visit: true, text: 'Main 28 saal ki hoon.' };
+  let preview = addQuickPreview({ preview: null, line: s1, before: [], persons });
+  preview = addQuickPreview({ preview, line: s2, before: [s1], persons });
+
+  // Streamed member without a name yet holds unattached quick card so p2 is not duplicated.
+  const unnamedStream = streamPreview(preview, [{ id: 'p2', age: '29' }]);
+  const duringUnnamed = applyPreview(persons, unnamedStream, {});
+  assert.equal(duringUnnamed.persons.length, 2);
+  assert.equal(duringUnnamed.persons.some((p) => p.name === 'Sunita Sharma'), false);
+
+  // Partial/overlapping streamed name holds unattached quick card instead of creating a second card.
+  const overlappingStream = streamPreview(preview, [{ id: 'p2', name: 'Sunita', age: '29' }]);
+  const duringOverlap = applyPreview(persons, overlappingStream, {});
+  assert.equal(duringOverlap.persons.length, 2);
+  assert.equal(duringOverlap.persons.some((p) => p.name === 'Sunita Sharma'), false);
+
+  // Once resolved with an exact unique name, the queued quick age applies to p2.
+  const resolvedStream = streamPreview(preview, [{ id: 'p2', name: 'Sunita Sharma' }]);
+  const duringResolved = applyPreview(persons, resolvedStream, {});
+  assert.equal(duringResolved.persons.length, 2);
+  assert.equal(duringResolved.persons.find((p) => p.id === 'p2').age, '28');
+
+  // If s1 settles without creating Sunita Sharma (e.g. corrected or visitor), queued s2 (age only) must not revive her.
+  const settledOnlyAge = settlePreview(preview, { waiting: [s2], llm: true });
+  const afterSettled = applyPreview(persons, settledOnlyAge, {});
+  assert.equal(afterSettled.persons.length, 1);
+  assert.equal(afterSettled.persons.some((p) => p.name === 'Sunita Sharma'), false);
+
+  // Duplicate names on the sheet are held as ambiguous rather than picked arbitrarily.
+  const dupPersons = [{ id: 'p1', name: 'Ramesh Sharma' }, { id: 'p2', name: 'Ramesh Sharma' }];
+  const dupLine = { voice: 'family', text: 'Ramesh Sharma 35 saal ke hain.' };
+  const dupPreview = addQuickPreview({ preview: null, line: dupLine, before: [], persons: dupPersons });
+  const dupApplied = applyPreview(dupPersons, dupPreview, {});
+  assert.equal(dupApplied.persons[0].age, undefined);
+  assert.equal(dupApplied.persons[1].age, undefined);
+});
+
+test('queued or backed-off speech schedules a preview redraw immediately after quick answers are added', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = src.indexOf('let quickLineCount = 0;');
+  const end = src.indexOf('// The voices of a clip have arrived.');
+  const understandSrc = src.slice(start, end);
+  let redraws = 0;
+  let fills = 0;
+  const sheetEl = { hidden: true };
+  const state = {
+    household: { showcase: false },
+    guide: null,
+    lines: [],
+    voices: [],
+    persons: [],
+    sources: {},
+    preview: null,
+    config: { llm: true },
+    waiting: [],
+    filling: true,
+    backoff: null,
+  };
+  const ctx = {
+    state,
+    clipCount: 0,
+    splitText,
+    heard: (text, who) => { const line = { who, text }; state.lines.push(line); return line; },
+    voiceOf: () => undefined,
+    confirmVoices: () => {},
+    addQuickPreview,
+    drawTranscript: () => {},
+    render: () => {},
+    notice: () => {},
+    t: (k) => k,
+    $: (id) => (id === 'sheet' ? sheetEl : {}),
+    drawPreviewSoon: () => { redraws += 1; },
+    fill: () => { fills += 1; },
+  };
+  vm.runInNewContext(`${understandSrc}\nthis.understand = understand;`, ctx);
+
+  // While a previous Claude call is in flight (state.filling = true), adding a quick row redraws at once.
+  ctx.understand([{ text: 'Mera naam Ramesh Sharma hai.', voice: 'family' }]);
+  assert.equal(fills, 1);
+  assert.equal(redraws, 1);
+  assert.equal(sheetEl.hidden, false);
+
+  // While backed off offline (state.backoff.timer armed), adding another quick row redraws at once too.
+  state.filling = false;
+  state.backoff = { timer: 123 };
+  ctx.understand([{ text: 'Main 35 saal ka hoon.', voice: 'family' }]);
+  assert.equal(fills, 2);
+  assert.equal(redraws, 2);
 });
