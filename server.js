@@ -4,6 +4,7 @@ import express from 'express';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
 import { extractChanges, describeError, hasKey, warmUp } from './src/extract.js';
 import { transcribeWithVoices } from './src/voices.js';
 import { hasVoiceprints, turnsOf, piecesForWords } from './src/voiceprint.js';
@@ -24,7 +25,7 @@ const LIMIT_REACHED = { error: 'limit_reached', message: 'Today\'s limit for liv
 // work, set by VISITOR_REQUESTS_PER_MINUTE (unset: no limit). A real visit sends a clip every
 // few seconds at most, so a limit of 40 never touches one.
 const PER_MINUTE = Math.max(0, Number(process.env.VISITOR_REQUESTS_PER_MINUTE) || 0);
-const rate = { voiceprint: createRate(PER_MINUTE), transcribe: createRate(PER_MINUTE), extract: createRate(PER_MINUTE), warm: createRate(PER_MINUTE) };
+const rate = { voiceprint: createRate(PER_MINUTE), transcribe: createRate(PER_MINUTE), extract: createRate(PER_MINUTE), warm: createRate(PER_MINUTE), live: createRate(PER_MINUTE) };
 // A visit needs one warm-up, so each visitor gets at most one a minute, whatever the phone sends.
 const warmedLately = createRate(1);
 const TOO_FAST = { error: 'too_fast', message: 'Too many requests at once. Wait a moment and try again.' };
@@ -258,7 +259,162 @@ async function streamChanges(stretch, res, gone) {
   res.end();
 }
 
-app.listen(PORT, () => {
+// Live words while people talk, for the app opened with ?stt=live (see docs/live.md). The phone
+// opens a WebSocket at /api/live and, once told { event: 'ready' }, sends its microphone as it
+// records: binary pieces of about 100 ms, 16 kHz, 16-bit, one channel. Each piece is counted
+// against the speech budget and passed on to Sarvam's real-time speech to text, so the key stays
+// here. What Sarvam hears comes back as { event: 'partial', utterance, text } while someone talks
+// and { event: 'final', utterance, text, language, start, end } once they stop, `start` and `end`
+// being where in this socket's audio the final lies, in seconds. The phone ends with { event: 'end' }:
+// the last words come, then the socket closes. A failure is { event: 'error', error, message,
+// retry } before the close; `retry` false means opening the socket again cannot help.
+// Nothing said is kept or logged.
+const LIVE_URL = 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
+const LIVE_LANGUAGES = new Set(['en-IN', 'hi-IN', 'bn-IN', 'kn-IN', 'ml-IN', 'mr-IN', 'or-IN', 'pa-IN', 'ta-IN', 'te-IN', 'gu-IN', 'as-IN', 'ur-IN', 'ne-IN', 'kok-IN', 'ks-IN', 'sd-IN', 'sa-IN', 'sat-IN', 'mni-IN', 'brx-IN', 'mai-IN', 'doi-IN']);
+const LIVE_BYTES_PER_SECOND = 16000 * 2;
+const LIVE_IDLE_MS = Number(process.env.LIVE_IDLE_MS) || 20000; // a phone that sends no audio this long is let go, well before Sarvam's own 60 seconds
+const LIVE_OPEN_MS = 10000; // Sarvam not open by then counts as unreachable
+const LIVE_END_MS = 5000;   // after the phone's { event: 'end' }, the longest wait for the last words
+// A second of audio, as base64, not yet gone out to Sarvam for 3 seconds: the connection has
+// stalled without closing. The audio a phone sends again all at once when it reconnects piles up
+// too, but only for a moment, so time is what tells them apart.
+const LIVE_STALL_BYTES = LIVE_BYTES_PER_SECOND * 4 / 3;
+const LIVE_STALL_MS = 3000;
+// Sarvam's reasons that opening the socket again cannot fix. It closes with 1003 for a bad key
+// and for an account over its rate or out of credit, and with 4000 for a request it will not take.
+const LIVE_FATAL = new Set(['invalid_subscription_key', 'invalid_request', 'invalid_model']);
+const LIVE = {
+  keyNotSet: { error: 'key_not_set', message: 'Sarvam key not set.', retry: false },
+  limit: { ...LIMIT_REACHED, retry: false },
+  tooFast: { ...TOO_FAST, retry: false },
+  failed: { error: 'stt_failed', message: 'Speech recognition failed.', retry: false },
+  unreachable: { error: 'stt_unreachable', message: 'Could not reach speech recognition.', retry: true },
+  idle: { error: 'idle', message: 'No audio arrived for a while.', retry: true },
+};
+// Sarvam takes at most half a second of audio in one piece; a bigger one closes the phone's socket.
+const live = new WebSocketServer({ noServer: true, maxPayload: LIVE_BYTES_PER_SECOND / 2 });
+
+function liveWords(phone, visitor, language) {
+  let sarvam = null;
+  let ending = false;
+  let failure = null; // the code of a fatal error Sarvam sent before closing
+  let piledSince = null; // since when audio for Sarvam has piled up unsent, while it still has
+  let opening;
+  let idle;
+  const tell = (message) => phone.readyState === phone.OPEN && phone.send(JSON.stringify(message));
+  // Closes both sockets, first telling the phone why when something went wrong.
+  const finish = (why) => {
+    clearTimeout(opening);
+    clearTimeout(idle);
+    if (why) tell({ event: 'error', ...why });
+    phone.close(1000);
+    if (sarvam && sarvam.readyState < WebSocket.CLOSING) sarvam.close(1000);
+  };
+  const waitForAudio = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => finish(LIVE.idle), LIVE_IDLE_MS);
+  };
+  // Sarvam's session is over: after the phone's 'end' that is the plan, otherwise it went wrong.
+  const sarvamGone = (code) => {
+    if (ending && !failure) return finish();
+    finish(LIVE_FATAL.has(failure) || code === 1003 || code === 4000 ? LIVE.failed : LIVE.unreachable);
+  };
+  phone.on('error', () => {}); // a piece too big or a broken connection: 'close' follows
+  phone.on('close', () => finish());
+  if (!SARVAM_KEY) return finish(LIVE.keyNotSet);
+  if (!rate.live.allows(visitor)) {
+    tally.add('tooFast', visitor);
+    return finish(LIVE.tooFast);
+  }
+  if (!limits.allows('speech', visitor)) {
+    tally.add('overBudget', visitor);
+    return finish(LIVE.limit);
+  }
+
+  // As the clip path asks: words in the script they were said in, English words in English.
+  // Partials come sooner with `fast` than `balanced`, and a final comes after half a second of
+  // quiet, the pause that ends a clip in app.js, not Sarvam's usual second (see docs/live.md).
+  const query = new URLSearchParams({
+    language_code: LIVE_LANGUAGES.has(language) ? language : 'auto',
+    model: 'saaras:v4',
+    mode: 'codemix',
+    stream_type: 'fast',
+    silence_duration_ms: '500',
+    return_timestamps: 'true', // gives `end`, so the phone knows which of its audio a final covers
+    sample_rate: '16000',
+    encoding: 'linear16',
+  });
+  sarvam = new WebSocket(`${LIVE_URL}?${query}`, { headers: { 'api-subscription-key': SARVAM_KEY } });
+  opening = setTimeout(() => finish(LIVE.unreachable), LIVE_OPEN_MS);
+  waitForAudio();
+  sarvam.addEventListener('open', () => {
+    clearTimeout(opening);
+    tell({ event: 'ready' });
+  });
+  sarvam.addEventListener('message', ({ data }) => {
+    let heard;
+    try {
+      heard = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (heard.event === 'transcript.partial') tell({ event: 'partial', utterance: heard.utterance_idx, text: heard.text });
+    if (heard.event === 'transcript.final') tell({ event: 'final', utterance: heard.utterance_idx, text: heard.text, language: heard.language || null, start: heard.start_s == null ? null : Number(heard.start_s), end: Number(heard.end_s) || null });
+    if (heard.event === 'error' && heard.is_fatal) failure = heard.code;
+    // Sarvam says its session is over but leaves the socket open, so it is closed here.
+    if (heard.event === 'session.end') sarvamGone();
+  });
+  sarvam.addEventListener('error', () => {}); // 'close' follows
+  sarvam.addEventListener('close', ({ code }) => sarvamGone(code));
+
+  phone.on('message', (data, binary) => {
+    if (!binary) {
+      let said;
+      try {
+        said = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (said?.event !== 'end' || ending) return;
+      ending = true;
+      if (sarvam.readyState !== WebSocket.OPEN) return finish();
+      sarvam.send(JSON.stringify({ event: 'end' }));
+      clearTimeout(idle);
+      idle = setTimeout(() => finish(), LIVE_END_MS);
+      return;
+    }
+    if (ending || sarvam.readyState !== WebSocket.OPEN) return; // the phone sends audio only after 'ready'
+    const seconds = data.length / LIVE_BYTES_PER_SECOND;
+    if (!limits.fits('speech', visitor, seconds)) {
+      tally.add('overBudget', visitor);
+      return finish(LIVE.limit);
+    }
+    limits.spend('speech', visitor, seconds);
+    tally.add('sarvamSeconds', visitor, seconds);
+    sarvam.send(JSON.stringify({ event: 'audio_input', audio: data.toString('base64') }));
+    if (sarvam.bufferedAmount <= LIVE_STALL_BYTES) piledSince = null;
+    else if (Date.now() - (piledSince ??= Date.now()) > LIVE_STALL_MS) return finish(LIVE.unreachable);
+    waitForAudio();
+  });
+}
+
+const server = app.listen(PORT, () => {
   console.log(`Ginti Ghar is running on http://localhost:${PORT}`);
   console.log(`Claude key: ${hasKey() ? 'set' : 'not set'} | Sarvam key: ${SARVAM_KEY ? 'set' : 'not set'} | Voiceprints: ${hasVoiceprints() ? 'on' : 'off'} | Own speech model: ${hasLocalSpeech() ? 'on' : 'off'}`);
+});
+// Only /api/live speaks WebSocket, and only to pages from this server: another site cannot
+// spend this copy's speech budget through its visitors' browsers. The request is made Express's
+// own, so the visitor's address is worked out exactly as for every other request.
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://localhost');
+  const origin = req.headers.origin;
+  let sameSite = true;
+  try {
+    if (origin) sameSite = new URL(origin).host === req.headers.host;
+  } catch {
+    sameSite = false;
+  }
+  if (url.pathname !== '/api/live' || !sameSite) return socket.destroy();
+  Object.setPrototypeOf(req, app.request);
+  live.handleUpgrade(req, socket, head, (phone) => liveWords(phone, req.ip, url.searchParams.get('language')));
 });
