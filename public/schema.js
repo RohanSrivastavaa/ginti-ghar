@@ -125,20 +125,119 @@ export function looksWrong(field, value) {
 // A language model can produce a digit nobody said. So a number is only trusted when
 // its digits can be found, in order and together, in what was heard. Speech to text
 // usually writes spoken digits as digits ("mobile 9876543210"). When it writes them as
-// words, in Hindi or English, one digit at a time, these are read as digits too.
+// words, in Hindi, Punjabi or English, one digit at a time, these are read as digits too.
 const DIGIT_WORDS = [
-  ['zero', 'oh', 'shunya', 'शून्य', 'ज़ीरो', 'जीरो', 'सिफ़र', 'सिफर'],
-  ['one', 'ek', 'एक', 'वन'],
-  ['two', 'do', 'दो', 'टू'],
-  ['three', 'teen', 'तीन', 'थ्री'],
-  ['four', 'char', 'chaar', 'चार', 'फ़ोर', 'फोर'],
-  ['five', 'paanch', 'panch', 'पाँच', 'पांच', 'फ़ाइव', 'फाइव'],
-  ['six', 'chhah', 'chhe', 'छह', 'छः', 'छे', 'सिक्स'],
-  ['seven', 'saat', 'सात', 'सेवन'],
-  ['eight', 'aath', 'आठ', 'एट'],
-  ['nine', 'nau', 'नौ', 'नाइन'],
+  ['zero', 'oh', 'shunya', 'शून्य', 'ज़ीरो', 'जीरो', 'सिफ़र', 'सिफर', 'ਸਿਫ਼ਰ', 'ਸਿਫਰ', 'ਜ਼ੀਰੋ', 'ਜੀਰੋ'],
+  ['one', 'ek', 'एक', 'वन', 'ਇੱਕ', 'ਇਕ'],
+  ['two', 'do', 'दो', 'टू', 'ਦੋ'],
+  ['three', 'teen', 'तीन', 'थ्री', 'ਤਿੰਨ'],
+  ['four', 'char', 'chaar', 'चार', 'फ़ोर', 'फोर', 'ਚਾਰ'],
+  ['five', 'paanch', 'panch', 'पाँच', 'पांच', 'फ़ाइव', 'फाइव', 'ਪੰਜ'],
+  ['six', 'chhah', 'chhe', 'छह', 'छः', 'छे', 'सिक्स', 'ਛੇ'],
+  ['seven', 'saat', 'सात', 'सेवन', 'ਸੱਤ'],
+  ['eight', 'aath', 'आठ', 'एट', 'ਅੱਠ', 'ਅਠ'],
+  ['nine', 'nau', 'नौ', 'नाइन', 'ਨੌਂ', 'ਨੌ'],
 ];
-const DIGIT_OF = new Map(DIGIT_WORDS.flatMap((words, digit) => words.map((word) => [word, String(digit)])));
+// Hindi has one word for every number from 10 to 99, and a mobile number is often said
+// in pairs that way: "अठानवे छिहत्तर ..." is 98 76 ... Each of these words is two digits.
+// Speech to text spells many of them more than one way, so the common spellings are listed.
+// Some Roman spellings are left out because they are also everyday words: "saath" (60) is
+// "with", "bara" (12) is "big" and "tera" (13) is "your".
+const PAIR_WORDS = {
+  10: ['दस', 'das'],
+  11: ['ग्यारह', 'ग्यारा', 'gyarah', 'gyaarah', 'gyara'],
+  12: ['बारह', 'barah', 'baarah'],
+  13: ['तेरह', 'terah'],
+  14: ['चौदह', 'chaudah'],
+  15: ['पंद्रह', 'पन्द्रह', 'pandrah', 'pandra'],
+  16: ['सोलह', 'solah', 'sola'],
+  17: ['सत्रह', 'सत्तरह', 'satrah', 'satra'],
+  18: ['अठारह', 'अट्ठारह', 'atharah', 'attharah', 'athara'],
+  19: ['उन्नीस', 'unnis', 'unnees', 'unees'],
+  20: ['बीस', 'bees'],
+  21: ['इक्कीस', 'ikkis', 'ikkees'],
+  22: ['बाईस', 'बाइस', 'bais', 'baees', 'baais'],
+  23: ['तेईस', 'तेइस', 'teis', 'teyis'],
+  24: ['चौबीस', 'chaubis', 'chaubees'],
+  25: ['पच्चीस', 'पचीस', 'pachchis', 'pachis', 'pachchees', 'pachees'],
+  26: ['छब्बीस', 'chhabbis', 'chabbis', 'chhabbees'],
+  27: ['सत्ताईस', 'सत्ताइस', 'sattais', 'sattaees', 'sattaais'],
+  28: ['अट्ठाईस', 'अठाईस', 'अट्ठाइस', 'atthais', 'athais', 'atthaees'],
+  29: ['उनतीस', 'उन्तीस', 'untis', 'untees'],
+  30: ['तीस', 'tees'],
+  31: ['इकतीस', 'इकत्तीस', 'iktis', 'iktees', 'ikattis'],
+  32: ['बत्तीस', 'battis', 'battees'],
+  33: ['तैंतीस', 'तेंतीस', 'तैतीस', 'taintis', 'tentis', 'tetis', 'taintees'],
+  34: ['चौंतीस', 'चौतीस', 'chauntis', 'chautis', 'chauntees', 'chautees'],
+  35: ['पैंतीस', 'पैतीस', 'paintis', 'pentis', 'paintees', 'pentees'],
+  36: ['छत्तीस', 'chhattis', 'chattis', 'chhattees'],
+  37: ['सैंतीस', 'सैतीस', 'saintis', 'sentis', 'saintees', 'sentees'],
+  38: ['अड़तीस', 'अडतीस', 'adtis', 'artis', 'adtees', 'artees'],
+  39: ['उनतालीस', 'उन्तालीस', 'untalis', 'untaalis', 'untalees'],
+  40: ['चालीस', 'chalis', 'chaalis', 'chalees', 'chaalees'],
+  41: ['इकतालीस', 'iktalis', 'iktaalis', 'iktalees'],
+  42: ['बयालीस', 'बियालीस', 'bayalis', 'byalis', 'bayaalis', 'biyalis'],
+  43: ['तैंतालीस', 'तेंतालीस', 'तैतालीस', 'taintalis', 'tentalis', 'tetalis'],
+  44: ['चवालीस', 'चौवालीस', 'चौआलीस', 'chavalis', 'chawalis', 'chauvalis'],
+  45: ['पैंतालीस', 'पैतालीस', 'paintalis', 'pentalis', 'paintaalis'],
+  46: ['छियालीस', 'छयालीस', 'chhiyalis', 'chiyalis', 'chhiyaalis'],
+  47: ['सैंतालीस', 'सैतालीस', 'saintalis', 'sentalis', 'saintaalis'],
+  48: ['अड़तालीस', 'अडतालीस', 'adtalis', 'artalis', 'adtaalis'],
+  49: ['उनचास', 'उन्चास', 'unchas', 'unchaas'],
+  50: ['पचास', 'pachas', 'pachaas'],
+  51: ['इक्यावन', 'इकावन', 'ikyavan', 'ikyawan', 'ikyaavan'],
+  52: ['बावन', 'bavan', 'baavan', 'bawan'],
+  53: ['तिरपन', 'तिरेपन', 'tirpan', 'tirepan'],
+  54: ['चौवन', 'चौव्वन', 'chauvan', 'chauwan', 'chauvvan'],
+  55: ['पचपन', 'pachpan'],
+  56: ['छप्पन', 'chhappan', 'chappan'],
+  57: ['सत्तावन', 'सतावन', 'sattavan', 'sattawan', 'sattaavan'],
+  58: ['अट्ठावन', 'अठावन', 'atthavan', 'athavan', 'atthawan'],
+  59: ['उनसठ', 'उन्सठ', 'unsath', 'unsaath'],
+  60: ['साठ'],
+  61: ['इकसठ', 'iksath', 'ikasath'],
+  62: ['बासठ', 'basath', 'baasath'],
+  63: ['तिरसठ', 'तिरेसठ', 'tirsath', 'tiresath'],
+  64: ['चौंसठ', 'चौसठ', 'chaunsath', 'chausath'],
+  65: ['पैंसठ', 'पैसठ', 'painsath', 'pensath'],
+  66: ['छियासठ', 'chhiyasath', 'chiyasath', 'chhiyaasath'],
+  67: ['सड़सठ', 'सडसठ', 'सरसठ', 'sadsath', 'sarsath'],
+  68: ['अड़सठ', 'अडसठ', 'adsath', 'arsath'],
+  69: ['उनहत्तर', 'unhattar'],
+  70: ['सत्तर', 'sattar'],
+  71: ['इकहत्तर', 'ikhattar', 'ikahattar'],
+  72: ['बहत्तर', 'bahattar'],
+  73: ['तिहत्तर', 'tihattar'],
+  74: ['चौहत्तर', 'chauhattar'],
+  75: ['पचहत्तर', 'pachhattar', 'pachahattar', 'pachattar'],
+  76: ['छिहत्तर', 'छियत्तर', 'chhihattar', 'chihattar', 'chhiyattar'],
+  77: ['सतहत्तर', 'सतत्तर', 'sathattar', 'satahattar', 'satattar'],
+  78: ['अठहत्तर', 'अठत्तर', 'athhattar', 'athahattar', 'athattar'],
+  79: ['उन्यासी', 'उनासी', 'उनयासी', 'unyasi', 'unasi', 'unyaasi'],
+  80: ['अस्सी', 'assi', 'assee'],
+  81: ['इक्यासी', 'ikyasi', 'ikyaasi'],
+  82: ['बयासी', 'बियासी', 'bayasi', 'byasi', 'bayaasi'],
+  83: ['तिरासी', 'तिरयासी', 'tirasi', 'tiraasi'],
+  84: ['चौरासी', 'chaurasi', 'chauraasi'],
+  85: ['पचासी', 'pachasi', 'pachaasi'],
+  86: ['छियासी', 'chhiyasi', 'chiyasi', 'chhiyaasi'],
+  87: ['सत्तासी', 'सतासी', 'sattasi', 'sattaasi'],
+  88: ['अट्ठासी', 'अठासी', 'atthasi', 'athasi', 'atthaasi'],
+  89: ['नवासी', 'navasi', 'nawasi', 'navaasi'],
+  90: ['नब्बे', 'nabbe'],
+  91: ['इक्यानवे', 'इक्यानबे', 'ikyanve', 'ikyaanve', 'ikyanave'],
+  92: ['बानवे', 'बानबे', 'banve', 'baanve', 'baanave'],
+  93: ['तिरानवे', 'तिरानबे', 'tiranve', 'tiraanve'],
+  94: ['चौरानवे', 'चौरानबे', 'chauranve', 'chauraanve'],
+  95: ['पंचानवे', 'पचानवे', 'पंचानबे', 'panchanve', 'pachanve', 'panchaanve', 'pachaanve'],
+  96: ['छियानवे', 'छियानबे', 'chhiyanve', 'chiyanve', 'chhiyaanve'],
+  97: ['सत्तानवे', 'सत्तानबे', 'sattanve', 'sattaanve'],
+  98: ['अट्ठानवे', 'अठानवे', 'अट्ठानबे', 'अठानबे', 'atthanve', 'athanve', 'atthaanve', 'athaanve'],
+  99: ['निन्यानवे', 'निन्यानबे', 'निन्नानवे', 'ninyanve', 'ninyaanve', 'ninanve'],
+};
+// A letter with a dot below (ज़, ड़, ਫ਼) can be typed two ways, so every word is compared in one form.
+const DIGIT_OF = new Map(DIGIT_WORDS.flatMap((words, digit) => words.map((word) => [word.normalize('NFC'), String(digit)])));
+const PAIR_OF = new Map(Object.entries(PAIR_WORDS).flatMap(([pair, words]) => words.map((word) => [word.normalize('NFC'), pair])));
 const TEENS = ['ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
 const REPEATS = { double: 2, डबल: 2, triple: 3, ट्रिपल: 3 };
@@ -151,7 +250,7 @@ function numbersSaid(text) {
   const labels = [...source.matchAll(/\[[^\]]*\]/g)].map((m) => [m.index, m.index + m[0].length]);
   const words = [...source.matchAll(/[\p{L}\p{M}\p{N}]+/gu)]
     .filter((m) => !labels.some(([from, to]) => m.index >= from && m.index < to))
-    .map((m) => ({ word: m[0].toLowerCase().replace(/[०-९]/g, (d) => '०१२३४५६७८९'.indexOf(d)), start: m.index, end: m.index + m[0].length }));
+    .map((m) => ({ word: m[0].normalize('NFC').toLowerCase().replace(/[०-९]/g, (d) => '०१२३४५६७८९'.indexOf(d)), start: m.index, end: m.index + m[0].length }));
   const out = [];
   let times = 1; // "double seven" is 77
   let from = null; // where "double" started
@@ -160,6 +259,7 @@ function numbersSaid(text) {
     let said = '';
     if (/^\d+$/.test(word)) said = word;
     else if (DIGIT_OF.has(word)) said = DIGIT_OF.get(word);
+    else if (PAIR_OF.has(word)) said = PAIR_OF.get(word);
     else if (TEENS.includes(word)) said = String(10 + TEENS.indexOf(word));
     else if (TENS.includes(word)) {
       // "ninety eight" is 98, and "ninety" by itself is 90
