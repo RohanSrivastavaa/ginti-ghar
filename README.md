@@ -77,7 +77,7 @@ Each check gets a tick or a cross, and each cross says what to do. It checks:
 - the models folder (on this laptop only);
 - the time to the server.
 
-A `!` is a warning: a round trip above 500 ms, Claude slower than 8 seconds, or this laptop failing to reach Claude's or Sarvam's API. It exits 0 only when nothing has a cross, and it stops within 20 seconds (45 with `--live`). Without `--live`, a key marked set has not been tried. A cross for the sample household on the public copy means it runs an older build: deploy the latest main.
+A `!` is a warning: a round trip above 500 ms, Claude slower than 8 seconds, or this laptop failing to reach Claude's or Sarvam's API. It exits 0 only when nothing has a cross, and it stops within 20 seconds (80 with `--live`). Without `--live`, a key marked set has not been tried. A cross for the sample household on the public copy means it runs an older build: deploy the latest main.
 
 `--live` sends one made-up sentence to Claude and one recorded demo line to Sarvam through the server, and times the trip to both APIs. It costs money. A Claude call can cost up to about $0.20 on a cold cache in fast mode, and more if it is retried. The speech clip counts as 30 seconds against the copy's speech budget.
 
