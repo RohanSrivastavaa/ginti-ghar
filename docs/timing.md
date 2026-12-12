@@ -4,31 +4,34 @@ How long an enumerator spends at a household when they type the census form, and
 
 **This is a model estimate from simulated households, not a field measurement. Nobody has timed a real visit either way. A timed real visit is next.**
 
-The households are the test lab's 142 made-up families (`lab/README.md`). The time for each step comes from published studies of how fast people type and tap on phones, and how fast people talk. Two figures are our own assumptions, and they are marked as such. The code is [`lab/timing.js`](../lab/timing.js), and it calls no API.
+Simulations suggest Ginti could shorten a household visit by about 3.6 minutes (range −0.5 to 8.7 minutes, −4% to 54%); the real saving still has to be measured in a timed visit.
+
+The households are the test lab's 142 made-up families (`lab/README.md`). Only **9,699 of the 20,849 modelled fields** are observed in those lab keys (47% of the form), and the audio multipliers come from **26 non-Sarvam runs** (ElevenLabs Scribe and the server's local Hindi model), not from Sarvam. The time for each step comes from published studies of how fast people type and tap on phones, and how fast people talk. Two figures are our own assumptions, and they are marked as such. The code is [`lab/timing.js`](../lab/timing.js), and it calls no API.
 
 ## In short
 
-- **Central estimate: 3.7 minutes saved per household, 27% of the visit.** Typing the form makes a visit about 13.4 minutes; Ginti makes it about 9.8.
-- **Range: from nothing (−0.5 minutes, −4%) to 8.7 minutes (55%).** The low end takes every figure the way that favours typing at once; the high end takes every figure the way that favours Ginti.
-- **Bigger households save more:** 2.1 minutes for 2 people, 3.0 for 3, 3.6 for 4, and 4.6 for 5 or more (central). The lab has no household of 1.
-- **One assumption decides most of the range, and no study gives it:** how much of the typing an enumerator can do while the family is still talking. With half the typing hidden under the talk, the saving is 1.6 minutes. With none hidden, it is 6.3. Timing a real visit would settle this.
+- **Central scenario: 3.6 minutes saved per household, 27% of the visit.** Typing the form makes a visit about 13.4 minutes; Ginti makes it about 9.8.
+- **Range across three selected scenarios: from half a minute slower (−0.5 minutes, −4%) to 8.7 minutes saved (54%).** These are three hand-picked scenarios, not a statistical interval: the low scenario sets every assumption to favour typing at once, and the high scenario sets every assumption to favour Ginti.
+- **Bigger households save more:** 2.1 minutes for 2 people, 3.0 for 3, 3.5 for 4, and 4.5 for 5 or more (central scenario). The lab has no household of 1.
+- **One assumption decides most of the range, and no study gives it:** how much of the typing an enumerator can do while the family is still talking. With half the typing hidden under the talk, the saving is 1.5 minutes. With none hidden, it is 6.2. Timing a real visit would settle this.
+- **How fast red answers are checked and what happens on the unobserved 53% of the form also flip the sign:** if checking a red answer takes 10 seconds instead of 2.2 seconds, the central saving disappears (−0.1 minutes).
 - The minutes saved hardly depend on how long the family talks, because the talk is the same both ways. The percentage does: a longer, chattier visit gives the same minutes saved, but a smaller share of the visit.
 
 ## What is compared
 
 Both ways, the enumerator has the same conversation with the family.
 
-- **Typing:** the enumerator also enters every answer by hand, on this app's own form with the microphone off. A typed answer cannot be entered until it has been said, and the family mostly waits while the enumerator types. Part of the typing can still happen while someone is talking. That part is the overlap assumption below.
-- **Ginti:** the app fills the form while the family talks. The enumerator then checks each answer shown red, types each answer the app left empty or got wrong, removes anyone the app added who is not in the house, adds anyone it missed, and approves each member.
+- **Typing:** the enumerator also enters every answer by hand on a standard manual phone census form with the same 40 questions and 7 sections. (This app itself has no tap-to-add-member form: its visit-level box `#typeBox` sends typed text to Claude, as seen in `public/app.js`.) A typed answer cannot be entered until it has been said, and the family mostly waits while the enumerator types. Part of the typing can still happen while someone is talking. That part is the overlap assumption below.
+- **Ginti:** the app fills the sheet while the family talks. The enumerator then checks each answer shown red, fills each missing or wrong answer in the per-field answer box (`#answerInput` + Save, or option buttons for fixed choices), removes anyone the app added who is not in the house, adds any missed member by opening the conversation drawer and typing their name into `#typeBox` (since the app has no tap-to-add-member button) before filling their fields in the answer box, and approves each member.
 
-Both ways use the same form: each member's questions sit under the 7 headings in `SECTIONS` (`public/schema.js`), and each heading counts as one screen. A question with fixed options (`ENUMS`) is answered with a tap, and everything else is typed.
+Both ways cover the same fields: each member's questions sit under the 7 headings in `SECTIONS` (`public/schema.js`), which act as screens on a manual form and as section headings on each member's scrollable card in Ginti. A question with fixed options (`ENUMS`) is answered with a tap, and everything else is typed.
 
 ## The households
 
 - 142 households with 2 to 7 people: 608 members, 56,696 words of conversation (a TV in the room left out).
 - Each has a written conversation and an answer key. The key holds only what the conversation says: **9,699 answers, 16 per member.**
-- The full form asks more. Which questions apply to whom comes from `requiredFor` in `public/schema.js`: a child under 7 is not asked about reading and writing, only a married woman is asked about children, and so on. **For these 608 members the full form has 20,849 answers, 34 per member.** A question the key answers that `requiredFor` would not ask is kept too.
-- So the conversations cover 47% of the form. **To compare whole visits, the conversation and Ginti's checking are both stretched to the whole form**: each household's talk and red answers are multiplied by its form answers over its key answers (20,849 over 9,699, or 2.15, for all 142 together), so the rest of the form is assumed to go the way the written part went. A cross-check without this stretch is below.
+- **Only 9,699 of the 20,849 modelled fields (47%) are observed in the lab keys** (`16` per member). The other **11,150 fields (53%)** come from `requiredFor` in `public/schema.js` (`34` per member overall; any extra question a key answers that `requiredFor` would not ask is kept too).
+- **To compare whole visits, the conversation and Ginti's checking are both stretched to the whole form**: each household's talk and red/missing answers are multiplied by its form answers over its key answers (20,849 over 9,699, or 2.15 overall), assuming the 11,150 unobserved fields behave like the 9,699 observed ones. Sensitivity to that extrapolation is tested below, alongside a cross-check without any stretch.
 
 What typing the full form takes, over all 142 households:
 
@@ -50,24 +53,24 @@ How long a typed answer is:
 
 ## What Ginti leaves to do
 
-These counts come from the lab's score files for the script version (the conversation read as written), all 142 households:
+These counts come from the lab's saved sheets and score files for the script version (the conversation read as written), all 142 households. Red answers are counted the way `public/app.js` computes them (`redCount` after `linkFamily` and `markClashes` in `public/schema.js`) on matched members — **1,080 app reds**, compared with 1,035 raw flags in the scorer (the extra 45 are spouse and parent links that `linkFamily` fills and marks red):
 
 | What | Count | Per household |
 | --- | --- | --- |
-| Answers shown red, to check | 1,035 (793 right, 30 wrong, 212 not in the key) | 7.3 |
-| Answers to type: left empty, or wrong and red | 1,172 (5,862 characters) | 8.3 |
+| Answers shown red by the app, to check | 1,080 (1,035 raw + 45 family links) | 7.6 |
+| Answers to type in the answer box: left empty, or wrong and red | 1,172 (5,862 characters) | 8.3 |
 | People the app added who are not in the house | 28 | 0.2 |
-| Members the app missed (their answers are counted as left empty) | 29 | 0.2 |
+| Members the app missed (typed into `#typeBox` to add, plus their fields in the answer box) | 29 (329 name characters) | 0.2 |
 
-The app hears audio, not a script, and audio leaves more to check. Of the 142, 26 were also voiced and heard as audio. On those 26, audio left this much more work than the script did:
+The app hears audio, not a script, and audio leaves more to check. Of the 142, **26 were voiced and heard as audio using non-Sarvam speech services** (ElevenLabs Scribe and the server's own Hindi model, not Sarvam's `saaras:v4`). On those 26, audio left this much more work than the script did:
 
-| Heard as | Red answers | Answers to type | People to add or remove |
+| Heard as (non-Sarvam lab runs) | Red answers (app reds) | Answers to type | People to add or remove |
 | --- | --- | --- | --- |
-| Speech to text, home noise (`scribe-home`) | ×1.79 | ×1.15 | ×1.20 |
-| Speech to text, phone across the room (`scribe-far`) | ×1.55 | ×1.06 | ×1.33 |
-| The server's own Hindi model, home noise (`local-home`) | ×2.61 | ×1.52 | ×1.47 |
+| ElevenLabs Scribe, home noise (`scribe-home`) | ×1.76 | ×1.15 | ×1.20 |
+| ElevenLabs Scribe, phone across the room (`scribe-far`) | ×1.51 | ×1.06 | ×1.33 |
+| The server's own Hindi model, home noise (`local-home`) | ×2.52 | ×1.52 | ×1.47 |
 
-The central estimate applies the home-noise factors to all 142 households. The low end applies the `local-home` factors, which left the most work. The high end uses the script as it is.
+The central scenario applies the home-noise Scribe factors to all 142 households. The low scenario (selected to favour typing) applies the `local-home` factors, which left the most work. The high scenario uses the script as it is.
 
 Wrong answers shown green (59 of 7,734 on the script) take no time here, because nobody knows to fix them. They cost accuracy, not minutes (`lab/README.md`).
 
@@ -81,7 +84,7 @@ Wrong answers shown green (59 of 7,734 on the script) take no time here, because
 | Conversation speed, words a minute, both sides together | 111 | 150 | 196 | Yuan, Liberman and Cieri 2006: 196 on average over 2,438 recorded phone conversations in English, and 111 in the slowest one. **150 is our own central value** for a doorstep talk with a stranger. |
 | Share of the typing done while someone is still talking | 50% | 25% | 0% | **Our assumption.** No study gives it. |
 | An answer typed by hand in Ginti is asked again first | yes | yes | no | **Our assumption.** Asking again takes the household's own talk per answer: its words over its key answers, at the conversation speed. |
-| Ginti's checking, as heard | `local-home` audio | home-noise audio | script | The lab (above). |
+| Ginti's checking, as heard (26 non-Sarvam runs) | `local-home` audio | `scribe-home` audio | script | The lab (above). |
 
 A swipe to the next screen is timed as a tap. We found no measured figure for a swipe that we could check.
 
@@ -102,63 +105,78 @@ Palin et al. timed people copying English sentences shown on the screen. An enum
 
 **Ginti's own work:**
 
-- each member, approved: a tap to open their card, a swipe and a moment to look at each screen of it, and a tap on Approve;
+- each member, approved: a tap to open their card, a scroll and a moment to look at each section heading on it, and a tap on Approve;
 - each red answer: a tap to open it, a moment to read the words it came from, and a tap to confirm;
-- each answer to type: asked again (where assumed), then typed as above;
-- each person added who is not in the house: a tap, a moment and a tap to confirm the removal; each member missed: a tap and a moment to add them.
+- each missing or wrong answer: asked again (where assumed), then tapped open (`+ Label`) and entered in the per-field answer box (`#answerInput` + Save, or option button);
+- each person added who is not in the house: a tap on Remove, a moment and a tap to confirm; each missed member: a tap to open the conversation drawer (`#talkBtn`), a tap and a moment at `#typeBox`, typing their name, a tap on Add (`#typeForm` submit) so Claude creates their card, and a tap to close the drawer (their missing answers are then filled in the per-field answer box above).
 
 The red answers and the answers to type are multiplied by the audio factor and by the stretch to the whole form. The approvals already cover the whole form.
 
 **The Ginti visit** is the talk plus Ginti's own work. None of that work is assumed to happen during the talk.
 
-## Results
+## Results across selected scenarios
 
-Minutes per household, central, with the range from the setting that favours typing to the setting that favours Ginti:
+Minutes per household for three selected scenarios (`central`, with the range from `forTyping`, selected to favour typing, to `forGinti`, selected to favour Ginti). These are hand-selected scenarios, not a confidence interval:
 
 | People | Households | Saved, minutes | Saved, % of the typing visit |
 | --- | --- | --- | --- |
 | 1 | 0 (none in the lab) | | |
 | 2 | 28 | 2.1 (−0.1 to 4.7) | 23 (−1 to 48) |
 | 3 | 21 | 3.0 (−0.1 to 6.8) | 26 (−1 to 52) |
-| 4 | 28 | 3.6 (−0.4 to 8.3) | 28 (−3 to 55) |
-| 5 or more | 65 | 4.6 (−0.7 to 11.2) | 29 (−5 to 57) |
-| **All** | **142** | **3.7 (−0.5 to 8.7)** | **27 (−4 to 55)** |
+| 4 | 28 | 3.5 (−0.4 to 8.3) | 28 (−3 to 55) |
+| 5 or more | 65 | 4.5 (−0.8 to 11.1) | 28 (−6 to 56) |
+| **All** | **142** | **3.6 (−0.5 to 8.7)** | **27 (−4 to 54)** |
 
-Each setting in full, minutes per household:
+In the low scenario (selected to favour typing), Ginti is **about half a minute slower** than typing overall (−0.5 minutes, −4%).
 
-| People | Setting | Talk | Typing visit | Ginti visit | Saved | Saved, % |
+Each selected scenario in full, minutes per household:
+
+| People | Scenario | Talk | Typing visit | Ginti visit | Saved | Saved, % |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2 | favours typing | 6.9 | 9.3 | 9.4 | −0.1 | −1 |
-| 2 | central | 5.1 | 9.1 | 7.0 | 2.1 | 23 |
-| 2 | favours Ginti | 3.9 | 9.9 | 5.1 | 4.7 | 48 |
-| 3 | favours typing | 7.8 | 11.3 | 11.4 | −0.1 | −1 |
-| 3 | central | 5.8 | 11.6 | 8.6 | 3.0 | 26 |
-| 3 | favours Ginti | 4.4 | 13.1 | 6.2 | 6.8 | 52 |
-| 4 | favours typing | 7.3 | 11.7 | 12.1 | −0.4 | −3 |
-| 4 | central | 5.4 | 12.8 | 9.2 | 3.6 | 28 |
-| 4 | favours Ginti | 4.1 | 15.1 | 6.8 | 8.3 | 55 |
-| 5 or more | favours typing | 8.2 | 14.4 | 15.1 | −0.7 | −5 |
-| 5 or more | central | 6.0 | 16.2 | 11.6 | 4.6 | 29 |
-| 5 or more | favours Ginti | 4.6 | 19.8 | 8.6 | 11.2 | 57 |
-| All | favours typing | 7.7 | 12.4 | 12.8 | −0.5 | −4 |
-| All | central | 5.7 | 13.4 | 9.8 | 3.7 | 27 |
-| All | favours Ginti | 4.4 | 15.9 | 7.2 | 8.7 | 55 |
+| 2 | favours typing (`forTyping`) | 6.9 | 9.3 | 9.4 | −0.1 | −1 |
+| 2 | central (`central`) | 5.1 | 9.1 | 7.0 | 2.1 | 23 |
+| 2 | favours Ginti (`forGinti`) | 3.9 | 9.9 | 5.1 | 4.7 | 48 |
+| 3 | favours typing (`forTyping`) | 7.8 | 11.3 | 11.4 | −0.1 | −1 |
+| 3 | central (`central`) | 5.8 | 11.6 | 8.6 | 3.0 | 26 |
+| 3 | favours Ginti (`forGinti`) | 4.4 | 13.1 | 6.3 | 6.8 | 52 |
+| 4 | favours typing (`forTyping`) | 7.3 | 11.7 | 12.1 | −0.4 | −3 |
+| 4 | central (`central`) | 5.4 | 12.8 | 9.2 | 3.5 | 28 |
+| 4 | favours Ginti (`forGinti`) | 4.1 | 15.1 | 6.8 | 8.3 | 55 |
+| 5 or more | favours typing (`forTyping`) | 8.2 | 14.4 | 15.2 | −0.8 | −6 |
+| 5 or more | central (`central`) | 6.0 | 16.2 | 11.7 | 4.5 | 28 |
+| 5 or more | favours Ginti (`forGinti`) | 4.6 | 19.8 | 8.7 | 11.1 | 56 |
+| All | favours typing (`forTyping`) | 7.7 | 12.4 | 12.9 | −0.5 | −4 |
+| All | central (`central`) | 5.7 | 13.4 | 9.8 | 3.6 | 27 |
+| All | favours Ginti (`forGinti`) | 4.4 | 15.9 | 7.3 | 8.7 | 54 |
 
-The typing visit is not always shortest in the setting that favours typing (for 2 people, 9.3 minutes against 9.1 central), because that setting also has the slowest talk. A slower talk makes both visits longer, but hides more of the typing.
+The typing visit is not always shortest in the `forTyping` scenario (for 2 people, 9.3 minutes against 9.1 central), because that scenario also has the slowest talk. A slower talk makes both visits longer, but hides more of the typing.
 
 **Which figures the range comes from.** All 142 households, one figure moved to each end while the others stay central:
 
 | Figure | Set to favour typing | Saved, min (%) | Set to favour Ginti | Saved, min (%) |
 | --- | --- | --- | --- | --- |
 | Typing speed | 39.6 wpm | 3.4 (26) | 28.9 wpm | 4.3 (30) |
-| Tap | 0.385 s | 3.6 (27) | 0.462 s | 3.7 (28) |
-| Moment to think | 1.2 s | 3.6 (27) | 1.35 s | 3.7 (27) |
-| Conversation speed | 111 wpm | 3.4 (22) | 196 wpm | 3.9 (32) |
-| **Typing done during the talk** | **50%** | **1.6 (14)** | **0%** | **6.3 (39)** |
-| Asked again before typing in Ginti | yes | 3.7 (27) | no | 4.4 (33) |
-| Ginti's checking, as heard | `local-home` audio | 2.5 (19) | script | 4.4 (33) |
+| Tap | 0.385 s | 3.5 (27) | 0.462 s | 3.7 (27) |
+| Moment to think | 1.2 s | 3.5 (27) | 1.35 s | 3.6 (27) |
+| Conversation speed | 111 wpm | 3.4 (22) | 196 wpm | 3.8 (31) |
+| **Typing done during the talk** | **50%** | **1.5 (13)** | **0%** | **6.2 (39)** |
+| Asked again before typing in Ginti | yes | 3.6 (27) | no | 4.4 (32) |
+| Ginti's checking, as heard (26 non-Sarvam runs) | `local-home` audio | 2.5 (18) | script | 4.4 (33) |
 
-The published figures move the answer by less than a minute each. The overlap moves it by almost 5 minutes, and it is our own guess. The low end of the range, where Ginti saves nothing, needs half the typing hidden under the talk, the worst audio the lab measured, the fastest typists and the slowest talk, all at once.
+The published figures move the answer by less than a minute each. The overlap moves it by almost 5 minutes, and it is our own guess. The low scenario, where Ginti is half a minute slower, needs half the typing hidden under the talk, the worst audio the lab measured, the fastest typists and the slowest talk, all at once.
+
+## Extrapolation and sensitivity
+
+Only **9,699 of the 20,849 modelled fields (47%)** were actually observed in the 142 lab scripts; the remaining **11,150 fields (53%)** are extrapolated (mostly `nationality`, `permanent_address`, `covid_vaccine`, `bank_accounts`, `passport`, `disability`, `digital_literate`, `birthplace`, and unobserved ID numbers `aadhaar`, `voter_id`, `driving_licence`, `mobile`). In addition, the audio multipliers come from **26 non-Sarvam runs** (ElevenLabs Scribe and the local Hindi model), not from Sarvam.
+
+If those 11,150 unobserved fields are mostly routine (`0.5×` the observed red/missing rate) or harder than the observed fields (`1.5×` or `2×`, e.g. more ID numbers), and if checking each red answer in the field takes longer than the 2.21 s KLM tap-read-confirm step, the central saving changes substantially (minutes saved and % of typing visit):
+
+| Unobserved field rate vs observed | 2.21 s / red (KLM) | 5 s / red | 10 s / red | 15 s / red |
+| --- | --- | --- | --- | --- |
+| **0.5×** (mostly routine answers) | 4.5 (33%) | 3.5 (26%) | 1.7 (13%) | 0.0 (0%) |
+| **1×** (same as observed — central) | **3.6 (27%)** | 2.3 (17%) | −0.1 (−1%) | −2.6 (−19%) |
+| **1.5×** (more hard fields) | 2.8 (21%) | 1.0 (8%) | −2.0 (−15%) | −5.1 (−38%) |
+| **2×** (twice as many reds/misses) | 1.9 (14%) | −0.2 (−1%) | −3.9 (−29%) | −7.6 (−57%) |
 
 ## One household by hand
 
@@ -187,29 +205,29 @@ h001, a family of 5 in a Haryana village, is [`lab/example/household.json`](../l
 
 | Step | Arithmetic | Seconds |
 | --- | --- | --- |
-| Approve 5 members | 5 × 2 taps × 0.43 + 32 screens × (0.43 + 1.35) = 4.30 + 56.96 | 61.26 |
-| Check 4 red answers | 4 × (2 × 0.43 + 1.35) = 8.84, × 1.793 for home-noise audio | 15.85 |
-| Type 3 answers | 3 × (0.43 + 1.35) + 2 saves × 0.43 + 20 characters × 0.3315 + 1 list × (1.35 + 0.43) = 5.34 + 0.86 + 6.63 + 1.78 = 14.61 | |
+| Approve 5 members | 5 × 2 taps × 0.43 + 32 sections × (0.43 + 1.35) = 4.30 + 56.96 | 61.26 |
+| Check 4 red answers | 4 × (2 × 0.43 + 1.35) = 8.84, × 1.764 for home-noise audio | 15.60 |
+| Type 3 answers in answer box | 3 × (0.43 + 1.35) + 2 saves × 0.43 + 20 characters × 0.3315 + 1 list × (1.35 + 0.43) = 5.34 + 0.86 + 6.63 + 1.78 = 14.61 | |
 | Ask those 3 again | 357 words ÷ 71 answers ÷ 150 × 60 = 2.01 s each, × 3 | 6.03 |
 | Typing and asking, with audio | (14.61 + 6.03) × 1.153 | 23.81 |
-| Stretch checking and typing to the whole form | (15.85 + 23.81) × 2.423 | 96.07 |
-| **Ginti's own work** | 61.26 + 96.07 | **157.33** |
+| Stretch checking and typing to the whole form | (15.60 + 23.81) × 2.423 | 95.46 |
+| **Ginti's own work** | 61.26 + 95.46 | **156.72** |
 
-**Ginti visit.** 345.94 + 157.33 = **503.27 s = 8.4 minutes**.
+**Ginti visit.** 345.94 + 156.72 = **502.65 s = 8.4 minutes**.
 
-**Saved.** 866.37 − 503.27 = 363.10 s = **6.1 minutes, 42% of the typing visit.** That is more than the average for 5 or more people (4.6 minutes) because h001 had only 4 red answers, where the average household had 7.3.
+**Saved.** 866.37 − 502.65 = 363.72 s = **6.1 minutes, 42% of the typing visit.** That is more than the average for 5 or more people (4.5 minutes) because h001 had only 4 red answers, where the average household had 7.6.
 
 `node lab/timing.js --show h001` prints the same counts and seconds.
 
 ## A cross-check without the stretch
 
-Counting only the answers each conversation gives (`--form said`), on both sides and with no stretch, all 142 households save **1.7 minutes (−0.2 to 4.1), 27% (−4 to 54)**. That is about half the minutes, because it is about half the form. The share is the same.
+Counting only the 9,699 observed answers each conversation gives (`--form said`), on both sides and with no stretch, all 142 households save **1.7 minutes (−0.3 to 4.1), 26% (−5 to 54)**. That is about half the minutes, because it is about half the form. The share is the same.
 
 ## What this leaves out
 
 - **Simulated households.** The conversations were written by Claude from short briefs and are tighter than real visits. A longer real conversation adds the same minutes to both ways. That lowers the percentage and leaves the minutes saved about the same.
 - **Typing speed.** The typing figures come from people copying English sentences. Enumerators type Indian names while listening, probably more slowly. A slower typist saves more with Ginti (the table above).
-- **The form.** Typing is modelled on this app's form. A dedicated census app may turn more questions into lists (relation, religion, mother tongue), which would make typing faster.
+- **The form.** Typing is modelled on a standard manual form using this schema's fields and fixed options (`ENUMS`). A dedicated census app may turn more questions into lists (relation, religion, mother tongue), which would make typing faster.
 - **The speech service.** The app hears through Sarvam. The lab filled sheets from audio heard by ElevenLabs Scribe and by the server's own model, not by Sarvam, so the audio factors are for those.
 - **Waiting for the app.** The last answers reach the sheet a few seconds after the last sentence (`docs/speed.md`). That is not counted, and it is a few seconds a household.
 - **Reading the household back to the family** and finishing the visit are left out on both sides.
@@ -224,7 +242,7 @@ node lab/timing.js --show h001           # one household's counts and seconds
 node lab/timing.js --from <folder>       # households somewhere else
 ```
 
-It needs the lab's households with their score files. `lab/runs/` is not in the repository; the numbers here were read from the owner's copy of the lab run of 9 and 10 December 2026. It calls no API. The counting and the arithmetic are tested in [`test/timing.test.js`](../test/timing.test.js), on made-up households.
+It needs the lab's households with their saved sheets and score files. `lab/runs/` is not in the repository; the numbers here were read from the owner's copy of the lab run of 9 and 10 December 2026. It calls no API. The counting and the arithmetic are tested in [`test/timing.test.js`](../test/timing.test.js), on made-up households.
 
 ## Sources
 

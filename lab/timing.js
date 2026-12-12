@@ -7,14 +7,16 @@
 // counts and seconds, for working the arithmetic by hand. docs/timing.md explains the numbers.
 //
 // Both ways, the enumerator has the same conversation with the family.
-// Typing: the enumerator also fills every question on the phone form by hand, on this app's
-// own form with the microphone off, and only part of that typing can happen while the family talks.
-// Ginti: the app fills the form from the conversation, and the enumerator checks each red
-// answer, types the answers it missed or got wrong, and approves each member.
+// Typing: the enumerator fills a standard manual phone census form with the same 40 questions
+// and 7 sections, and only part of that typing can happen while the family talks.
+// Ginti: the app fills the sheet from the conversation, and the enumerator checks each red
+// answer (after family links and consistency checks), types missing or wrong answers in the
+// per-field answer box, adds any missed member via the conversation box, removes extra people,
+// and approves each member.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENUMS, FIELDS, SECTIONS, requiredFor } from '../public/schema.js';
+import { ENUMS, FIELDS, SECTIONS, linkFamily, looksWrong, markClashes, needsReview, requiredFor } from '../public/schema.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -114,16 +116,41 @@ export function typedCounts(key, typical, form = 'full') {
   return { members: key.length, screens: forms.reduce((sum, f) => sum + screensOf(f), 0), ...entryCounts(forms.flat()) };
 }
 
-// What is left for the enumerator once Ginti has filled the sheet, from a lab score file:
-// answers shown red to check, answers left empty or wrong to type, people the app added who
-// are not in the house, and members it missed.
-export function gintiCounts(rows) {
+// Red answers as the app computes them: after family links and consistency checks,
+// counting every field on matched members that needs review or has a wrong digit length.
+export function appReds(persons, extraNames = []) {
+  const extra = [...extraNames];
+  let total = 0;
+  for (const person of markClashes(linkFamily(persons))) {
+    const at = extra.indexOf(person.name);
+    if (at >= 0) {
+      extra.splice(at, 1);
+      continue;
+    }
+    total += FIELDS.filter((f) => needsReview(person, f.key) || looksWrong(f, person[f.key])).length;
+  }
+  return total;
+}
+
+// What is left for the enumerator once Ginti has filled the sheet, from a lab score file
+// and (when available) the saved app sheet: red answers to check, answers left empty or
+// wrong to type in the answer box, people the app added who are not in the house, and
+// members it missed (who must be introduced via the conversation box before filling fields).
+export function gintiCounts(rows, sheet = null) {
   const toType = rows.filter((r) => r.outcome === 'empty' || r.outcome === 'wrong red').map((r) => ({ field: r.field, chars: String(r.want).length }));
+  const extraNames = rows.filter((r) => r.outcome === 'extra person').map((r) => r.got);
+  const red = sheet ? appReds(sheet.persons, extraNames) : rows.filter((r) => ['right red', 'wrong red', 'extra red'].includes(r.outcome)).length;
+  const missed = [...new Set(rows.filter((r) => r.personFound === false).map((r) => r.member))];
+  const missedChars = missed.reduce((sum, member) => {
+    const nameRow = rows.find((r) => r.personFound === false && r.member === member && r.field === 'name');
+    return sum + String(nameRow?.want ?? member ?? '').length;
+  }, 0);
   return {
-    red: rows.filter((r) => ['right red', 'wrong red', 'extra red'].includes(r.outcome)).length,
+    red,
     toType: entryCounts(toType),
-    extraPersons: rows.filter((r) => r.outcome === 'extra person').length,
-    missedMembers: new Set(rows.filter((r) => r.personFound === false).map((r) => r.member)).size,
+    extraPersons: extraNames.length,
+    missedMembers: missed.length,
+    missedChars,
   };
 }
 
@@ -139,33 +166,42 @@ export function entrySeconds(c, s) {
 // (timed as a tap) to each new screen, and every answer.
 export const typedSeconds = (t, s) => t.members * (s.tap + s.mental) + t.screens * s.tap + entrySeconds(t, s);
 
-// The enumerator's own work in Ginti. Each member is approved: a tap to open their card, a swipe
-// and a look at each screen of it, and a tap on Approve. Each red answer is opened, looked at and
-// confirmed. Each answer left empty or wrong is typed, after being asked again when `reask` is set.
-// A person who is not in the house is removed and confirmed; a missed member is added.
-// `scale` stretches the answer-by-answer work from the script's answers to the whole form, and
-// `factors` stretches each kind of work as audio did in the lab.
-export function gintiSeconds(t, g, s, { scale = 1, askSeconds = 0, factors = { red: 1, toType: 1, people: 1 } } = {}) {
+// The enumerator's own work in Ginti. Each member is approved: a tap to open their card,
+// a scroll and glance at each section heading on it, and a tap on Approve. Each red answer
+// is opened, looked at and confirmed. Each answer left empty or wrong is typed or picked in
+// the per-field answer box, after being asked again when `reask` is set. A person who is not
+// in the house is removed and confirmed. The app has no tap-to-add-member button, so a missed
+// member is typed into the conversation box (`#typeBox`: open talk panel, tap box and think,
+// type name, tap Add, close talk panel) so Claude creates their card, and their fields are
+// then filled in the answer box. `scale` stretches answer-by-answer work to the whole form,
+// and `factors` stretches each kind of work as audio did in the lab.
+export function gintiSeconds(t, g, s, { scale = 1, askSeconds = 0, factors = { red: 1, toType: 1, people: 1 }, redSeconds } = {}) {
   const approve = t.members * 2 * s.tap + t.screens * (s.tap + s.mental);
-  const check = factors.red * g.red * (2 * s.tap + s.mental);
+  const perRed = redSeconds ?? (2 * s.tap + s.mental);
+  const check = factors.red * g.red * perRed;
   const type = factors.toType * (entrySeconds(g.toType, s) + (s.reask ? g.toType.fields * askSeconds : 0));
-  const people = factors.people * (g.extraPersons * (2 * s.tap + s.mental) + g.missedMembers * (s.tap + s.mental));
+  const missed = g.missedMembers * (4 * s.tap + s.mental) + (g.missedChars ?? 0) * charSeconds(s);
+  const people = factors.people * (g.extraPersons * (2 * s.tap + s.mental) + missed);
   return approve + scale * (check + type) + people;
 }
 
 // One household under one setting, in seconds. The script only gives some of the form's answers,
-// so its conversation is stretched to the whole form at the same talk per answer.
+// so its conversation is stretched to the whole form at the same talk per answer, and Ginti's
+// checking/typing on unobserved fields is scaled by `unobservedRate` relative to observed fields.
 // Typing done while the family talks is not counted twice, but no more of it than the talk lasts.
 // `factors` holds audioFactors for each version of the visit heard as audio.
-export function visitSeconds(home, s, factors = {}) {
-  const scale = home.formFields / home.saidFields;
-  const askSeconds = (home.words / home.saidFields / s.speechWpm) * 60;
-  const talk = scale * home.words / s.speechWpm * 60;
+export function visitSeconds(home, s, factors = {}, { unobservedRate = 1, redSeconds } = {}) {
+  const scaleTalk = home.formFields / home.saidFields;
+  const scale = 1 + unobservedRate * (scaleTalk - 1);
+  const askSeconds = (hWordsPerField(home) / s.speechWpm) * 60;
+  const talk = scaleTalk * home.words / s.speechWpm * 60;
   const entry = typedSeconds(home.typed, s);
   const typed = talk + entry - Math.min(s.overlap * entry, talk);
-  const ginti = talk + gintiSeconds(home.typed, home.ginti.script, s, { scale, askSeconds, factors: factors[s.heard] });
+  const ginti = talk + gintiSeconds(home.typed, home.ginti.script, s, { scale, askSeconds, factors: factors[s.heard], redSeconds });
   return { talk, entry, typed, ginti };
 }
+
+const hWordsPerField = (home) => home.words / home.saidFields;
 
 // How much more checking Ginti left when the lab heard one version of the visit as audio than
 // when it read the script, summed over the households scored both ways, for each kind of work.
@@ -180,10 +216,10 @@ export const sizeGroup = (members) => (members >= 5 ? '5+' : String(members));
 
 // Average minutes per household in each size group and overall, under one setting.
 // The share saved is the time saved over the time typing takes, both summed over the group.
-export function summarize(homes, s, factors = {}) {
+export function summarize(homes, s, factors = {}, options = {}) {
   const groups = new Map(['1', '2', '3', '4', '5+', 'all'].map((g) => [g, []]));
   for (const home of homes) {
-    const v = visitSeconds(home, s, factors);
+    const v = visitSeconds(home, s, factors, options);
     groups.get(sizeGroup(home.typed.members)).push(v);
     groups.get('all').push(v);
   }
@@ -206,17 +242,19 @@ export const wordsSaid = (lines) => lines.filter((l) => l.speaker !== 'TV').redu
 export function readHomes(from, form = 'full') {
   const raw = fs.readdirSync(from).filter((h) => fs.existsSync(path.join(from, h, 'score-script.json'))).sort().map((id) => {
     const read = (name) => JSON.parse(fs.readFileSync(path.join(from, id, name), 'utf8'));
-    const scores = Object.fromEntries(['script', ...AUDIO_ARMS].filter((arm) => fs.existsSync(path.join(from, id, `score-${arm}.json`))).map((arm) => [arm, read(`score-${arm}.json`)]));
-    return { id, household: read('household.json'), scores };
+    const arms = ['script', ...AUDIO_ARMS].filter((arm) => fs.existsSync(path.join(from, id, `score-${arm}.json`)));
+    const scores = Object.fromEntries(arms.map((arm) => [arm, read(`score-${arm}.json`)]));
+    const sheets = Object.fromEntries(arms.filter((arm) => fs.existsSync(path.join(from, id, `sheet-${arm}.json`))).map((arm) => [arm, read(`sheet-${arm}.json`)]));
+    return { id, household: read('household.json'), scores, sheets };
   });
   const typical = typicalLengths(raw.map((r) => r.household.key));
-  return raw.map(({ id, household, scores }) => ({
+  return raw.map(({ id, household, scores, sheets }) => ({
     id,
     words: wordsSaid(household.lines),
     saidFields: household.key.reduce((sum, m) => sum + m.answers.length, 0),
     formFields: household.key.reduce((sum, m) => sum + formAnswers(m, typical, form).length, 0),
     typed: typedCounts(household.key, typical, form),
-    ginti: Object.fromEntries(Object.entries(scores).map(([arm, rows]) => [arm, gintiCounts(rows)])),
+    ginti: Object.fromEntries(Object.entries(scores).map(([arm, rows]) => [arm, gintiCounts(rows, sheets[arm] ?? null)])),
   }));
 }
 
@@ -232,17 +270,17 @@ function main() {
   const sums = (part) => homes.reduce((total, h) => total + part(h), 0);
   console.log(`Members ${sums((h) => h.typed.members)}, answers said ${sums((h) => h.saidFields)}, form answers ${sums((h) => h.formFields)}, words ${sums((h) => h.words)}`);
   console.log(`Typing: ${['screens', 'fields', 'texts', 'chars', 'taps', 'lists'].map((part) => `${part} ${sums((h) => h.typed[part])}`).join(', ')}`);
-  console.log(`Ginti, from the script: red ${sums((h) => h.ginti.script.red)}, to type ${sums((h) => h.ginti.script.toType.fields)} (${sums((h) => h.ginti.script.toType.chars)} characters), people added ${sums((h) => h.ginti.script.extraPersons)}, members missed ${sums((h) => h.ginti.script.missedMembers)}`);
+  console.log(`Ginti, from the script: red ${sums((h) => h.ginti.script.red)}, to type ${sums((h) => h.ginti.script.toType.fields)} (${sums((h) => h.ginti.script.toType.chars)} characters), people added ${sums((h) => h.ginti.script.extraPersons)}, members missed ${sums((h) => h.ginti.script.missedMembers)} (${sums((h) => h.ginti.script.missedChars)} name characters)`);
   const runs = Object.fromEntries(Object.entries(SETTINGS).map(([name, s]) => [name, summarize(homes, s, factors)]));
   const empty = (n) => (n ? '' : ' (no household this size in the lab)');
 
-  console.log('\nTime saved per household: central (least to most).\n\n| People | Households | Saved, min | Saved, % |\n|---|---|---|---|');
+  console.log('\nTime saved per household across selected scenarios: central (forTyping to forGinti).\n\n| People | Households | Saved, min | Saved, % |\n|---|---|---|---|');
   for (const [group, c] of runs.central) {
     const range = (part, times, places) => `${round(c[part] * times, places)} (${round(runs.forTyping.get(group)[part] * times, places)} to ${round(runs.forGinti.get(group)[part] * times, places)})`;
     console.log(c.households ? `| ${group} | ${c.households} | ${range('saved', 1, 1)} | ${range('share', 100, 0)} |` : `| ${group} | 0${empty(0)} | | |`);
   }
   for (const [name, run] of Object.entries(runs)) {
-    console.log(`\n${name}, minutes per household.\n\n| People | Talk | Typing | Ginti | Saved | Saved, % |\n|---|---|---|---|---|---|`);
+    console.log(`\n${name} scenario, minutes per household.\n\n| People | Talk | Typing | Ginti | Saved | Saved, % |\n|---|---|---|---|---|---|`);
     for (const [group, r] of run) if (r.households) console.log(`| ${group} | ${round(r.talk)} | ${round(r.typed)} | ${round(r.ginti)} | ${round(r.saved)} | ${round(r.share * 100, 0)} |`);
   }
 
@@ -254,6 +292,17 @@ function main() {
       return `${SETTINGS[end][figure]} | ${round(r.saved)} (${round(r.share * 100, 0)})`;
     });
     console.log(`| ${figure} | ${ends.join(' | ')} |`);
+  }
+
+  // Extrapolation sensitivity: unobserved field error/red rate vs review time per red answer.
+  const redTimes = [2.21, 5, 10, 15];
+  console.log('\nExtrapolation sensitivity (central scenario), saved minutes (%): unobserved field rate vs review time per red answer.\n\n| Unobserved rate | ' + redTimes.map((r) => `${r} s/red`).join(' | ') + ' |\n|---|' + redTimes.map(() => '---').join('|') + '|');
+  for (const unobservedRate of [0.5, 1, 1.5, 2]) {
+    const cells = redTimes.map((redSeconds) => {
+      const r = summarize(homes, SETTINGS.central, factors, { unobservedRate, redSeconds }).get('all');
+      return `${round(r.saved)} (${round(r.share * 100, 0)})`;
+    });
+    console.log(`| ${unobservedRate}× | ${cells.join(' | ')} |`);
   }
   const show = option('--show');
   const home = homes.find((h) => h.id === show);

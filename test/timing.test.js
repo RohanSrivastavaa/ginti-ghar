@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SETTINGS, STAND_INS, audioFactors, charSeconds, entryCounts, entrySeconds, formAnswers, gintiCounts, gintiSeconds, screensOf, sizeGroup, summarize, typedCounts, typedSeconds, typicalLengths, visitSeconds, wordsSaid } from '../lab/timing.js';
+import { SETTINGS, STAND_INS, appReds, audioFactors, charSeconds, entryCounts, entrySeconds, formAnswers, gintiCounts, gintiSeconds, screensOf, sizeGroup, summarize, typedCounts, typedSeconds, typicalLengths, visitSeconds, wordsSaid } from '../lab/timing.js';
 
 // Round figures, so every sum below can be checked by hand: a tap is 1 second, a moment to
 // think 2 seconds, and 12 words a minute is 1 second a character.
@@ -96,16 +96,35 @@ test('red answers, answers left to type, people added and people missed are coun
     toType: { fields: 4, texts: 3, chars: 'Hindu'.length + 'Chintu'.length + '5'.length, taps: 1, lists: 0 },
     extraPersons: 1,
     missedMembers: 1,
+    missedChars: 'Chintu'.length,
   });
 });
 
-test('Ginti\'s own work is the approvals, plus the checking and typing stretched to the whole form, plus the people put right', () => {
+test('app reds include family links, consistency clashes, and wrong-length numbers on matched members only', () => {
+  const sheet = {
+    persons: [
+      { id: 'p1', name: 'Asha Verma', relation: 'head', sex: 'female', age: '34', mobile: '98765', review: ['age'] },
+      { id: 'p2', name: 'Chintu', relation: 'son', sex: 'male', age: '28' }, // parentGap clash on age + 2 linked parent reds
+      { id: 'p3', name: 'Pinky', relation: 'daughter', age: '2', review: ['age', 'name'] }, // extra person: excluded
+    ],
+  };
+  // Asha: age (review) + mobile (wrong length 5) = 2; Chintu: age (parentGap) + father_name (none) + mother_name (linked Asha Verma) = 2; Pinky excluded.
+  assert.equal(appReds(sheet.persons, ['Pinky']), 4);
+  const rows = [
+    { member: 'Asha Verma', field: 'age', want: '34', outcome: 'right red', personFound: true },
+    { member: null, field: 'person', want: null, got: 'Pinky', outcome: 'extra person' },
+  ];
+  assert.equal(gintiCounts(rows, sheet).red, 4);
+});
+
+test('Ginti\'s own work is approvals, checking and typing stretched to the form, extra people removed, and missed members typed in the talk box', () => {
   const t = { members: 2, screens: 3 };
-  const g = { red: 1, toType: { fields: 1, texts: 1, chars: 4, taps: 0, lists: 0 }, extraPersons: 1, missedMembers: 0 };
-  // approvals 2 × 2 taps + 3 screens × (swipe + look) = 13; a red answer 4; typing one answer 8 and asking it again 5; removing a person 4
-  assert.equal(gintiSeconds(t, g, EASY, { scale: 2, askSeconds: 5 }), 13 + 2 * (4 + 8 + 5) + 4);
-  assert.equal(gintiSeconds(t, g, { ...EASY, reask: false }, { scale: 2, askSeconds: 5 }), 13 + 2 * (4 + 8) + 4);
-  assert.equal(gintiSeconds(t, g, EASY, { scale: 2, askSeconds: 5, factors: { red: 2, toType: 1, people: 3 } }), 13 + 2 * (2 * 4 + 8 + 5) + 3 * 4);
+  const g = { red: 1, toType: { fields: 1, texts: 1, chars: 4, taps: 0, lists: 0 }, extraPersons: 1, missedMembers: 1, missedChars: 6 };
+  // approvals 2 × 2 taps + 3 screens × (1 + 2) = 13; a red answer 4; typing one answer 8 and asking it again 5;
+  // removing a person 4; adding a missed member via #typeBox (4×1 + 2 + 6 = 12).
+  assert.equal(gintiSeconds(t, g, EASY, { scale: 2, askSeconds: 5 }), 13 + 2 * (4 + 8 + 5) + 4 + 12);
+  assert.equal(gintiSeconds(t, g, { ...EASY, reask: false }, { scale: 2, askSeconds: 5 }), 13 + 2 * (4 + 8) + 4 + 12);
+  assert.equal(gintiSeconds(t, g, EASY, { scale: 2, askSeconds: 5, factors: { red: 2, toType: 1, people: 3 }, redSeconds: 10 }), 13 + 2 * (2 * 10 + 8 + 5) + 3 * (4 + 12));
 });
 
 // A made-up household whose form takes 1,000 seconds to type at EASY: 1,000 characters and nothing else.
@@ -127,6 +146,16 @@ test('typing done while the family talks is counted once, and never more of it t
   assert.equal(visitSeconds(home, { ...EASY, overlap: 0.05 }).typed, 120 + 1000 - 50);
   assert.equal(visitSeconds(home, { ...EASY, overlap: 0.5 }).typed, 1000); // 500 would be hidden, but the talk lasts only 120
   assert.equal(visitSeconds(home, EASY).ginti, 120); // nothing to check: only the talk
+});
+
+test('unobserved field rate and review time per red answer scale only the Ginti checking and typing work', () => {
+  const withReds = {
+    ...home,
+    ginti: { script: { red: 2, toType: { fields: 0, texts: 0, chars: 0, taps: 0, lists: 0 }, extraPersons: 0, missedMembers: 0, missedChars: 0 } },
+  };
+  // formFields/saidFields = 20/10 = 2. At unobservedRate 0.5, scale = 1.5; at 10 s/red, check = 1.5 × 2 × 10 = 30 s.
+  assert.equal(visitSeconds(withReds, EASY, {}, { unobservedRate: 0.5, redSeconds: 10 }).ginti, 120 + 30);
+  assert.equal(visitSeconds(withReds, EASY, {}, { unobservedRate: 2, redSeconds: 10 }).ginti, 120 + 3 * 20);
 });
 
 test('the audio factor is the checking audio left over the checking the script left, on households scored both ways', () => {
