@@ -65,7 +65,7 @@ body {
 .pipeline li:last-child::after { display: none; }
 .pipeline strong { display: block; line-height: 28px; }
 .pipeline span { display: block; font-size: 14px; color: var(--soft); }
-.pipeline em { display: inline-block; margin-top: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; font-style: normal; }
+.pipeline em { display: inline-block; margin-top: 6px; padding: 2px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; font-style: normal; }
 .pipeline .stays { background: var(--new-bg); color: var(--new-ink); }
 .pipeline .leaves { background: var(--warn-bg); color: var(--warn-ink); }
 
@@ -118,16 +118,16 @@ body {
 .barrow { display: flex; align-items: center; gap: 10px; }
 .title { flex: 1; min-width: 0; }
 h1 { margin: 0; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; }
-.appbar .enumerator { margin: 0; font-size: 12px; line-height: 1.3; color: var(--soft); white-space: pre-line; overflow-wrap: anywhere; } /* the name, then its status on a line of its own */
+.appbar .enumerator { margin: 0; font-size: 13px; line-height: 1.3; color: var(--soft); white-space: pre-line; overflow-wrap: anywhere; } /* the name, then its status on a line of its own */
 .appbar .enumerator:empty { display: none; }
-.lang { min-height: 40px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font: inherit; font-size: 14px; font-weight: 600; color: var(--ink); }
-.iconbtn { flex: none; width: 40px; min-height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+.lang { min-height: 44px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font: inherit; font-size: 14px; font-weight: 600; color: var(--ink); }
+.iconbtn { flex: none; width: 44px; min-height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
 .iconbtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 [dir="rtl"] .iconbtn svg, [dir="rtl"] .nextskip svg { transform: scaleX(-1); }
-.meter { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--soft); white-space: nowrap; }
+.meter { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 14px; font-weight: 600; color: var(--soft); white-space: nowrap; }
 .track { flex: 1; height: 6px; border-radius: 3px; background: #e5e7eb; overflow: hidden; }
 .track span { display: block; height: 100%; width: 0; border-radius: 3px; background: #15803d; transition: width 0.5s; }
-.notice { flex: none; margin: 8px 12px 0; padding: 8px 12px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; font-size: 13px; line-height: 1.4; cursor: pointer; }
+.notice { flex: none; margin: 8px 12px 0; padding: 8px 12px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; font-size: 15px; line-height: 1.4; cursor: pointer; }
 .notice::after { content: "  " attr(data-hide); font-weight: 700; white-space: pre; }
 .notice.plain { cursor: default; font-weight: 700; }
 /* beside the phone, the note about missing keys is part of the panel and cannot be tapped away */
@@ -145,16 +145,24 @@ h1 { margin: 0; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; }
 .page, .live, .heard, .answercard { scrollbar-width: none; }
 .page::-webkit-scrollbar, .live::-webkit-scrollbar, .heard::-webkit-scrollbar, .answercard::-webkit-scrollbar { display: none; }
 h2 { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 10px; font-size: 21px; line-height: 1.2; letter-spacing: -0.01em; }
-.badge { padding: 2px 10px; border-radius: 999px; background: var(--accent-bg); color: #9a3412; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.badge { padding: 2px 10px; border-radius: 999px; background: var(--accent-bg); color: #9a3412; font-size: 14px; font-weight: 700; white-space: nowrap; }
 .badge:empty { display: none; }
 .empty { color: var(--soft); margin: 0; padding: 10px 0; }
-.hint { color: var(--soft); font-size: 14px; margin: -2px 0 12px; }
+.hint { color: var(--soft); font-size: 15px; margin: -2px 0 12px; }
 .box { padding: 2px 14px; border-radius: 18px; background: var(--card); box-shadow: var(--lift); }
 
 button { min-height: 48px; font: inherit; font-size: 16px; font-weight: 600; padding: 10px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--ink); cursor: pointer; transition: transform 0.12s ease; }
 button:active { transform: scale(0.97); }
 button:disabled { opacity: 0.6; cursor: wait; }
 input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+/* the next-question card clips anything outside it, so its focus ring goes inside, in white */
+.next :focus-visible { outline-color: #fff; outline-offset: -5px; }
+/* with a mouse, what can be clicked answers the pointer; a phone has no hover, so it is left out there */
+@media (hover: hover) and (pointer: fine) {
+  button:not(:disabled):hover { filter: brightness(0.95); }
+  .next button:hover { background: rgba(255, 255, 255, 0.1); }
+  .tabs button:not(.on):hover { background: var(--bg); }
+}
 .primary { background: var(--navy); border-color: var(--navy); color: #fff; }
 .danger { color: #991b1b; }
 #readBtn, #printBtn, #nextBtn, #finishBtn, #nextHeldBtn, #toSheet, #startBtn, #newHouseBtn, #fillAllBtn, #exportBtn, #deleteAllBtn { width: 100%; margin-top: 10px; min-height: 52px; border-radius: 16px; }
@@ -171,12 +179,12 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 /* the next question to ask, one at a time */
 .next { flex: none; display: flex; align-items: stretch; border-radius: 18px; background: var(--navy); color: #fff; overflow: hidden; }
 .nextbody { flex: 1; min-width: 0; padding: 12px 14px; border: 0; border-radius: 0; background: none; color: inherit; text-align: start; }
-.nextbody small { display: block; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #cbd5e1; }
+.nextbody small { display: block; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #cbd5e1; }
 .nextbody span { display: block; font-size: 19px; font-weight: 700; line-height: 1.3; }
 .nextskip { flex: none; width: 52px; padding: 0; border: 0; border-inline-start: 1px solid rgba(255, 255, 255, 0.22); border-radius: 0; background: none; color: #fff; display: grid; place-items: center; }
 .nextskip svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
 
-.welcome { padding: 18px; border-radius: 20px; background: var(--card); box-shadow: var(--lift); color: var(--soft); font-size: 14px; }
+.welcome { padding: 18px; border-radius: 20px; background: var(--card); box-shadow: var(--lift); color: var(--soft); font-size: 15px; }
 .welcome p { margin: 0 0 8px; }
 .welcome > p:last-child { margin: 0; }
 .welcomehead { color: var(--ink); font-size: 20px; font-weight: 800; }
@@ -190,38 +198,46 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .houseform { display: block; }
 .houseform label { display: grid; gap: 4px; margin-bottom: 12px; font-size: 14px; font-weight: 600; color: var(--soft); }
 .houseform .answerfoot button { min-width: 120px; }
-#typeBox, #answerInput, .houseform input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid #9ca3af; border-radius: 12px; background: var(--card); font: inherit; color: var(--ink); }
+#typeBox, #answerInput, .houseform input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid #8a929e; border-radius: 12px; background: var(--card); font: inherit; color: var(--ink); }
 
 /* one fold-away card per person */
 .person { margin-bottom: 10px; border-radius: 18px; background: var(--card); box-shadow: var(--lift); }
-.person summary { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 6px 12px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.person summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; padding: 12px 14px; cursor: pointer; list-style: none; }
 .person summary::-webkit-details-marker { display: none; }
 .avatar { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-bg); color: #9a3412; font-size: 18px; font-weight: 800; }
-.who strong { display: block; font-size: 17px; line-height: 1.3; }
+.who strong { display: block; font-size: 17px; line-height: 1.3; overflow-wrap: anywhere; } /* a long name wraps, so the counts beside it stay in the card */
 .who span { color: var(--soft); font-size: 14px; }
-.count { padding: 3px 10px; border-radius: 999px; background: #e5e7eb; color: #374151; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.count { padding: 3px 10px; border-radius: 999px; background: #e5e7eb; color: #374151; font-size: 14px; font-weight: 700; white-space: nowrap; }
 .count.full { background: var(--new-bg); color: var(--new-ink); }
+/* Green and red also differ in shape, not colour alone: a tick on an approved member, a "!" on what to check.
+   The tick goes only on "Approved", which always follows the "N of M" count: a full count can still have answers to check.
+   The second `content` hides the mark from screen readers, which already hear the words. */
+.count ~ .count.full::before { content: "✓"; content: "✓" / ""; margin-inline-end: 4px; font-weight: 800; }
+.chip.review::before, .count.review::before, .homeopen .tocheck::before {
+  content: "!"; content: "!" / ""; display: inline-block; width: 16px; height: 16px; margin-inline-end: 6px; border-radius: 50%;
+  background: #b91c1c; color: #fff; font-size: 12px; font-weight: 800; line-height: 16px; text-align: center; vertical-align: 1px;
+}
 .counts { display: grid; justify-items: end; gap: 4px; }
 .count.review, .tocheck { background: var(--review-bg); color: var(--review-ink); }
 .waiting { background: var(--warn-bg); color: var(--warn-ink); }
-.homeopen .tocheck, .homeopen .waiting { display: inline-block; margin-top: 4px; padding: 2px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; }
+.homeopen .tocheck, .homeopen .waiting { display: inline-block; margin-top: 4px; padding: 2px 10px; border-radius: 999px; font-size: 14px; font-weight: 700; }
 .freshline { grid-column: 1 / -1; }
 .person[open] .freshline { display: none; }
 .fields { padding: 0 14px 12px; border-top: 1px solid var(--line); }
-.person h4 { margin: 12px 0 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--soft); }
+.person h4 { margin: 12px 0 6px; font-size: 13px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--soft); }
 .chip {
-  display: inline-block; min-height: 40px; font-size: 15px; font-weight: 400; line-height: 1.3; padding: 8px 12px; margin: 0 0 6px; margin-inline-end: 6px;
-  border: 1.5px dashed #9ca3af; border-radius: 12px; background: var(--card); color: var(--soft); text-align: start;
+  display: inline-block; min-height: 44px; font-size: 15px; font-weight: 400; line-height: 1.3; padding: 10px 12px; margin: 0 0 6px; margin-inline-end: 6px;
+  border: 1.5px dashed #8a929e; border-radius: 12px; background: var(--card); color: var(--soft); text-align: start;
 }
 .chip.on { border: 1.5px solid transparent; background: #eef0f4; color: var(--ink); }
 .chip b { font-weight: 700; }
 .chip.new { background: var(--new-bg); color: var(--new-ink); animation: pop 0.5s; }
 /* an answer to check: the app was unsure of it, or a number is the wrong length */
 .chip.review { background: var(--review-bg); color: var(--review-ink); border-color: #dc2626; }
-.chip i { margin-inline-start: 6px; padding: 1px 8px; border-radius: 999px; background: #b91c1c; color: #fff; font-size: 12px; font-weight: 700; font-style: normal; white-space: nowrap; }
+.chip i { margin-inline-start: 6px; padding: 1px 8px; border-radius: 999px; background: #b91c1c; color: #fff; font-size: 13px; font-weight: 700; font-style: normal; white-space: nowrap; }
 .reviewnote { display: grid; gap: 10px; margin: 6px 0 14px; padding: 12px; border: 1.5px solid #dc2626; border-radius: 14px; background: var(--review-bg); color: var(--review-ink); font-size: 15px; }
 .working { margin-top: 6px; padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 12px; font-size: 14px; }
-.working summary { font-weight: 700; color: var(--navy); cursor: pointer; }
+.working summary { margin: -8px 0; padding: 12px 0; font-weight: 700; color: var(--navy); cursor: pointer; } /* a 44px row to tap, in the same box */
 .working small { display: block; margin-top: 8px; font-weight: 700; color: var(--soft); }
 .working .sent { margin: 4px 0 0; padding: 8px 10px; border-radius: 8px; background: #f3f4f6; font-family: ui-monospace, monospace; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .working ul { list-style: none; margin: 8px 0 2px; padding: 0; display: grid; gap: 4px; }
@@ -231,16 +247,16 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .clashnote { margin: 0 0 12px; padding: 10px 12px; border-left: 4px solid #dc2626; border-radius: 8px; background: var(--review-bg); color: var(--review-ink); font-size: 15px; font-weight: 600; }
 .reviewnote button { justify-self: start; border-color: #b91c1c; background: #b91c1c; color: #fff; }
 @keyframes pop { from { transform: scale(0.9); opacity: 0.3; } }
-.remove { display: block; min-height: 40px; margin-top: 6px; padding: 4px 0; border: 0; background: none; color: var(--soft); font-size: 14px; font-weight: 400; text-decoration: underline; }
+.remove { display: block; min-height: 44px; margin-top: 6px; padding: 4px 0; border: 0; background: none; color: var(--soft); font-size: 14px; font-weight: 400; text-decoration: underline; }
 
 /* the conversation, opened with the button beside the mic */
 /* It is as tall as what has been said, up to 45% of the page, and only the typing row when nothing has. */
 .talkpanel { flex: 0 1 auto; max-height: 45%; display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: 16px; background: var(--card); box-shadow: var(--lift); }
 .heard { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .heard:empty { display: none; }
-.talkpanel #typeBox, .talkpanel form button { min-height: 40px; }
+.talkpanel #typeBox, .talkpanel form button { min-height: 44px; }
 .turn { margin: 0; max-width: 90%; padding: 8px 12px; border-radius: 16px; font-size: 15px; }
-.turn small { display: block; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--soft); }
+.turn small { display: block; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--soft); }
 .turn.enumerator { align-self: flex-start; background: #eef0f4; border-end-start-radius: 5px; }
 .turn.family { align-self: flex-end; background: var(--accent-bg); border-end-end-radius: 5px; }
 .turn.family small { color: #9a3412; }
@@ -259,26 +275,27 @@ form { flex: none; display: flex; gap: 8px; }
 .stage > *, .flow { transition: opacity 0.3s; }
 .demoing .stage > :not(.demorow), .demoing .flow { opacity: 0.12; }
 #demoBtn, #guideBtn { flex: none; border-color: transparent; background: var(--accent-bg); color: #9a3412; }
+.page.talk > #demoBtn, .page.talk > #guideBtn { border-color: #fdba74; } /* inside the phone, an edge so it reads as a button on the pale page */
 /* beside the phone: the demo button, and the "i" button that opens the note about keys */
 .demorow { display: flex; flex-wrap: wrap; gap: 10px; margin: -8px 0 20px; }
 .demorow:not(:has(> :not([hidden]))) { display: none; }
 .stage #demoBtn { flex: 1; min-height: 52px; background: var(--accent); color: #fff; font-size: 17px; }
 .stage #guideBtn { order: 1; flex: 1 1 100%; min-height: 52px; background: var(--navy); color: #fff; font-size: 17px; } /* on a line of its own, below the demo button */
 .stage .iconbtn { width: 52px; min-height: 52px; }
-.videolink { display: inline-block; margin: -6px 0 16px; font-size: 16px; font-weight: 700; color: var(--accent); text-decoration: none; }
+.videolink { display: inline-flex; align-items: center; min-height: 44px; margin: -16px 0 6px; font-size: 16px; font-weight: 700; color: #9a3412; text-decoration: none; }
 .videolink:hover { text-decoration: underline; }
 
 /* ---------- one answer: where it came from, and a way to correct it ---------- */
 .answer { position: absolute; inset: 0; z-index: 8; display: flex; align-items: flex-end; background: rgba(17, 24, 39, 0.5); }
 .answercard { width: 100%; max-height: 82%; overflow-y: auto; padding: 18px 18px 26px; border-radius: 24px 24px 0 0; background: var(--card); animation: rise 0.22s ease-out; }
 @keyframes rise { from { transform: translateY(40px); opacity: 0; } }
-.answercard > small { font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--soft); }
+.answercard > small { font-size: 14px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--soft); }
 .answercard h3 { margin: 2px 0 4px; font-size: 22px; line-height: 1.25; }
 .source { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
-.source > small { font-size: 13px; font-weight: 700; color: var(--soft); }
+.source > small { font-size: 14px; font-weight: 700; color: var(--soft); }
 /* the family's exact words behind an answer, and who said them */
 .quote { margin: 0 0 8px; padding: 10px 12px; border-inline-start: 4px solid var(--navy); border-radius: 10px; background: #eef2ff; font-size: 17px; font-weight: 700; line-height: 1.35; }
-.quote small { display: block; margin-top: 4px; font-size: 13px; font-weight: 400; color: var(--soft); }
+.quote small { display: block; margin-top: 4px; font-size: 14px; font-weight: 400; color: var(--soft); }
 .consentfoot { display: grid; gap: 10px; margin-top: 14px; }
 .fields > button.primary { display: block; width: 100%; margin-top: 12px; }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
@@ -293,16 +310,16 @@ form { flex: none; display: flex; gap: 8px; }
 .askrow summary { display: flex; justify-content: space-between; align-items: center; min-height: 48px; padding: 10px 0; cursor: pointer; list-style: none; font-size: 17px; }
 .askrow summary::-webkit-details-marker { display: none; }
 .ask { display: grid; grid-template-columns: 42px 1fr; gap: 0 8px; margin: 0 0 12px; font-size: 16px; }
-.ask .qno { grid-row: span 2; align-self: start; padding: 2px 0; border-radius: 8px; background: #e5e7eb; color: #374151; font-size: 12px; font-weight: 700; text-align: center; }
-.ask small { color: var(--soft); font-size: 13px; }
+.ask .qno { grid-row: span 2; align-self: start; padding: 2px 0; border-radius: 8px; background: #e5e7eb; color: #374151; font-size: 13px; font-weight: 700; text-align: center; }
+.ask small { color: var(--soft); font-size: 14px; }
 
 /* ---------- the households saved on this phone ---------- */
-.home { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 10px; margin-top: 10px; padding: 12px 14px; border: 2px solid transparent; border-radius: 18px; background: var(--card); box-shadow: var(--lift); }
+.home { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; margin-top: 10px; padding: 12px 14px; border: 2px solid transparent; border-radius: 18px; background: var(--card); box-shadow: var(--lift); }
 .home.current { border-color: var(--accent); }
 .homeopen { grid-row: span 2; min-height: 0; padding: 0; border: 0; background: none; text-align: start; font-weight: 400; }
-.homeopen strong { display: block; font-size: 17px; }
+.homeopen strong { display: block; font-size: 17px; overflow-wrap: anywhere; } /* as on a person's card, a long name wraps inside the card */
 .homeopen span { color: var(--soft); font-size: 14px; }
-.mark { min-height: 36px; padding: 4px 12px; border-color: transparent; border-radius: 999px; font-size: 13px; background: var(--warn-bg); color: var(--warn-ink); }
+.mark { min-height: 44px; padding: 4px 14px; border-color: transparent; border-radius: 999px; font-size: 14px; background: var(--warn-bg); color: var(--warn-ink); }
 .mark.entered { background: var(--new-bg); color: var(--new-ink); }
 .home .remove { justify-self: end; margin: 0; }
 
@@ -349,11 +366,16 @@ form { flex: none; display: flex; gap: 8px; }
 .dock.listening .micicon { display: none; }
 .dock.listening .stopicon { display: block; width: 18px; height: 18px; fill: #f87171; }
 .dock.listening .wave { display: block; flex: 1; min-width: 0; height: 30px; }
+/* and a red ring keeps pulsing out from the pill, so a recording is plain from across a room.
+   Only in a real visit: while the demo or Try it plays a recording (body.demoing), the pill also
+   shows but the microphone may be off, so it keeps its plain look. */
+body:not(.demoing) .dock.listening .mic { animation: recording 1.6s ease-out infinite; }
+@keyframes recording { from { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.6); } to { box-shadow: 0 0 0 14px rgba(220, 38, 38, 0); } }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* read out by a screen reader, not shown */
 
 /* ---------- the page switcher ---------- */
 .tabs { flex: none; display: flex; gap: 4px; padding: 4px 10px 20px; background: var(--card); border-top: 1px solid var(--line); }
-.tabs button { position: relative; flex: 1; min-width: 0; min-height: 52px; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px; border: 0; border-radius: 14px; background: none; color: var(--soft); font-size: 13px; }
+.tabs button { position: relative; flex: 1; min-width: 0; min-height: 52px; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px; border: 0; border-radius: 14px; background: none; color: var(--soft); font-size: 14px; }
 .tabs button > span:first-of-type { max-width: 100%; line-height: 1.2; text-align: center; overflow-wrap: anywhere; } /* a long label wraps, it is never cut */
 .tabs button.on { background: var(--accent-bg); color: #9a3412; }
 .tabs svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -362,9 +384,14 @@ form { flex: none; display: flex; gap: 8px; }
 #qr { margin: 4px 0 12px; text-align: center; }
 #qr img { max-width: 100%; height: auto; image-rendering: pixelated; border-radius: 12px; }
 
+/* Spacing letters apart breaks the line that joins the letters of Hindi, Punjabi and most Indian
+   scripts, and the joins of Urdu, so the small spaced-out labels keep normal spacing in them. */
+:root:not([lang="en"]) :is(.nextbody small, .person h4, .turn small, .answercard > small) { letter-spacing: normal; }
+
 @media (prefers-reduced-motion: reduce) {
-  .page, .answercard, .chip.new, .said .turn, .mic::before, .mic::after { animation: none !important; }
+  .page, .answercard, .chip.new, .said .turn, .mic::before, .mic::after, .dock.listening .mic { animation: none !important; }
   .login, .appbar, .notice, .pages, .dock, .tabs, .mic { transition: none; }
+  body:not(.demoing) .dock.listening .mic { box-shadow: 0 0 0 3px #dc2626; } /* the recording ring, held still */
 }
 @media (max-width: 1260px) {
   .flow { display: none; }
