@@ -62,6 +62,18 @@ Copy `.env.example` to `.env`.
 - `ANTHROPIC_API_KEY`: fills the sheet from live speech.
 - `SARVAM_API_KEY`: speech to text for mixed Indian languages. Without it, an open model on the server handles Hindi.
 
+## Before a demo
+
+```bash
+node scripts/preflight.mjs                                  # the copy on this laptop, http://localhost:8080
+node scripts/preflight.mjs https://gintighar.starksi.dev    # the public copy
+node scripts/preflight.mjs --live                           # also one real Claude call and one speech clip
+```
+
+Each check gets a tick or a cross, and each cross says what to do. It checks that the server answers, the keys and voiceprints, the models folder (on this laptop), the demo files, and the time to the server. A `!` means slow: a round trip above 500 ms, or Claude above 8 seconds. It exits 0 only when nothing has a cross.
+
+`--live` sends one made-up sentence to Claude and one recorded demo line to Sarvam through the server, a few cents, and times the trip to both APIs. It never reads `.env`.
+
 ## How it works
 
 1. The phone records short clips, cut at pauses.
