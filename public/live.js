@@ -17,7 +17,10 @@ const KEEP_SECONDS = 300;    // the most audio that may wait for a final: past i
 const CLIP_SECONDS = 25;     // audio handed back comes in clips no longer than app.js records
 const RETRY_MS = 500;        // the wait before a dropped socket is opened again
 const END_MS = 5000;         // after stop(), the longest wait for the last words
+const DRAIN_MS = 300;        // after stop(), the longest wait for the microphone's last samples
+const FLUSH_GAP_MS = 300;    // flushes closer than this are not made: the server lets pass any under 250 ms apart
 const STALL_BYTES = 3 * RATE * 2; // 3 seconds of audio not yet gone out: the connection has stalled
+const VOICE_SHARE = 0.6;     // a final takes a voice only when that voice covers this much of it
 
 // Microphone samples at the phone's own rate in, 16 kHz out, a block at a time. Each sample
 // out is the mean of the samples it covers, which keeps out most of the sound too high for
@@ -87,10 +90,11 @@ export const liveLanguage = (screen) => ({ hi: 'hi-IN', kn: 'kn-IN', pa: 'pa-IN'
 // Whose voice a final is in: of the voices heard in the clips cut as always (`turns`, each
 // { start, end, voice } on the session's clock, `voice` being its place among the visit's voices
 // or -1 when there was too little of it to tell), the one that overlaps the final's `start` to
-// `end` the longest, with how many seconds it overlaps. -1 when none does, or the final has no times.
+// `end` the longest, with how many seconds it overlaps. -1 unless that voice covers at least
+// VOICE_SHARE of the final: a final the voices cover only in part may well be someone else's too.
 export function voiceAt(turns, start, end) {
   const heard = new Map();
-  if (Number.isFinite(start) && Number.isFinite(end)) {
+  if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
     for (const turn of turns) {
       const overlap = Math.min(end, turn.end) - Math.max(start, turn.start);
       if (turn.voice >= 0 && overlap > 0) heard.set(turn.voice, (heard.get(turn.voice) || 0) + overlap);
@@ -98,32 +102,85 @@ export function voiceAt(turns, start, end) {
   }
   let voice = -1;
   for (const [who, seconds] of heard) if (voice === -1 || seconds > heard.get(voice)) voice = who;
-  return { voice, seconds: voice === -1 ? 0 : heard.get(voice) };
+  if (voice === -1 || heard.get(voice) < VOICE_SHARE * (end - start)) return { voice: -1, seconds: 0 };
+  return { voice, seconds: heard.get(voice) };
+}
+
+// What each listening run heard goes on in the order it was said (`give`), though a run that has
+// stopped can still bring its last words and clips after the next run has begun. open() starts a
+// run, with give(item) for what it brings and done() once it can bring nothing more. A run's
+// items go on at once while every run before it is done, and wait in order until then.
+export function handoff(give) {
+  const runs = [];
+  const next = () => {
+    while (runs.length && runs[0].done) {
+      runs.shift();
+      for (const item of runs[0]?.waiting.splice(0) || []) give(item);
+    }
+  };
+  return {
+    open() {
+      const run = { done: false, waiting: [] };
+      runs.push(run);
+      return {
+        give(item) {
+          if (runs[0] === run) give(item);
+          else run.waiting.push(item);
+        },
+        done() {
+          run.done = true;
+          next();
+        },
+      };
+    },
+  };
+}
+
+// Tasks run one at a time, in the order added, each only while `current()` holds (the visit they
+// were for is still on screen), with `signal`, which stops the one running when it is aborted.
+export function taskLine(current, signal) {
+  let line = Promise.resolve();
+  return {
+    add(task) {
+      line = line.then(() => (current() && !signal.aborted ? task(signal) : undefined)).catch(() => {});
+      return line;
+    },
+  };
 }
 
 const level = (samples) => Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
 
-// One live session over a WebSocket to `url` (/api/live). push() takes 16 kHz samples as they
-// are recorded, and flush() asks for a final at a pause the app has heard. stop() ends the session
-// and resolves to the WAV clips of any speech no final covered (most often none).
-// onPartial({ utterance, text }) and onFinal({ utterance, text, language, start, end }) bring the
-// words; utterances are numbered from 0 for the whole session, and a final's `start` and `end` are
-// where it lies in seconds from the first audio pushed (null when Sarvam did not say), so it can
-// be matched with the voices of the same stretch. A final over silence comes with no words.
+// One live session over a WebSocket to `url` (/api/live). push(samples, muted) takes 16 kHz samples
+// as they are recorded (`muted` while the phone itself speaks in Try it: Sarvam is sent silence,
+// and nothing said then is used), and flush() ends a sentence at a pause the app has heard.
+// stop() ends the session and resolves to the WAV clips of any speech no final turned into words
+// (most often none). onPartial({ utterance, text }) and onFinal({ utterance, text, language,
+// start, end, audio }) bring the words; utterances are numbered from 0 for the whole session.
 // onError({ error, message, clips }) means the session is over, with `clips` the speech it did
 // not turn into words.
+//
+// Every sample has its place, counted from the first pushed, and each flush marks a place too,
+// kept until its sentence is settled and marked again on a new socket. A sentence is the audio
+// between two marks, so each final is for a known stretch of samples: its `start` and `end`, in
+// seconds, and its `audio`, as a WAV clip. That audio is let go only once a final with words
+// covers it. A final with no words, a final over audio with nothing in it loud enough to be speech
+// (the level the clip path uses: Sarvam can find words in silence), or a final over audio from
+// while the phone spoke, comes with no words, and its audio stays, to go back as clips.
 export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onError = () => {} }) {
   let socket = null;
   let ready = false;    // the server has said Sarvam is listening
-  let kept = [];        // pieces { pcm, loud } no final has covered yet, in order, with no gaps
-  let keptFrom = 0;     // the sample number kept[0] starts at, counted from the first push
-  let keptTo = 0;       // the sample number the last of kept ends at
-  let covered = 0;      // the sample number the finals so far reach: the audio before it is let go
-  let sentFrom = 0;     // the sample number this socket's audio starts at: Sarvam's times count from it
-  let sentTo = 0;       // the sample number this socket has sent audio up to
+  let kept = [];        // pieces { at, pcm, loud, muted } no final with words has covered, in order
+  let pushed = 0;       // the place the next piece starts at
+  let marks = [];       // where flushes ended sentences, in order, kept until their audio is settled
+  let flushedAt = 0;
+  let turns = [];       // this socket's sentences, in order: { from, to (null while open), spans: [[at, end]] }
+  let sent = 0;         // samples this socket has sent: Sarvam's times count in these
+  let sentEnd = 0;      // the place just after the last piece this socket sent
+  let answered = 0;     // the first of this socket's sentences no final has come for
   let burst = 0;        // bytes of kept audio sent at once when this socket opened
   let spokeSince = false; // something loud enough to be speech was sent since the last flush
   let tail = new Float32Array(0); // under 100 ms, waiting for the rest
+  let tailMuted = false;
   let retried = false;  // the socket was opened again, and no final has come since
   let problem = null;   // what the server said went wrong, just before it closed the socket
   let first = 0;        // the session's number for utterance 0 of this socket
@@ -135,12 +192,13 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   let waited;
   let over = false;
 
-  // The audio no final covered, with the last few samples not yet a whole piece, as WAV clips
-  // for the clip path. None when none of it is loud enough to be speech: the clip path drops such
-  // a clip too.
+  const piecesIn = (spans) => kept.filter((piece) => spans.some(([from, to]) => piece.at >= from && piece.at < to));
+  // The audio no final turned into words, with the last few samples not yet a whole piece, as WAV
+  // clips for the clip path. None when none of it is loud enough to be speech: the clip path drops
+  // such a clip too, and so is the phone's own voice in Try it.
   const clips = () => {
-    const left = kept;
-    if (tail.length) left.push({ pcm: toPcm(tail), loud: level(tail) > LOUD });
+    const left = kept.filter((piece) => !piece.muted);
+    if (tail.length && !tailMuted) left.push({ pcm: toPcm(tail), loud: level(tail) > LOUD });
     kept = [];
     tail = new Float32Array(0);
     if (!left.some((piece) => piece.loud)) return [];
@@ -174,37 +232,52 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
     socket.close();
     dropped();
   };
-  // Lets go of the audio up to sample `upto`, which a final has covered: whole pieces, and the
-  // start of the piece it falls in.
-  const cover = (upto) => {
-    if (upto <= covered) return;
-    covered = upto;
-    while (kept.length && keptFrom < covered) {
-      const piece = kept[0];
-      const cut = covered - keptFrom;
-      if (cut >= piece.pcm.length) {
-        kept.shift();
-        keptFrom += piece.pcm.length;
-      } else {
-        piece.pcm = piece.pcm.subarray(cut);
-        keptFrom = covered;
-      }
-    }
+  // A piece goes to Sarvam in the sentence now open on this socket.
+  const send = (piece) => {
+    socket.send(piece.pcm);
+    const spans = turns.at(-1).spans;
+    const end = piece.at + piece.pcm.length;
+    if (spans.at(-1)?.[1] === piece.at) spans.at(-1)[1] = end;
+    else spans.push([piece.at, end]);
+    sent += piece.pcm.length;
+    sentEnd = end;
+    if (piece.loud && !piece.muted) spokeSince = true;
   };
-  const add = (samples) => {
-    const piece = { pcm: toPcm(samples), loud: level(samples) > LOUD };
+  // The sentence now open on this socket ends here, if anything was sent in it.
+  const endTurn = () => {
+    const turn = turns.at(-1);
+    if (!turn.spans.length) return;
+    socket.send(JSON.stringify({ event: 'flush' }));
+    turn.to = sent;
+    turns.push({ from: sent, to: null, spans: [] });
+    spokeSince = false;
+  };
+  // A final, for the sentence it belongs to: the one whose end Sarvam names (its `end`, in seconds
+  // of this socket's audio), or, without one, the one Sarvam numbers it as. Null when neither fits.
+  const turnOf = (said) => {
+    const end = Number(said.end);
+    if (Number.isFinite(end) && end > 0) {
+      for (let i = answered; i < turns.length; i += 1) if (Math.abs((turns[i].to ?? sent) - end * RATE) <= RATE * 0.15) return i;
+      return null;
+    }
+    return Number.isInteger(said.utterance) && said.utterance >= answered && said.utterance < turns.length ? said.utterance : null;
+  };
+  const add = (pcm, loud, muted) => {
+    const piece = { at: pushed, pcm, loud, muted };
     kept.push(piece);
-    keptTo += piece.pcm.length;
-    // No audio is let go before a final covers it. When none has for this long, live words are
-    // not working, and the session ends and hands it all back.
-    if (keptTo - keptFrom > KEEP_SECONDS * RATE) {
+    pushed += pcm.length;
+    // No speech is let go before a final with words covers it. When some has waited this long,
+    // live words are not working, and the session ends and hands it all back. Audio with nothing
+    // loud enough to be speech in it, which the clip path would drop, goes first instead.
+    let held = 0;
+    for (const one of kept) held += one.pcm.length;
+    while (held > KEEP_SECONDS * RATE && !kept[0].loud) held -= kept.shift().pcm.length;
+    if (held > KEEP_SECONDS * RATE) {
       problem = { error: 'no_words', message: 'No words came back for 5 minutes.', retry: false };
       return giveUp();
     }
     if (!ready) return;
-    socket.send(piece.pcm);
-    sentTo += piece.pcm.length;
-    if (piece.loud) spokeSince = true;
+    send(piece);
     // A connection can die without closing, as a phone's does when it changes network. The audio
     // then piles up unsent, so the socket is given up as if it had dropped. The audio sent again
     // all at once on opening is allowed for until it has gone.
@@ -228,17 +301,22 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
       }
       const utterance = first + (Number.isInteger(said.utterance) && said.utterance >= 0 ? said.utterance : 0);
       if (said.event === 'ready') {
-        // Sarvam's times count from the first audio this socket sends: all that is kept.
+        // Everything kept goes again, with the sentences marked where they were, so each final on
+        // this socket is again for a known stretch of samples.
         ready = true;
-        sentFrom = sentTo = keptFrom;
+        turns = [{ from: 0, to: null, spans: [] }];
+        sent = 0;
+        answered = 0;
         burst = 0;
         spokeSince = false;
+        marks = marks.filter((mark) => mark > (kept[0]?.at ?? pushed));
+        sentEnd = kept[0]?.at ?? pushed;
         for (const piece of kept) {
-          socket.send(piece.pcm);
-          sentTo += piece.pcm.length;
+          if (marks.some((mark) => mark >= sentEnd && mark <= piece.at)) endTurn();
+          send(piece);
           burst += piece.pcm.byteLength;
-          if (piece.loud) spokeSince = true;
         }
+        if (marks.some((mark) => mark >= sentEnd)) endTurn();
       } else if (said.event === 'partial') {
         // Words found in a turn of quiet are not words: a partial comes on only once something loud
         // enough to be speech has been sent since the last flush.
@@ -250,26 +328,26 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
         onPartial({ utterance, text });
       } else if (said.event === 'final') {
         next = Math.max(next, utterance + 1);
-        retried = false;
         shown.delete(utterance);
-        // The audio the final covers is let go, to the sample. Its `end` is trusted only within the
-        // audio this socket sent (a twentieth of a second past it is the same audio, rounded):
-        // without one, all of it stays, to be sent again or handed back.
-        const upto = typeof said.end === 'number' && said.end > 0 ? sentFrom + Math.round(said.end * RATE) : Infinity;
-        const end = upto <= sentTo + RATE / 20 ? said.end : null;
-        const start = typeof said.start === 'number' && end !== null && said.start >= 0 && said.start <= end ? said.start : null;
-        // A final over audio with nothing in it loud enough to be speech, by the level the clip path
-        // uses, is Sarvam finding words in silence, as it can when a flush ends a turn of quiet. It
-        // comes with no words, as the clip path drops a clip nobody spoke in. Without times it stands.
-        const from = start === null ? -Infinity : sentFrom + Math.round(start * RATE);
-        let spoke = end === null;
-        for (let i = 0, at = keptFrom; !spoke && i < kept.length && at < upto; at += kept[i].pcm.length, i += 1) {
-          spoke = kept[i].loud && at + kept[i].pcm.length > from;
+        const index = turnOf(said);
+        if (index === null) return onFinal({ utterance, text: '', language: null, start: null, end: null, audio: null });
+        answered = index + 1;
+        retried = false;
+        const { spans } = turns[index];
+        const pieces = piecesIn(spans);
+        const words = typeof said.text === 'string' ? said.text.trim() : '';
+        const phone = pieces.some((piece) => piece.muted);
+        const speech = pieces.some((piece) => piece.loud && !piece.muted);
+        const start = spans.length ? spans[0][0] / RATE : null;
+        const end = spans.length ? spans.at(-1)[1] / RATE : null;
+        if (!words || phone || !speech) {
+          // Nothing to use. The phone's own voice alone is let go; anything else stays.
+          if (pieces.length && pieces.every((piece) => piece.muted)) kept = kept.filter((piece) => !pieces.includes(piece));
+          return onFinal({ utterance, text: '', language: null, start, end, audio: null });
         }
-        if (end !== null) cover(Math.min(upto, sentTo));
-        // Sarvam's times count from this socket's first audio; the app's from the session's.
-        const at = (seconds) => (seconds === null ? null : sentFrom / RATE + seconds);
-        onFinal({ utterance, text: spoke ? said.text || '' : '', language: said.language || null, start: at(start), end: at(end) });
+        kept = kept.filter((piece) => !pieces.includes(piece));
+        marks = marks.filter((mark) => mark > (kept[0]?.at ?? pushed));
+        onFinal({ utterance, text: words, language: said.language || null, start, end, audio: wavOf(pieces.map((piece) => piece.pcm)) });
       } else if (said.event === 'error') {
         problem = said;
       }
@@ -278,26 +356,40 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   };
   open();
 
+  // Ends the sentence being said here, at a pause the app has heard. The place is kept, so it
+  // holds on a new socket too.
+  const flush = () => {
+    if (over || ending || pushed <= (marks.at(-1) ?? 0) || Date.now() - flushedAt < FLUSH_GAP_MS) return;
+    flushedAt = Date.now();
+    marks.push(pushed);
+    if (ready) endTurn();
+  };
   return {
-    // Asks for a final now, for what was said since the last: the app calls it at the pauses it hears.
-    flush() {
-      if (!ready || over || ending) return;
-      socket.send(JSON.stringify({ event: 'flush' }));
-      spokeSince = false;
-    },
-    push(samples) {
+    flush,
+    push(samples, muted = false) {
       if (over || ending) return;
+      // The phone starting or stopping speaking ends a sentence, so its own voice is a sentence of
+      // its own, and no piece holds some of each.
+      if (muted !== tailMuted) {
+        if (tail.length) add(toPcm(tail), level(tail) > LOUD, tailMuted);
+        tail = new Float32Array(0);
+        tailMuted = muted;
+        flush();
+      }
       const all = new Float32Array(tail.length + samples.length);
       all.set(tail);
-      all.set(samples, tail.length);
+      if (!muted) all.set(samples, tail.length); // the phone's own voice goes as silence
       let at = 0;
-      for (; at + PIECE <= all.length; at += PIECE) add(all.subarray(at, at + PIECE));
+      for (; at + PIECE <= all.length; at += PIECE) {
+        const part = all.subarray(at, at + PIECE);
+        add(toPcm(part), level(part) > LOUD, muted);
+      }
       tail = all.slice(at);
     },
     stop() {
       if (stopped) return stopped;
       if (over) return Promise.resolve([]);
-      if (tail.length) add(tail);
+      if (tail.length) add(toPcm(tail), level(tail) > LOUD, tailMuted);
       tail = new Float32Array(0);
       stopped = new Promise((resolve) => {
         ending = resolve;
@@ -314,6 +406,34 @@ export function liveSession({ url, onPartial = () => {}, onFinal = () => {}, onE
   };
 }
 
+// Whether the audio of the page needs starting again: Safari can open it suspended, and then it
+// hears only silence, and on an iPhone a call or another app's sound leaves it interrupted.
+export const asleep = (state) => state === 'suspended' || state === 'interrupted';
+
+// The microphone reader, which runs beside the page and sends what it heard every 20 ms or so.
+// Asked to drain, it sends what it holds at once, then says so, so the end of the last word is
+// not cut off when the microphone stops.
+export const READER = `registerProcessor('live-reader', class extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.block = new Float32Array(Math.round(sampleRate / 50));
+    this.at = 0;
+    this.port.onmessage = () => {
+      if (this.at) this.port.postMessage(this.block.slice(0, this.at));
+      this.at = 0;
+      this.port.postMessage('drained');
+    };
+  }
+  process([input]) {
+    const samples = input[0];
+    if (samples) for (const sample of samples) {
+      this.block[this.at++] = sample;
+      if (this.at === this.block.length) { this.port.postMessage(this.block.slice()); this.at = 0; }
+    }
+    return true;
+  }
+});`;
+
 // Live words from a microphone stream the app has opened, in `language` (such as 'hi-IN') or
 // any language when not given. Resolves to { stop, flush } once the microphone is being read, and
 // throws when this browser cannot read it that way: the app then records clips instead. The
@@ -326,8 +446,7 @@ export async function startLive({ stream, language, muted = () => false, onParti
   if (language) url.searchParams.set('language', language);
 
   const audio = new AudioContext();
-  // Safari can open it suspended, and then it hears only silence.
-  const wake = () => audio.state === 'suspended' && audio.resume().catch(() => {});
+  const wake = () => asleep(audio.state) && audio.resume().catch(() => {});
   wake();
   audio.onstatechange = wake;
   const source = audio.createMediaStreamSource(stream);
@@ -336,30 +455,17 @@ export async function startLive({ stream, language, muted = () => false, onParti
   quiet.connect(audio.destination);
   const resample = makeResampler(audio.sampleRate);
   let session = null;
-  const heard = (samples) => {
-    const out = resample(samples);
-    session?.push(muted() ? new Float32Array(out.length) : out);
-  };
+  // What the microphone heard while the phone itself spoke is marked as such (liveSession).
+  const heard = (samples) => session?.push(resample(samples), muted());
+  let drained = () => {};
 
   let reader;
   try {
-    // The reader runs beside the page, and sends what it heard every 20 ms or so.
-    const code = `registerProcessor('live-reader', class extends AudioWorkletProcessor {
-      constructor() { super(); this.block = new Float32Array(Math.round(sampleRate / 50)); this.at = 0; }
-      process([input]) {
-        const samples = input[0];
-        if (samples) for (const sample of samples) {
-          this.block[this.at++] = sample;
-          if (this.at === this.block.length) { this.port.postMessage(this.block.slice()); this.at = 0; }
-        }
-        return true;
-      }
-    });`;
-    const module = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    const module = URL.createObjectURL(new Blob([READER], { type: 'text/javascript' }));
     await audio.audioWorklet.addModule(module);
     URL.revokeObjectURL(module);
     reader = new AudioWorkletNode(audio, 'live-reader');
-    reader.port.onmessage = ({ data }) => heard(data);
+    reader.port.onmessage = ({ data }) => (data === 'drained' ? drained() : heard(data));
   } catch {
     // An older browser has no AudioWorklet: the older way, read on the page.
     reader = audio.createScriptProcessor(4096, 1, 1);
@@ -383,8 +489,17 @@ export async function startLive({ stream, language, muted = () => false, onParti
       onError?.(problem);
     },
   });
+  // The last few milliseconds the reader holds come out before it is shut, so the end of the
+  // last word is not cut off. The older way holds nothing back.
+  const drain = () => new Promise((done) => {
+    if (!reader.port) return done();
+    drained = done;
+    reader.port.postMessage('drain');
+    setTimeout(done, DRAIN_MS);
+  });
   return {
     stop: async () => {
+      await drain();
       close();
       return session.stop();
     },

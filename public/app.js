@@ -7,6 +7,7 @@ import { recognise, labelOf, voiceOf, nameVoices, joinTurns, wordsHeard, transcr
 import { markRisky, riskyOf, usable } from './risk.js';
 import { scheduleHtml } from './schedule.js';
 import { addQuickPreview, streamPreview, settlePreview, rollbackHeld, applyPreview } from './quick.js';
+import { startLive, liveLanguage, voiceAt, handoff, taskLine } from './live.js';
 import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -1711,7 +1712,7 @@ const newClips = () => clipQueue({
   budget: CLIP_MS,
   holdMs: 2 * STORE_MS, // reading the clip, then writing it
   holding: (item) => !navigator.onLine || Boolean(state.held[item.home]),
-  apply: (item, said) => understand(said, item.faint),
+  apply: (item, said) => (item.take ? item.take(said) : understand(said, item.faint)), // a live final is taken by its session (openLive)
   hold: async (item, error, signal) => {
     await holdClip(item.home, item.clip, item.first, item.faint, item.run, signal);
     if (!error && item.run === visitRun && !signal.aborted) fillHeld(); // with a connection again, the clips kept on the phone go first
@@ -1719,6 +1720,20 @@ const newClips = () => clipQueue({
   drop: (item, error) => (error.limit ? speechLimitReached() : notice(t('clipLeftOut'))),
 });
 let visitClips = newClips(); // the visit's clips not yet in the conversation; a new visit starts a new queue (clearVisit)
+// Each listening run hands what it heard, clips and live finals alike, to the visit's queue in the
+// order it was said, though a run that has stopped can still bring its last words after the next
+// run has begun (handoff in live.js). `visitStop` stops what is still on its way for the visit.
+const newHandoff = () => handoff((take) => take());
+let visitHandoff = newHandoff();
+let visitStop = new AbortController();
+
+// A live final joins the visit's queue like a clip, behind every clip and final before it, and is
+// taken by its session (`take`) once those have gone. While clips wait on the phone, or there is
+// no connection, it is kept on the phone with them, as a clip of its own audio, and read later.
+function finalHeard(final, faint, take) {
+  const home = state.household.id;
+  visitClips.add({ clip: final.audio, first: false, faint, home, run: visitRun, take }, !navigator.onLine || state.held[home] ? null : () => Promise.resolve(final));
+}
 
 // A public copy with keys gives each day and each visitor a budget (src/limits.js). When
 // the server says one is used up, the app carries on as if that key were not set.
@@ -1845,29 +1860,30 @@ const LIVE_ASKED = new URLSearchParams(location.search).get('stt') === 'live';
 const LABEL_WAIT_MS = 1500; // the longest a final waits for its voice before it goes on to Claude without one
 const VOICE_SLACK = 0.5;    // a final ends with the half second of quiet that ended it: its voice is known once the clips reach its speech
 const FLUSH_TALK_MS = 8000; // a final is asked for after this much talk with no pause in it
+const HANDOFF_MS = 8000;    // the longest a stopped run may hold back the next one's words
 let liveOffRun = -1;        // the visit in which live words failed
 const liveWanted = () => LIVE_ASKED && state.config.stt && !state.config.localSpeech && liveOffRun !== visitRun;
 
 // Live words for the visit `run`, from the microphone's `stream`. Partials show in grey as they
-// come (drawTranscript). Each final takes its sentence's place, goes to the instant answers at
-// once (understand), and waits for its voice, at most LABEL_WAIT_MS, before it goes on to Claude
-// (fill). The voices come from the clips cut as always, sent to /api/voiceprint for their turns
-// alone (`voices`): a final takes the voice it overlaps most (voiceAt). Nothing reaches another
-// visit, and nothing heard while the phone itself speaks in Try it is used: Sarvam hears silence
-// then. `fail(problem)` is told when live words stop working, with what they had not turned into
-// words as clips. Gives { faint, clock(), voices(), end() }, or throws when they cannot start.
-async function openLive(stream, run, fail) {
-  const { startLive, liveLanguage, voiceAt } = await import('./live.js');
+// come (drawTranscript). Each final joins the visit's queue (finalHeard, through `give`, the
+// listening run's place in the order), and when its turn comes goes to the instant answers at once
+// (understand) and waits for its voice, at most LABEL_WAIT_MS, before going on to Claude (fill).
+// The voices come from the clips cut as always, sent to /api/voiceprint for their turns alone
+// (`voices`): a final takes the voice that covers most of it (voiceAt). Nothing reaches another
+// visit. In Try it, Sarvam hears silence while the phone itself speaks, and a final over that
+// audio brings no words (liveSession), whenever it comes. `fail(problem)` is told when live words
+// stop working, with what they had not turned into words as clips. Gives { faint, clock(),
+// voices(), flush(), end() }, or throws when they cannot start.
+async function openLive(stream, run, fail, give) {
   const partials = new Map();
   const turns = [];        // the voices heard in the clips, on the live clock: { start, end, voice }
   let heardTo = -Infinity; // how far along the live clock the voices are known
-  let voiced = Promise.resolve(); // clips are read for their voices one at a time, in the order recorded
+  const reads = taskLine(() => run === visitRun, visitStop.signal); // clips are read for their voices one at a time, in order
   const pending = [];      // finals waiting for their voice, in order: { lines, start, end, since }
   let started = Date.now();
-  const used = () => run === visitRun && !state.guide?.speaking;
-  // A final's lines take the voice it overlaps most, labelled for Claude as the clip path labels a
-  // turn (byVoiceprint): once the enumerator's voice is known, and never in Try it, where all that
-  // is heard is the family's (understand).
+  // A final's lines take the voice that covers most of it, labelled for Claude as the clip path
+  // labels a turn (byVoiceprint): once the enumerator's voice is known, and never in Try it, where
+  // all that is heard is the family's (understand).
   const label = ({ lines, start, end }) => {
     const { voice, seconds } = voiceAt(turns, start, end);
     const labelled = !state.guide && voice >= 0 && state.voices.some((known) => known.role === 'enumerator');
@@ -1902,16 +1918,28 @@ async function openLive(stream, run, fail) {
     release(true);
     if (livePartials === partials) livePartials = null;
   };
+  // A final whose turn in the visit's queue has come.
+  const take = ({ text, start, end }, faint) => {
+    if (run !== visitRun) return;
+    const lines = understand([{ text, waitVoice: true }], faint);
+    if (!lines?.length) return;
+    pending.push({ lines, start, end, since: Date.now() });
+    setTimeout(release, LABEL_WAIT_MS);
+    release();
+  };
   const live = {
     faint: false, // someone talked too softly since the last final: what comes of it is marked for checking
     clock: () => (Date.now() - started) / 1000,
     // A clip recorded from `from` to `to` on the live clock: its voices, when it was kept (`sound`).
+    // Nothing more of it is read, or sent, once the visit has changed.
     voices(sound, from, to) {
-      voiced = voiced.then(async () => {
+      reads.add(async (signal) => {
         let cut = null;
         if (sound && state.config.voice) {
           try {
-            cut = await askTurns(await toSamples(sound), '/api/voiceprint');
+            const samples = await toSamples(sound);
+            if (signal.aborted || run !== visitRun) return;
+            cut = await askTurns(samples, '/api/voiceprint', signal);
           } catch { /* this browser could not read the clip back: no voices from it */ }
         }
         if (run !== visitRun) return; // its voices must not join the next visit's
@@ -1922,12 +1950,12 @@ async function openLive(stream, run, fail) {
     },
     // A sentence has ended: Sarvam is asked for its final now.
     flush: () => session.flush(),
-    // The microphone has stopped: the last words still come, and what was not turned into words goes as clips.
+    // The microphone has stopped: the last words still come, and what was not turned into words
+    // goes as clips, after them. Resolves once all of it has been handed on.
     end() {
-      session.stop().then((kept) => {
+      return session.stop().then((kept) => {
         done();
-        if (run !== visitRun) return;
-        for (const sound of kept) clipRecorded(sound, false, live.faint);
+        for (const sound of kept) give(() => clipRecorded(sound, false, live.faint));
         drawTranscript();
       });
     },
@@ -1937,21 +1965,18 @@ async function openLive(stream, run, fail) {
     language: liveLanguage(language()),
     muted: () => Boolean(state.guide?.speaking),
     onPartial({ utterance, text }) {
-      if (!used() || !text.trim()) return;
+      if (run !== visitRun || state.guide?.speaking || !text.trim()) return;
       partials.set(utterance, text);
       if (!state.filling) setStage('heard');
       drawTranscript();
     },
-    onFinal({ utterance, text, start, end }) {
-      partials.delete(utterance);
-      const lines = used() && text.trim() ? understand([{ text, waitVoice: true }], live.faint) : null;
-      if (lines?.length) {
-        live.faint = false;
-        pending.push({ lines, start, end, since: Date.now() });
-        setTimeout(release, LABEL_WAIT_MS);
-        release();
-      }
+    onFinal(final) {
+      partials.delete(final.utterance);
       drawTranscript();
+      if (run !== visitRun || !final.text.trim()) return;
+      const { faint } = live;
+      live.faint = false;
+      give(() => finalHeard(final, faint, (said) => take(said, faint)));
     },
     onError(problem) {
       done();
@@ -1980,11 +2005,15 @@ async function listenWithSarvam() {
   audio.createMediaStreamSource(stream).connect(meter);
   const samples = new Float32Array(meter.fftSize);
   const type = recorderType((kind) => MediaRecorder.isTypeSupported?.(kind));
+  // This run's place in the order things heard go on in (handoff in live.js). Nothing it brings
+  // reaches another visit.
+  const source = visitHandoff.open();
+  const give = (take) => source.give(() => run === visitRun && take());
   // Live words where asked for. If they cannot start, the clips carry the words as always.
   let live = null;
   if (liveWanted()) {
     try {
-      live = await openLive(stream, run, (problem) => fallBack(problem));
+      live = await openLive(stream, run, (problem) => fallBack(problem), give);
     } catch {
       liveOffRun = run;
     }
@@ -1999,16 +2028,18 @@ async function listenWithSarvam() {
   const startClip = () => {
     const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
     const mine = { recorder, parts: [], how: null, live, from: live?.clock() };
+    mine.stopped = new Promise((settle) => { mine.settle = settle; });
     recorder.ondataavailable = (event) => event.data.size && mine.parts.push(event.data);
     // The last clip finishes only after the microphone has stopped. If the visit has changed by
     // then, it is dropped, and so is a clip that holds no sound. It goes with the type it was recorded in.
     recorder.onstop = () => {
       const { keep, first, faint } = mine.how || cutter.sofar(); // a microphone taken away stops the clip by itself
       const sound = new Blob(mine.parts, { type: recorder.mimeType || type });
+      mine.settle();
       if (run !== visitRun) return;
       // With live words on, the words come from them, and the clip only tells the voices apart.
       if (mine.live) mine.live.voices(keep && sound.size ? sound : null, mine.from, mine.to ?? mine.live.clock());
-      else if (keep && sound.size) clipRecorded(sound, first, faint);
+      else if (keep && sound.size) give(() => clipRecorded(sound, first, faint));
     };
     recorder.start();
     clip = mine;
@@ -2030,7 +2061,7 @@ async function listenWithSarvam() {
     endClip({ keep: false });
     startClip();
     cutter.restart(Date.now());
-    for (const sound of kept) clipRecorded(sound, false, faint);
+    for (const sound of kept) give(() => clipRecorded(sound, false, faint));
     notice(t('liveStopped'));
   };
   startClip();
@@ -2071,9 +2102,13 @@ async function listenWithSarvam() {
   const stop = () => {
     clearInterval(timer);
     $('faint').hidden = true;
+    const last = clip;
     endClip(cutter.sofar()); // what was said up to now is sent
-    live?.end(); // its last words still come
+    const ended = live?.end(); // its last words still come
     live = null;
+    // A later run's words go on only after this one's last clip and last live words, or after
+    // HANDOFF_MS should those never come.
+    Promise.race([Promise.all([last.stopped, ended]), new Promise((wait) => setTimeout(wait, HANDOFF_MS))]).finally(() => source.done());
     stream.getTracks().forEach((track) => track.stop());
     audio.onstatechange = null;
     audio.close();
@@ -2261,6 +2296,9 @@ function clearVisit() {
   clearTimeout(state.backoff?.timer); // words of this visit are not sent again
   visitClips.end(); // nor are its clips still on their way passed on: their requests are stopped
   visitClips = newClips();
+  visitHandoff = newHandoff();
+  visitStop.abort(); // nor are the voices of its live words still being read (openLive)
+  visitStop = new AbortController();
   replaying?.abort(Object.assign(new Error('The visit has changed.'), { ended: true })); // nor is a waiting clip still being read (fillHeld)
   replaying = null;
   state.catching = false; // so the next household's waiting clips can be read at once
