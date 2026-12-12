@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tidyHomes, FIELDS, applyUpdates, missingFor, looksWrong, needsReview, askList, readback, encodeShare, decodeShare, progress, toCsv, digitsHeard, numberWasHeard } from '../public/schema.js';
+import { tidyHomes, FIELDS, applyUpdates, keepApprovals, quoteFound, missingFor, looksWrong, needsReview, askList, readback, encodeShare, decodeShare, progress, toCsv, digitsHeard, numberWasHeard } from '../public/schema.js';
 import { DEMO } from './scripted-visit.js';
 
 const keys = (person) => missingFor(person).map((f) => f.key);
@@ -139,7 +139,7 @@ test('saved households export as a spreadsheet with a row per person', () => {
   const lines = csv.split('\r\n');
   assert.equal(lines.length, 4); // the headings, then three people
   assert.ok(lines[0].startsWith('"House no.","Building no.","Block","Status","Q1 Name"'));
-  assert.equal(lines[0].split('","').length, 4 + FIELDS.length + 1); // the last column lists the answers to check
+  assert.equal(lines[0].split('","').length, 4 + FIELDS.length + 3); // then whether the family agreed, who is approved, and the answers to check
   assert.ok(lines[1].startsWith('"12","7","101","pending","Ramesh ""Raju"" Kumar"'));
   assert.ok(lines[2].includes(`"'=SUM(A1)"`)); // not left to run as a formula
   assert.ok(lines[2].includes('"XXXX XXXX 9012"') && !csv.includes('123456789012')); // an Aadhaar number is masked
@@ -204,4 +204,61 @@ test('saved households keep one demo run and one copy of each household, newest 
   const kept = tidyHomes(homes, isDemo);
   assert.deepEqual(kept.map((h) => h.id), ['a', 'b', 'e']);
   assert.equal(kept[0].demo, true);
+});
+
+test('family links fill only empty answers and follow a corrected name', async () => {
+  const { linkFamily } = await import('../public/schema.js');
+  let persons = [
+    { id: 'p1', name: 'Ramesh', relation: 'head', sex: 'male' },
+    { id: 'p2', name: 'Sunita', relation: 'wife', sex: 'female' },
+    { id: 'p3', name: 'Ankit', relation: 'son', sex: 'male', father_name: 'Ramesh Kumar' },
+  ];
+  persons = linkFamily(persons);
+  assert.equal(persons[1].spouse_name, 'Ramesh');
+  assert.equal(persons[0].spouse_name, 'Sunita');
+  assert.equal(persons[0].marital_status, 'currently married');
+  assert.ok(!needsReview(persons[1], 'spouse_name'));
+  assert.equal(persons[2].father_name, 'Ramesh Kumar'); // heard, so kept
+  assert.equal(persons[2].mother_name, 'Sunita');
+  assert.ok(needsReview(persons[2], 'mother_name'));
+  persons = applyUpdates(persons, [{ id: 'p1', name: 'Ramesh Yadav' }]).persons;
+  persons = linkFamily(persons);
+  assert.equal(persons[1].spouse_name, 'Ramesh Yadav');
+  persons = applyUpdates(persons, [{ id: 'p2', spouse_name: 'Ramesh Y.' }]).persons;
+  persons = linkFamily(persons);
+  assert.equal(persons[1].spouse_name, 'Ramesh Y.'); // said out loud wins
+  assert.equal(linkFamily([{ id: 'p1', name: 'A', relation: 'son' }])[0].father_name, undefined); // no head, no links
+});
+
+test('the words behind an answer must be in what was heard, whole words in order', () => {
+  const heard = '[enumerator] आपकी उम्र? [family 2: Manoj] मैं जगदीश प्रसाद, घर का मुखिया, 68 साल का हूँ। 10वीं पास।';
+  assert.ok(quoteFound('68 साल का हूँ', heard));
+  assert.ok(quoteFound('घर का मुखिया ... 10वीं पास', heard)); // two pieces from different places
+  assert.ok(quoteFound('आपकी उम्र? मैं जगदीश प्रसाद', heard)); // a question and its answer, across the voice label
+  assert.ok(quoteFound('GHAR KA MUKHIYA.', 'main ghar ka mukhiya hoon')); // capitals and punctuation do not matter
+  assert.ok(!quoteFound('70 साल का हूँ', heard)); // not what was said
+  assert.ok(!quoteFound('8 साल का हूँ', heard)); // part of a word is not the word
+  assert.ok(!quoteFound('', heard) && !quoteFound('...', heard)); // no words at all
+});
+
+test('an answer keeps the family\'s words for it, under the person it landed on', () => {
+  const { quotes } = applyUpdates([], [{ id: null, name: 'Ramesh', age: '52', quotes: { name: 'मैं रमेश', age: '52 साल' } }]);
+  assert.deepEqual(quotes, { p1: { name: 'मैं रमेश', age: '52 साल' } });
+});
+
+test('an approval lasts until that member\'s answers or red marks change', () => {
+  const before = [{ id: 'p1', name: 'Ramesh', age: '52', approved: true }, { id: 'p2', name: 'Sunita', approved: true }];
+  const { persons } = applyUpdates(before, [{ id: 'p1', age: '54' }]);
+  const after = keepApprovals(before, persons);
+  assert.equal(after[0].approved, undefined); // his age changed
+  assert.equal(after[1].approved, true); // nothing about her changed
+  const doubted = keepApprovals(before, applyUpdates(before, [{ id: 'p2', name: 'Sunita', unsure: ['name'] }]).persons);
+  assert.equal(doubted[1].approved, undefined); // the same answer, now in doubt
+});
+
+test('the spreadsheet says whether the family agreed to the recording and who is approved', () => {
+  const lines = toCsv([{ house: '1', building: '', block: '', status: 'pending', consent: { given: true, at: '2026-12-11T05:00:00.000Z' }, persons: [{ name: 'Ramesh', approved: true }, { name: 'Sunita' }] }]).split('\r\n');
+  assert.ok(lines[0].endsWith('"Agreed to recording","Approved","To check"'));
+  assert.ok(lines[1].endsWith('"yes, 2026-12-11T05:00:00.000Z","yes",""'));
+  assert.ok(lines[2].endsWith('"yes, 2026-12-11T05:00:00.000Z","no",""'));
 });

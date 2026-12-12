@@ -3,16 +3,17 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
-import { ENUMS, FIELDS, KEYS, ALWAYS_HERE, missingFor, numberWasHeard } from '../public/schema.js';
+import { ENUMS, FIELDS, KEYS, ALWAYS_HERE, missingFor, numberWasHeard, looksWrong, aadhaarLooksWrong, quoteFound, numberHider, hasMarker } from '../public/schema.js';
 
 const MODEL = process.env.CLAUDE_MODEL || 'claude-fable-5-2';
 const ID_NUMBERS = ['mobile', 'aadhaar', 'voter_id', 'passport'];
 
 // With 47 fields per person, Claude returns only the fields a stretch
 // establishes, as a short list, instead of every field with most left empty.
+// `quote` comes before `value`, so Claude finds the family's words first and reads the answer off them.
 const PersonUpdate = z.object({
   id: z.string().nullable(),
-  set: z.array(z.object({ field: z.enum(KEYS), value: z.string(), shown: z.string().nullable(), sure: z.boolean() })),
+  set: z.array(z.object({ field: z.enum(KEYS), quote: z.string(), value: z.string(), shown: z.string().nullable(), sure: z.boolean() })),
 });
 
 // `turns` comes first so Claude settles who said what before it fills anything.
@@ -68,14 +69,22 @@ How to fill "speakers":
 
 How to fill "updates":
 - Return one object per person the new stretch tells you something about. Use the person's existing id. For someone new, set id to null and include their name.
-- "set" lists the fields the new stretch establishes for that person, each as a field name, a value, and "sure". A field you leave out stays as it is. Never guess a value to make the sheet look complete.
+- "set" lists the fields the new stretch establishes for that person, each as a field name, a quote, a value, and "sure". A field you leave out stays as it is. Never guess a value to make the sheet look complete.
+- Relation is to the head. When someone has listed the household by relation ("main, meri wife, mummy aur beti", "hum do log, main aur mere pati") and a person then gives their name without saying the relation, give them the listed relation that fits (sex, age, how they speak of the others), with relation sure false. If two listed relations fit equally, leave relation empty. A household that is only a couple ("hum do miyan-biwi", "bas main aur meri wife") has fitting slots: give the husband "head" and the wife "wife", both relation sure false, unless the talk names a different head.
 - Add a person only when they live in this household. A relative who is only mentioned, such as a late husband or a parent living elsewhere, is not a member. Use the mention to fill the right field of the member it concerns (spouse_name, father_name, mother_name).
+- The census counts people where they usually live. A family member who has lived elsewhere for six months or more and only comes home on visits ("Pune mein naukri karta hai, Diwali pe aata hai", a hostel, the army) may not be a usual resident here, even when the family counts them. Still add them so the enumerator can decide, but give their name and relation sure false. Someone who has come back to live here again is a usual resident as normal. But if the family or the enumerator has already settled that the person is not to be written here ("vahin settled hain", "unko yahan nahi likhenge"), do not add them.
+- Everyone who lives here must get a row, even before their name is known. When the family lists or counts the members ("saat jane", "bahu aur do bachche"), or a family voice speaks about herself or himself as a member ("hum ghar dekhila"), add each member the sheet does not have yet. If their name was not said, set name to a short description in brackets, such as "(wife of the head)" or "(second child of Manoj)", with sure false, and fill what was said about them. If a name was cut off or talked over, write what was heard, with sure false. Once the name is said, return it for that same id with sure true. Never add the same person twice: before adding, check whether a row already on the sheet, named or described, is this person.
 - You may fill what is clearly implied. Relation words imply sex (patni, beti, amma). A child of the head and his wife has them as father and mother. A married couple are each other's spouse. A small child is "never married". When someone states a fact for the whole family ("hum sab Hindu hain"), return an update for every person it covers.
 - relation is the relation to the head of the household, in English ("head", "wife", "son", "mother", "daughter-in-law").
 - Write names in Roman letters as spoken. Write ages and age_at_marriage as plain numbers. If they give years of marriage instead, work out the age at marriage. Write other values in short plain English ("Hindu", "Class 8", "Graduate", "Bhojpuri", "none").
 - If someone declines to answer or does not know, record "not stated" for that field. People are free not to answer.
 - If the family corrects an earlier value, return the corrected value. If they say someone on the sheet does not live in this household, put that id in remove_ids.
 - If the new stretch adds nothing, return empty lists.
+
+How to fill "quote":
+- Every answer carries the family's own words for it. Before the value, copy into "quote" the words that support it: a short phrase from "new", or from "earlier" when the answer was given there, letter for letter as it is in the transcript, in the same script, without the voice labels. Do not translate, correct or tidy it. If the support is in two places, join the two pieces with "...".
+- For an implied value, quote the words it follows from: the relation word for a person's sex, the statement made for the whole family, the enumerator's question together with the family's "haan".
+- The app looks for every quote in the transcript and shows the answer in red when it cannot find it. If you cannot point to words that were said, leave the field out.
 
 How to fill "shown":
 - "value" is always the short plain English described above. The rules and the export work on it.
@@ -87,13 +96,19 @@ How to fill "sure":
 - Most answers are said plainly. Give those sure true, including what follows directly from plain words, such as the sex of someone called "patni".
 - Give sure false when the value is your best reading and could well be wrong: the words look misheard or garbled and you worked out what was meant; the answer was approximate or hesitant ("sattar ke aas-paas", "shayad"); a number came in broken pieces, was restarted, or you are not certain you caught every digit; family members gave different answers; you were not certain which person the fact belongs to and chose the likeliest; or the only support is a weak reply to a leading question.
 - sure false is for a reading that is probably right. If you would only be guessing, still leave the field out.
+- An answer that a family member gives for the whole household without naming anyone, such as religion, caste or SC/ST ("Hindu, Jat", "hum sab Sikh hain"), covers every member it describes. Judge sure for each of them as you would for the speaker. Do not mark it unsure only because the voice that said it belongs to one person. If someone in the family is said to be different, follow that.
 - When the family clearly repeats or confirms a value that is in a person's "review" list, return it again with sure true, even though it is already on the sheet. That clears the red mark.
 
 Notes on particular fields:
 - work_status is about the last year: "main worker" worked 6 months or more, "marginal worker" 3 to 6 months, "semi-marginal worker" under 3 months, "non-worker" did no paid or productive work. Someone who says they farm, run a shop or hold a job, with no sign that it is seasonal, is a main worker. Housework for one's own family, studying and living on a pension are not work here, and they go in non_work_activity.
+- Someone said to be studying now (a school child, a college student), with nothing said about any work they do, is work_status "non-worker" and non_work_activity "student". For a school child this is sure true. For a student aged 18 or more, set sure false, because they may also work.
 - occupation is what the person does ("farmer", "shop assistant", "primary school teacher"). industry is the business it is part of ("crop farming", "mobile phone shop", "government school").
+- occupation and industry are for the main work only: the work that took most of the year. If the talk shows which work is main ("mukhya kaam kheti", or the other work is only "season mein" or "baaki samay"), write only the main work and do not add the side work. If two kinds of work are given and nothing shows which is main, write both and give occupation sure false.
+- education_level is the highest class or degree the person has passed, not the one they are in now. Someone studying in class 5 has passed "Class 4"; someone in B.Sc first year has passed "Class 12"; someone who failed class 12 has passed "Class 11". When the class or degree was said plainly, this counting is not a reason for sure false.
+- For someone studying now, add what they are studying after the class passed, in brackets: "Class 9 (studying in Class 10)", "Class 12 (studying B.Sc 2nd year)". Use the latest class said, after any correction.
 - work_travel is the distance and time to the place of work as said ("8 km, 25 minutes").
 - birthplace and last_residence are the village or town with its district, or the country if outside India. If the person has lived in this village or town since birth, set last_residence to exactly "${ALWAYS_HERE}". A woman who came here after marriage has her earlier village as last_residence and "marriage" as migration_reason.
+- digital_literate answers whether the person uses a mobile phone or the internet. A household-wide statement such as "sabke paas smartphone hai" or "sab phone chala lete hain" covers every member aged 7 or more who is not said to be different: "yes", sure true. Owning a phone that only others use is not enough.
 - permanent_address is "same as present" unless they give another address.
 - children_surviving, children_born and children_last_year are counts of a woman's own children, written like "1 son, 2 daughters" or "none".
 - bank_accounts is how many accounts the person has, as a number.
@@ -104,6 +119,8 @@ Notes on particular fields:
 
 ID numbers (mobile, aadhaar, voter_id, passport):
 - The census asks for these, so record them when a family member gives them. Write digits and letters exactly as said, with no spaces. People say numbers digit by digit, in pairs, or in words in any language. Turn them into digits.
+- Long numbers are hidden before the conversation reaches you. Where six or more digits were said one after another, you see a marker such as <number 2: 10 digits> in their place. The same marker is always the same number, and an ID number already on the sheet shows as its marker too. To record such a number, give its marker as the value, copied exactly. If one number was said in pieces, give the pieces in order with nothing between them. In turns and quotes, copy a marker as it stands, like any other word.
+- A number that reaches you unhidden, in words or in short pieces, you still turn into digits yourself.
 - Never repair a number. If a digit was unclear or the count seems wrong, write only what was heard. The app checks the length and asks the enumerator to look again. A made-up digit is far worse than a short number.
 - Make sure each number goes to the person it belongs to. If you cannot tell whose it is, leave it out.
 - If the person has no such document or phone, record "none". If they would rather not give it, record "not stated".
@@ -116,9 +133,17 @@ let client;
 // Returns { enumerator_name, turns, speakers, updates, remove_ids }. The browser applies them to the sheet, so
 // anything the enumerator corrected by hand in the meantime is not lost.
 export async function extractChanges({ persons, context, utterance, enumerator, labels = 'stretch', show = '' }) {
-  client ||= new Anthropic();
+  // On a crowded network a request can stall without failing. The library would wait ten
+  // minutes and try three times. Here a request is given up after a minute and sent once
+  // more: the slowest stretch in 6,358 measured ones took 39 seconds.
+  client ||= new Anthropic({ timeout: 60000, maxRetries: 1 });
   // What is kept only for showing on the screen is not sent.
-  const household = persons.map(({ shown, ...p }) => ({ ...p, missing: missingFor(p).map((f) => f.key) }));
+  // Long numbers never reach Claude: each is swapped for a marker here, and the markers in
+  // the reply are swapped back below.
+  const numbers = numberHider();
+  const earlier = numbers.hide(context);
+  const fresh = numbers.hide(utterance);
+  const household = persons.map(({ shown, linked, approved, ...p }) => ({ ...p, ...Object.fromEntries(ID_NUMBERS.filter((key) => p[key]).map((key) => [key, numbers.hide(p[key])])), missing: missingFor(p).map((f) => f.key) }));
 
   // The instructions are the same for every request, so Claude keeps them ready between requests.
   const request = {
@@ -126,7 +151,7 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
     max_tokens: 16000,
     system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
     output_config: { effort: 'low', format: zodOutputFormat(Changes) },
-    messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier: context, show_in: show, voice_labels: labels, new: utterance }) }],
+    messages: [{ role: 'user', content: JSON.stringify({ enumerator, household, earlier, show_in: show, voice_labels: labels, new: fresh }) }],
   };
   // Fast mode runs the same model at about twice the speed for twice the price: on a
   // replayed visit a stretch took about 1.5 seconds instead of 2.7. It has its own limits and
@@ -141,18 +166,32 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
   }
 
   if (response.stop_reason === 'refusal' || !response.parsed_output) return { enumerator_name: null, turns: [], speakers: [], updates: [], remove_ids: [] };
-  const { enumerator_name, turns, speakers, updates, remove_ids } = response.parsed_output;
+  const { enumerator_name, speakers, remove_ids } = response.parsed_output;
+  // The hidden numbers go back in: as digits in an answer, as the words that were said in a
+  // turn or a quote. An answer with a marker for a number that was never hidden is dropped.
+  const turns = response.parsed_output.turns.map((turn) => ({ ...turn, text: numbers.restore(turn.text, 'said') }));
+  const unhide = (c) => {
+    const value = numbers.restore(c.value);
+    return { ...c, value: ID_NUMBERS.includes(c.field) && value !== c.value ? value.replace(/\s+/g, '') : value, quote: numbers.restore(c.quote, 'said'), shown: c.shown && numbers.restore(c.shown) };
+  };
+  const updates = response.parsed_output.updates.map((u) => ({ ...u, set: u.set.map(unhide).filter((c) => !hasMarker(c.value)) }));
   // Back to one flat object per person, which is what the sheet code applies, with
   // the fields Claude was not sure of listed in `unsure`.
   // A value outside a field's fixed options is dropped rather than entered.
   const allowed = ({ field, value }) => !ENUMS[field] || ENUMS[field].includes(value);
-  // An ID number is trusted only when code can find its digits in what was heard. If it
-  // cannot, the number is still shown, marked for checking, whatever Claude said of it.
+  // An ID number is trusted only when code can find its digits in what was heard, it has
+  // the right number of digits, and (for Aadhaar) its check digit adds up. If not, the
+  // number is still shown as heard, marked for checking, whatever Claude said of it.
   const heard = `${context} ${utterance}`;
-  const doubtful = (c) => !c.sure || (ID_NUMBERS.includes(c.field) && !numberWasHeard(c.value, heard));
+  const field = (key) => FIELDS.find((f) => f.key === key);
+  const idDoubtful = (c) => ID_NUMBERS.includes(c.field) && (!numberWasHeard(c.value, heard) || looksWrong(field(c.field), c.value) || (c.field === 'aadhaar' && aadhaarLooksWrong(c.value)));
+  // The words behind an answer must be in what was heard, or the answer is marked for checking too.
+  const quoted = (c) => quoteFound(c.quote, heard);
+  const doubtful = (c) => !c.sure || idDoubtful(c) || !quoted(c);
   const flat = (set) => ({
     ...Object.fromEntries(set.map((c) => [c.field, c.value])),
     unsure: set.filter(doubtful).map((c) => c.field),
+    quotes: Object.fromEntries(set.filter(quoted).map((c) => [c.field, c.quote.trim()])), // only words that were found are ever shown
     shown: Object.fromEntries(set.filter((c) => c.shown && show).map((c) => [c.field, c.shown])),
   });
   return {
@@ -167,6 +206,7 @@ export async function extractChanges({ persons, context, utterance, enumerator, 
 export function describeError(error) {
   if (error instanceof Anthropic.AuthenticationError) return { status: 401, message: 'The Claude key was rejected.' };
   if (error instanceof Anthropic.RateLimitError) return { status: 429, message: 'Claude is busy. Try again in a moment.' };
+  if (error instanceof Anthropic.APIConnectionError) return { status: 504, message: 'Could not reach Claude. Check the connection.' };
   if (error instanceof Anthropic.APIError) return { status: 502, message: `Claude returned an error (${error.status}).` };
   return { status: 500, message: 'Something went wrong on the server.' };
 }

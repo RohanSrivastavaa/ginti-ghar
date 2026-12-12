@@ -143,44 +143,112 @@ const TEENS = ['ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'si
 const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
 const REPEATS = { double: 2, डबल: 2, triple: 3, ट्रिपल: 3 };
 
-// Every digit said in a stretch of talk, in order, as one string. Voice labels such as
-// "[family 2]" are left out, so their numbers do not count as something said.
-export function digitsHeard(text) {
-  const words = String(text || '')
-    .toLowerCase()
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/[०-९]/g, (d) => '०१२३४५६७८९'.indexOf(d))
-    .split(/[^\p{L}\p{M}\p{N}]+/u)
-    .filter(Boolean);
-  let out = '';
+// Every number said in a stretch of talk, in order: its digits, and where its words start
+// and end in the text. Voice labels such as "[family 2]" are left out, so their numbers do
+// not count as something said.
+function numbersSaid(text) {
+  const source = String(text || '');
+  const labels = [...source.matchAll(/\[[^\]]*\]/g)].map((m) => [m.index, m.index + m[0].length]);
+  const words = [...source.matchAll(/[\p{L}\p{M}\p{N}]+/gu)]
+    .filter((m) => !labels.some(([from, to]) => m.index >= from && m.index < to))
+    .map((m) => ({ word: m[0].toLowerCase().replace(/[०-९]/g, (d) => '०१२३४५६७८९'.indexOf(d)), start: m.index, end: m.index + m[0].length }));
+  const out = [];
   let times = 1; // "double seven" is 77
+  let from = null; // where "double" started
   for (let i = 0; i < words.length; i += 1) {
-    const word = words[i];
+    const { word, start } = words[i];
     let said = '';
     if (/^\d+$/.test(word)) said = word;
     else if (DIGIT_OF.has(word)) said = DIGIT_OF.get(word);
     else if (TEENS.includes(word)) said = String(10 + TEENS.indexOf(word));
     else if (TENS.includes(word)) {
       // "ninety eight" is 98, and "ninety" by itself is 90
-      const unit = DIGIT_OF.get(words[i + 1]);
-      const pair = unit && unit !== '0' && /^[a-z]+$/.test(words[i + 1]);
+      const unit = DIGIT_OF.get(words[i + 1]?.word);
+      const pair = unit && unit !== '0' && /^[a-z]+$/.test(words[i + 1].word);
       said = `${TENS.indexOf(word) + 2}${pair ? unit : '0'}`;
       if (pair) i += 1;
     } else if (REPEATS[word]) {
       times = REPEATS[word];
+      from = start;
       continue;
     }
-    out += said.repeat(times);
+    if (said) out.push({ digits: said.repeat(times), start: from ?? start, end: words[i].end });
     times = 1;
+    from = null;
   }
   return out;
 }
+
+export const digitsHeard = (text) => numbersSaid(text).map((n) => n.digits).join('');
+
+// ---------- long numbers are hidden from Claude ----------
+
+// A mobile, Aadhaar, voter or passport number does not need to be read by Claude: Claude
+// only has to say whose it is. So before a stretch is sent, every run of digits this long
+// or longer is swapped for a marker such as "<number 1: 10 digits>", and the reply's markers
+// are swapped back here. Shorter numbers (ages, years, counts) are left for Claude to read.
+// A number said in words this code does not know is not hidden, and goes as it was heard.
+export const HIDE_FROM = 6;
+const MARKER = /<number (\d+): \d+ digits>/g;
+
+export function numberHider() {
+  const hidden = []; // { digits, said } for each marker, in order
+  // Digits said one after another, with only spaces, commas, hyphens or a pause ("...") between, are one number.
+  const hide = (text) => {
+    const source = String(text ?? '');
+    const runs = [];
+    for (const n of numbersSaid(source)) {
+      const last = runs.at(-1);
+      if (last && /^(?:[\s,-]|\.{2,}|…)*$/.test(source.slice(last.end, n.start))) Object.assign(last, { digits: last.digits + n.digits, end: n.end });
+      else runs.push({ ...n });
+    }
+    let out = '';
+    let at = 0;
+    for (const run of runs.filter((r) => r.digits.length >= HIDE_FROM)) {
+      let i = hidden.findIndex((h) => h.digits === run.digits);
+      if (i < 0) i = hidden.push({ digits: run.digits, said: source.slice(run.start, run.end) }) - 1;
+      out += `${source.slice(at, run.start)}<number ${i + 1}: ${run.digits.length} digits>`;
+      at = run.end;
+    }
+    return out + source.slice(at);
+  };
+  // `as` is "digits" for an answer on the sheet, or "said" for the words as they were heard.
+  const restore = (text, as = 'digits') => String(text ?? '').replace(MARKER, (marker, n) => hidden[n - 1]?.[as] ?? marker);
+  return { hide, restore, count: () => hidden.length };
+}
+export const hasMarker = (text) => new RegExp(MARKER.source).test(String(text ?? ''));
 
 // Whether a number on the sheet can be found in what was heard. A value with fewer than
 // four digits in it ("none", "not stated") has nothing to check.
 export function numberWasHeard(value, heard) {
   const digits = String(value ?? '').replace(/\D/g, '');
   return digits.length < 4 || digitsHeard(heard).includes(digits);
+}
+
+// Every answer comes with the family's own words for it. Code looks for those words in
+// what was heard: the same letters in the same order, whatever the punctuation, capitals
+// or voice labels around them. Two pieces from different places are joined with "...".
+// An answer whose words cannot be found is shown red.
+const quoteText = (text) => String(text ?? '').normalize('NFC').toLowerCase().replace(/\[(?:enumerator|family)[^\]]*\]/g, ' ').replace(/[\p{P}\p{S}]/gu, ' ').replace(/\s+/g, ' ').trim();
+export function quoteFound(quote, heard) {
+  const all = ` ${quoteText(heard)} `;
+  const pieces = String(quote ?? '').split(/\.\.\.|…/).map(quoteText).filter(Boolean);
+  return pieces.length > 0 && pieces.every((piece) => all.includes(` ${piece} `)); // whole words only
+}
+
+// An Aadhaar number has a check digit (Verhoeff), and never starts with 0 or 1. A misheard
+// digit or two swapped neighbours always breaks the check, so such a number goes red. This
+// only marks the number for checking; it never changes a digit. A masked number, or one
+// with fewer than four digits ("none"), has nothing to check.
+const VD = ['0123456789', '1234067895', '2340178956', '3401289567', '4012395678', '5987604321', '6598710432', '7659821043', '8765932104', '9876543210'];
+const VP = ['0123456789', '1576283094', '5803796142', '8916043527', '9453126870', '4286573901', '2793806415', '7046913258'];
+export function aadhaarLooksWrong(value) {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  if (digits.length < 4 || /^XXXX/.test(String(value))) return false;
+  if (digits.length !== 12 || /^[01]/.test(digits)) return true;
+  let c = 0;
+  [...digits].reverse().forEach((d, i) => { c = Number(VD[c][Number(VP[i % 8][Number(d)])]); });
+  return c !== 0;
 }
 
 // An Aadhaar number shows with only its last four digits: on the sheet, in the export and
@@ -245,9 +313,11 @@ export function toCsv(households) {
     const text = String(value ?? '');
     return `"${(/^[=+\-@]/.test(text) ? `'${text}` : text).replaceAll('"', '""')}"`;
   };
-  const head = ['House no.', 'Building no.', 'Block', 'Status', ...FIELDS.map((f) => `Q${f.q} ${f.label}`), 'To check'];
+  const head = ['House no.', 'Building no.', 'Block', 'Status', ...FIELDS.map((f) => `Q${f.q} ${f.label}`), 'Agreed to recording', 'Approved', 'To check'];
+  // Whether the family agreed to the phone listening, and when they were asked.
+  const agreed = (h) => (h.consent ? `${h.consent.given ? 'yes' : 'no'}, ${h.consent.at}` : '');
   const toCheck = (p) => FIELDS.filter((f) => needsReview(p, f.key)).map((f) => f.label).join('; ');
-  const rows = households.flatMap((h) => h.persons.map((p) => [h.house, h.building, h.block, h.status, ...FIELDS.map((f) => (f.key === 'aadhaar' ? maskAadhaar(p[f.key]) : p[f.key])), toCheck(p)]));
+  const rows = households.flatMap((h) => h.persons.map((p) => [h.house, h.building, h.block, h.status, ...FIELDS.map((f) => (f.key === 'aadhaar' ? maskAadhaar(p[f.key]) : p[f.key])), agreed(h), p.approved ? 'yes' : 'no', toCheck(p)]));
   return [head, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
 }
 
@@ -279,6 +349,7 @@ export function askList(persons) {
 export function applyUpdates(persons, updates = [], removeIds = []) {
   const next = persons.filter((p) => !removeIds.includes(p.id)).map((p) => ({ ...p }));
   const changed = {};
+  const quotes = {}; // for each person, the family's words behind each answer this changed
   let counter = persons.reduce((max, p) => Math.max(max, Number(String(p.id).slice(1)) || 0), 0);
 
   for (const u of updates) {
@@ -303,14 +374,85 @@ export function applyUpdates(persons, updates = [], removeIds = []) {
       setReview(target, key, doubted);
       setShown(target, key, u.lang, u.shown?.[key]);
       (changed[target.id] ||= []).push(key);
+      if (u.quotes?.[key]) (quotes[target.id] ||= {})[key] = u.quotes[key];
     }
   }
-  return { persons: next, changed };
+  return { persons: next, changed, quotes };
+}
+
+// An approval covers the answers the enumerator saw. A member whose answers or red marks
+// have changed since, from new talk or from a family link, needs approving again.
+export function keepApprovals(before, after) {
+  const answers = (p) => JSON.stringify([KEYS.map((key) => p[key] ?? ''), [...(p.review || [])].sort()]);
+  const seen = new Map(before.map((p) => [p.id, answers(p)]));
+  for (const p of after) if (p.approved && seen.get(p.id) !== answers(p)) delete p.approved;
+  return after;
+}
+
+// Family links the family never says out loud: the head's wife is married to the head,
+// the head's children have the head and the wife as parents. Only empty answers are filled,
+// and nothing heard is ever overwritten. A spouse link is green unless the name it copies is
+// red; a parent link is red (step-children, a second marriage). `person.linked` remembers
+// what was filled this way, so it follows the name if the name is corrected later, and stops
+// once the enumerator has checked it or something else was written.
+export function linkFamily(persons) {
+  const next = persons.map((p) => ({ ...p }));
+  for (const p of next) {
+    for (const [key, value] of Object.entries(p.linked || {})) {
+      const checked = value.red && !needsReview(p, key);
+      if (p[key] !== value.value || checked) continue;
+      delete p[key];
+      if (value.red) setReview(p, key, false);
+    }
+    delete p.linked;
+  }
+  const relation = (p) => String(p.relation || '').trim().toLowerCase();
+  const one = (list) => (list.length === 1 ? list[0] : null);
+  const of = (r) => next.filter((p) => relation(p) === r);
+  const nameOf = (p) => (p && filled(p.name) && !/^[([]|not stated|unknown/i.test(p.name.trim()) ? p.name : null);
+  const link = (p, key, value, red) => {
+    if (!p || filled(p[key]) || !filled(value)) return;
+    p[key] = value;
+    if (red) setReview(p, key, true);
+    p.linked = { ...p.linked, [key]: { value, red } };
+  };
+  const head = one(of('head'));
+  if (!head) return next;
+  const spouse = one(next.filter((p) => ['wife', 'husband'].includes(relation(p))));
+  if (spouse) {
+    link(spouse, 'marital_status', 'currently married', false);
+    link(head, 'marital_status', 'currently married', false);
+    link(spouse, 'spouse_name', nameOf(head), needsReview(head, 'name'));
+    link(head, 'spouse_name', nameOf(spouse), needsReview(spouse, 'name'));
+  }
+  const father = [head, spouse].find((p) => p?.sex === 'male');
+  const mother = [head, spouse].find((p) => p?.sex === 'female');
+  for (const child of next.filter((p) => ['son', 'daughter'].includes(relation(p)))) {
+    link(child, 'father_name', nameOf(father), true);
+    link(child, 'mother_name', nameOf(mother), true);
+  }
+  link(head, 'mother_name', nameOf(one(of('mother'))), true);
+  link(head, 'father_name', nameOf(one(of('father'))), true);
+  // One daughter-in-law and one son who may be married: a couple, and the grandchildren's parents.
+  const wife = one(of('daughter-in-law'));
+  const son = wife && one(of('son').filter((s) => s.marital_status !== 'never married' && (!filled(s.spouse_name) || s.spouse_name === wife.name)));
+  if (son) {
+    link(wife, 'spouse_name', nameOf(son), true);
+    link(son, 'spouse_name', nameOf(wife), true);
+    for (const child of next.filter((p) => ['grandson', 'granddaughter'].includes(relation(p)))) {
+      link(child, 'father_name', nameOf(son), true);
+      link(child, 'mother_name', nameOf(wife), true);
+    }
+  }
+  return next;
 }
 
 // Spoken to the family in Hindi so they can confirm who was counted.
 export function readback(persons) {
-  const parts = persons.map((p) => [p.name, filled(p.age) && `${p.age} साल`, p.relation].filter(Boolean).join(', '));
+  // A misheard mobile number has no check digit, so the family hearing it read out is the only check.
+  // Digits are spoken one by one, in groups of 5 ("9 8 7 6 5, 4 3 2 1 0").
+  const digits = (v) => String(v).replace(/\D/g, '').replace(/(\d{5})(?=\d)/g, '$1,').split('').join(' ').replace(/ ,/g, ',');
+  const parts = persons.map((p) => [p.name, filled(p.age) && `${p.age} साल`, p.relation, filled(p.mobile) && `मोबाइल ${digits(p.mobile)}`].filter(Boolean).join(', '));
   return `कुल ${persons.length} लोग। ${parts.join('। ')}। क्या यह सब सही है, और कोई छूटा तो नहीं?`;
 }
 

@@ -136,6 +136,7 @@
 
         <section id="share" class="page share" data-page="share" hidden>
           <h2 data-t="shareTitle"></h2>
+          <p id="consentLine" class="hint" hidden></p>
           <div id="qr"></div>
           <div id="shareSheet"></div>
           <button id="printBtn" type="button" data-t="print"></button>
@@ -189,6 +190,18 @@
           <div class="answerfoot">
             <button id="answerClear" type="button" class="remove" data-t="clear"></button>
             <button id="answerClose" type="button" data-t="close"></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Asked before the mic first listens to a household: does the family agree? -->
+      <div id="consentAsk" class="answer" hidden>
+        <div class="answercard">
+          <h3 data-t="consentTitle"></h3>
+          <p class="say" data-t="consentSay"></p>
+          <div class="consentfoot">
+            <button id="consentYes" type="button" class="primary" data-t="consentYes"></button>
+            <button id="consentNo" type="button" data-t="consentNo"></button>
           </div>
         </div>
       </div>

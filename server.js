@@ -125,6 +125,7 @@ app.post('/api/transcribe', slowDown('transcribe'), express.raw({ type: 'audio/*
       method: 'POST',
       headers: { 'api-subscription-key': SARVAM_KEY },
       body: form,
+      signal: AbortSignal.timeout(25000), // a stalled upload ends here, and the app keeps the clip to send again
     });
     const data = await reply.json();
     if (!reply.ok) {

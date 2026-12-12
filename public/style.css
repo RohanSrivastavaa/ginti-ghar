@@ -267,6 +267,11 @@ form { flex: none; display: flex; gap: 8px; }
 .answercard h3 { margin: 2px 0 4px; font-size: 22px; line-height: 1.25; }
 .source { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
 .source > small { font-size: 13px; font-weight: 700; color: var(--soft); }
+/* the family's exact words behind an answer, and who said them */
+.quote { margin: 0 0 8px; padding: 10px 12px; border-inline-start: 4px solid var(--navy); border-radius: 10px; background: #eef2ff; font-size: 17px; font-weight: 700; line-height: 1.35; }
+.quote small { display: block; margin-top: 4px; font-size: 13px; font-weight: 400; color: var(--soft); }
+.consentfoot { display: grid; gap: 10px; margin-top: 14px; }
+.fields > button.primary { display: block; width: 100%; margin-top: 12px; }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
 .choice { border-radius: 999px; }
 .choice.on { background: var(--navy); border-color: var(--navy); color: #fff; }
