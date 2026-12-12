@@ -36,7 +36,10 @@ body {
 .logo { width: 36px; height: 36px; flex: none; border-radius: 28%; box-shadow: 0 4px 12px rgba(20, 33, 61, 0.3); }
 
 /* what sits beside the phone on a wide screen */
-.stage { max-width: 340px; }
+/* In a short window it scrolls on its own, so it never makes the page taller than the window
+   and the phone, tabs and all, stays whole on screen. The padding, taken back by the margin,
+   leaves room for the shadows and focus rings at its edges, which the scrolling would cut. */
+.stage { max-width: 388px; max-height: 100dvh; margin: -24px; padding: 24px; overflow-y: auto; }
 .stage .logo { width: 52px; height: 52px; }
 .stagename { margin: 16px 0 4px; font-size: 36px; font-weight: 800; line-height: 1.1; letter-spacing: -0.02em; }
 .stagetag { margin: 0; font-size: 18px; color: var(--soft); }
@@ -367,9 +370,9 @@ form { flex: none; display: flex; gap: 8px; }
 .dock.listening .stopicon { display: block; width: 18px; height: 18px; fill: #f87171; }
 .dock.listening .wave { display: block; flex: 1; min-width: 0; height: 30px; }
 /* and a red ring keeps pulsing out from the pill, so a recording is plain from across a room.
-   Only in a real visit: while the demo or Try it plays a recording (body.demoing), the pill also
-   shows but the microphone may be off, so it keeps its plain look. */
-body:not(.demoing) .dock.listening .mic { animation: recording 1.6s ease-out infinite; }
+   Only while sound is really being taken in (.recording), in a visit or in Try it. While the demo
+   plays its recordings, or Try it's phone speaks, the pill also shows but the mic is off, so it keeps its plain look. */
+.dock.recording .mic { animation: recording 1.6s ease-out infinite; }
 @keyframes recording { from { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.6); } to { box-shadow: 0 0 0 14px rgba(220, 38, 38, 0); } }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* read out by a screen reader, not shown */
 
@@ -389,9 +392,9 @@ body:not(.demoing) .dock.listening .mic { animation: recording 1.6s ease-out inf
 :root:not([lang="en"]) :is(.nextbody small, .person h4, .turn small, .answercard > small) { letter-spacing: normal; }
 
 @media (prefers-reduced-motion: reduce) {
-  .page, .answercard, .chip.new, .said .turn, .mic::before, .mic::after, .dock.listening .mic { animation: none !important; }
+  .page, .answercard, .chip.new, .said .turn, .mic::before, .mic::after, .dock.recording .mic { animation: none !important; }
   .login, .appbar, .notice, .pages, .dock, .tabs, .mic { transition: none; }
-  body:not(.demoing) .dock.listening .mic { box-shadow: 0 0 0 3px #dc2626; } /* the recording ring, held still */
+  .dock.recording .mic { box-shadow: 0 0 0 3px #dc2626; } /* the recording ring, held still */
 }
 @media (max-width: 1260px) {
   .flow { display: none; }
