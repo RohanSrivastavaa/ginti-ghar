@@ -1,4 +1,7 @@
-import { tidyHomes, FIELDS, KEYS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, surnameFor, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+import { tidyHomes, FIELDS, KEYS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+// Read through the module, not named above, so an older schema.js still kept on the phone
+// (sw.js) cannot stop the app from starting: the sheet then shows no suggested surname.
+import * as sheet from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
@@ -361,7 +364,7 @@ function openAnswer(personId, field, refused = false) {
   const person = state.persons.find((p) => p.id === personId);
   if (!person) return;
   const value = person[field.key];
-  state.answer = { personId, key: field.key, household: state.household.id };
+  state.answer = { personId, key: field.key, household: state.household.id, was: value };
   $('answerWho').textContent = person.name || t('newMember');
   // The answer as the sheet shows it: in the screen's language, and an Aadhaar number with only its last four digits.
   $('answerLabel').textContent = value ? `${t(`f.${field.key}`)}: ${shown(person, field.key)}` : t(`f.${field.key}`);
@@ -412,6 +415,7 @@ function openAnswer(personId, field, refused = false) {
   $('answerForm').hidden = Boolean(options) || readOnly;
   // A suggested surname is in the box, so Save keeps it as the name and a change takes it off.
   $('answerInput').value = (field.key === 'name' && surnameFor(person) ? `${value} ${surnameFor(person)}` : value) || '';
+  state.answer.prefill = $('answerInput').value;
   $('answerInput').inputMode = AGES.includes(field.key) ? 'numeric' : ''; // a phone shows its number keys for an age
   $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
   $('answerClear').hidden = !value || readOnly;
@@ -477,6 +481,10 @@ function closeAnswer() {
   // the chip is found once that is done, in the same household.
   if (open) setTimeout(() => open.household === state.household.id && document.querySelector(`.chip[data-answer="${open.personId} ${open.key}"]`)?.focus());
 }
+
+// Whether Save writes the box. An answer heard again while the card was open is kept over
+// what the box was opened with, unless something was typed into it.
+const keepsTyped = (person, open, typed) => person?.[open.key] === open.was || typed !== open.prefill;
 
 // Sets, or with nothing given clears, the answer that is open. An answer the
 // enumerator has set by hand has been checked, so it is no longer in question.
@@ -567,6 +575,9 @@ function el(tag, className, text) {
   if (text) node.textContent = text;
   return node;
 }
+
+// The surname suggested beside a member's name (linkFamily), or null.
+const surnameFor = (person, lang) => sheet.surnameFor?.(person, lang) ?? null;
 
 // An answer as the sheet shows it: a fixed option in the screen's language, an Aadhaar
 // number with only its last four digits, and anything else as Claude wrote it for a
@@ -2540,6 +2551,8 @@ async function start() {
   $('answer').addEventListener('click', (event) => event.target === $('answer') && closeAnswer()); // a tap outside the card closes it
   $('answerForm').addEventListener('submit', (event) => {
     event.preventDefault();
+    const person = state.persons.find((p) => p.id === state.answer.personId);
+    if (!keepsTyped(person, state.answer, $('answerInput').value)) return closeAnswer();
     setAnswer($('answerInput').value);
   });
   $('newHouseBtn').addEventListener('click', nextHousehold);

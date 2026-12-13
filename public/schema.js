@@ -548,6 +548,12 @@ const SAME_SURNAME = ['wife', 'husband', 'son', 'daughter', 'daughter-in-law', '
 const NOT_SURNAMES = ['kumar', 'kumari', 'devi', 'chandra', 'chand', 'prasad', 'lal', 'nath', 'bai', 'begum', 'khatun', 'rani',
   'कुमार', 'कुमारी', 'देवी', 'चंद्र', 'चन्द्र', 'चंद', 'चन्द', 'प्रसाद', 'लाल', 'नाथ', 'बाई', 'बेगम', 'खातून', 'रानी'];
 
+// The scripts names on the sheet are written in. A name and a surname from two of them, or
+// from one not listed, are never put together.
+const SCRIPTS = ['Latin', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Arabic', 'Ol_Chiki', 'Meetei_Mayek']
+  .map((script) => new RegExp(`\\p{Script=${script}}`, 'u'));
+const scriptOf = (name) => SCRIPTS.findIndex((script) => script.test(name));
+
 // The surname suggested for a member's name (linkFamily), as a reader of `lang` would see it
 // beside the name, or null when there is none to show. The stored name never has it.
 export function surnameFor(person, lang) {
@@ -620,13 +626,12 @@ export function linkFamily(persons) {
     const words = String(name).trim().split(/\s+/);
     return words.length > 1 ? words.at(-1) : null;
   };
-  const latin = (name) => /[a-z]/i.test(name);
-  const surname = nameOf(head) && !needsReview(head, 'name') && lastOf(head.name);
+  const surname = nameOf(head) && !needsReview(head, 'name') && !needsReview(head, 'relation') && lastOf(head.name);
   if (!surname || NOT_SURNAMES.includes(surname.toLowerCase())) return next;
   const otherSurname = (name) => Boolean(nameOf({ name }) && lastOf(name)) && lastOf(name).toLowerCase() !== surname.toLowerCase();
   for (const p of next) {
     const kin = SAME_SURNAME.includes(relation(p)) || (relation(p) === 'sister' && p.marital_status === 'never married');
-    if (!kin || !nameOf(p) || lastOf(p.name) || latin(p.name) !== latin(surname) || isConfirmed(p, 'name')) continue;
+    if (!kin || !nameOf(p) || lastOf(p.name) || scriptOf(p.name) < 0 || scriptOf(p.name) !== scriptOf(surname) || isConfirmed(p, 'name')) continue;
     if (needsReview(p, 'name') || needsReview(p, 'relation') || [p.father_name, p.mother_name, p.spouse_name].some(otherSurname)) continue;
     // The surname as the screen shows the head's name in each language.
     const shown = Object.fromEntries(Object.entries(head.shown || {}).filter(([, f]) => f.name && lastOf(f.name)).map(([code, f]) => [code, lastOf(f.name)]));

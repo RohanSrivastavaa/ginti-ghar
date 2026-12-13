@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { linkFamily, applyUpdates, confirmValue, surnameFor, needsReview, reviewKeys, keepApprovals, markClashes, clashOf, toCsv, encodeShare, decodeShare } from '../public/schema.js';
 
 const family = () => [
@@ -138,4 +140,38 @@ test('the export writes the full name and lists the surname to check, and a shar
   assert.equal(shared[1].name, 'Sunita');
   assert.equal(surnameFor(shared[1]), 'Verma');
   assert.equal(surnameFor(shared[0]), null);
+});
+
+test('nothing is suggested when the head’s relation is in doubt', () => {
+  const persons = linkFamily(family().map((p) => (p.id === 'p1' ? { ...p, review: ['relation'] } : p)));
+  assert.equal(surnameFor(named(persons, 'p2')), null);
+});
+
+test('a first name and a surname in two different scripts are never put together', () => {
+  const pair = (head, member) => surnameFor(linkFamily([{ id: 'p1', name: head, relation: 'head' }, { id: 'p2', name: member, relation: 'son' }])[1]);
+  assert.equal(pair('Ramesh Verma', 'ಕಿರಣ್'), null); // Kannada and Latin
+  assert.equal(pair('रमेश वर्मा', 'ਕਿਰਨ'), null); // Gurmukhi and Devanagari
+  assert.equal(pair('ਰਮੇਸ਼ ਵਰਮਾ', 'Kiran'), null); // Latin and Gurmukhi
+  assert.equal(pair('ਰਮੇਸ਼ ਵਰਮਾ', 'ਕਿਰਨ'), 'ਵਰਮਾ');
+  assert.equal(pair('ರಮೇಶ್ ವರ್ಮಾ', 'ಕಿರಣ್'), 'ವರ್ಮಾ');
+});
+
+// Two small pieces of public/app.js, run on their own as test/showcase.test.js does.
+const appSrc = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const piece = (name, context) => vm.runInNewContext(appSrc.match(new RegExp(`^const ${name} = (.*);$`, 'm'))[1], context);
+
+test('Save keeps a name heard again while the card was open, unless something was typed', () => {
+  const keepsTyped = piece('keepsTyped', {});
+  const open = { key: 'name', was: 'Sunita', prefill: 'Sunita Verma' };
+  assert.equal(keepsTyped({ name: 'Sunita Sharma' }, open, 'Sunita Verma'), false); // heard while open: the heard name stays
+  assert.equal(keepsTyped({ name: 'Sunita Sharma' }, open, 'Sunita Devi'), true); // typed: what was typed is saved
+  assert.equal(keepsTyped({ name: 'Sunita' }, open, 'Sunita Verma'), true); // nothing heard: Save keeps the suggestion
+});
+
+test('the app starts with an older schema.js that has no surnameFor', () => {
+  const imported = appSrc.match(/^import \{([^}]*)\} from '\.\/schema\.js';$/m)[1];
+  assert.ok(!/\bsurnameFor\b/.test(imported)); // a missing named import would stop the module from loading
+  assert.equal(piece('surnameFor', { sheet: {} })({ name: 'Sunita' }), null);
+  assert.equal(piece('surnameFor', { sheet: { surnameFor } })(named(linkFamily(family()), 'p2')), 'Verma');
+  assert.doesNotMatch(readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'), /\$\{PREFIX\}v7`/); // the kept copy is replaced as one
 });
