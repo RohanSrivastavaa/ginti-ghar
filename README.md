@@ -161,7 +161,7 @@ Further reading: [the 40 questions](QUESTIONS.md) · [what we measured](RESEARCH
 npm test
 ```
 
-461 tests, with no keys needed.
+485 tests, with no keys needed.
 
 Wispr Flow was used for dictation while building Ginti घर.
 
