@@ -46,7 +46,7 @@ The 142 households are simulated: scripted families with answer keys, 26 of them
 
 1. Open [gintighar.starksi.dev](https://gintighar.starksi.dev) and tap **Try it**.
 2. The enumerator's side is automated: the phone asks the questions aloud.
-3. Answer normally, as a member of the family, in Hindi, English or a mix. The census sheet fills as you speak. If no microphone is available, the answers can be typed instead.
+3. Answer normally, as a member of the family, in Hindi, English, Kannada or a mix. The census sheet fills as you speak. If no microphone is available, the answers can be typed instead.
 
 ## The problem
 
@@ -54,11 +54,31 @@ India's next Census is its first digital one: 31 lakh enumerators and supervisor
 
 ## What it does
 
-- Listens to the enumerator and the family talk normally, in Hindi, English or a mix.
+- Listens to the enumerator and the family talk normally. It is built for 22 Indian languages, with English mixed into the same sentence.
 - Fills all 40 census questions for every member as they speak, and tells voices apart.
 - Lists only what is still missing, ready to read out.
 - Marks unsure answers in red, says why when answers do not agree, and never repairs an ID number.
 - Works offline: it records during the visit and fills the sheet once the phone is back online.
+
+## Languages
+
+- **Built for 22 Indian languages.** Sarvam's speech to text covers all 22, with English mixed in, and Claude reads what it writes.
+- **The screens come in English and 22 Indian languages.** Hindi and Punjabi were written by hand. The other 20 are machine translations.
+- **Tried so far:** Hindi, English and Kannada in the app, and Punjabi, Bhojpuri, Haryanvi and Marwari in the test lab.
+- **Numbers said as words** are hidden in Hindi, Punjabi, Kannada and English. The server's own backup speech model is Hindi only.
+
+## Who it is for
+
+The census is the first door. The same visit, a worker filling a form at someone's door, happens every month.
+
+- **31 lakh** census enumerators and supervisors.
+- **10.4 lakh** ASHA health workers, who keep registers about the people in each home.
+- **13.3 lakh** anganwadi workers, who record mothers and children, home by home.
+- **17.4 lakh** Bank Mitras (business correspondents), who open accounts at the doorstep.
+
+Each one is a new form on the same listener. The census form is the one built today.
+
+Sources: PIB, 25 April 2026 (31 lakh). Government factsheets of August and September 2026, as reported (10.40 lakh ASHAs, 13.31 lakh anganwadi workers). Finance Ministry in Parliament, as reported on 3 August 2026 (17.36 lakh business correspondents on 17 July 2026).
 
 ## Run it
 
@@ -73,7 +93,7 @@ Open http://localhost:8080. It starts with no keys and plays a demo visit.
 Copy `.env.example` to `.env`.
 
 - `ANTHROPIC_API_KEY`: fills the sheet from live speech.
-- `SARVAM_API_KEY`: speech to text for mixed Indian languages. Without it, an open model on the server handles Hindi.
+- `SARVAM_API_KEY`: speech to text for 22 Indian languages, with English mixed in. Without it, an open model on the server handles Hindi.
 
 ## Before a demo
 
