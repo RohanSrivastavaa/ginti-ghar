@@ -555,11 +555,15 @@ const SCRIPTS = ['Latin', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriy
 const scriptOf = (name) => SCRIPTS.findIndex((script) => script.test(name));
 
 // The surname suggested for a member's name (linkFamily), as a reader of `lang` would see it
-// beside the name, or null when there is none to show. The stored name never has it.
+// beside the name, or null when there is none to show. The stored name never has it, and a
+// name shown in the screen's own script never gets a surname from another script.
 export function surnameFor(person, lang) {
   const surname = person.linked?.surname;
   if (!surname || surname.name !== person.name) return null;
-  return person.shown?.[lang]?.name ? surname.shown[lang] ?? null : surname.value;
+  const own = person.shown?.[lang]?.name;
+  if (!own) return surname.value;
+  const theirs = surname.shown?.[lang];
+  return theirs && scriptOf(own) >= 0 && scriptOf(own) === scriptOf(theirs) ? theirs : null;
 }
 
 // Family links the family never says out loud: the head's wife is married to the head,

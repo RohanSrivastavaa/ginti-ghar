@@ -364,7 +364,7 @@ function openAnswer(personId, field, refused = false) {
   const person = state.persons.find((p) => p.id === personId);
   if (!person) return;
   const value = person[field.key];
-  state.answer = { personId, key: field.key, household: state.household.id, was: value };
+  state.answer = { personId, key: field.key, household: state.household.id };
   $('answerWho').textContent = person.name || t('newMember');
   // The answer as the sheet shows it: in the screen's language, and an Aadhaar number with only its last four digits.
   $('answerLabel').textContent = value ? `${t(`f.${field.key}`)}: ${shown(person, field.key)}` : t(`f.${field.key}`);
@@ -414,7 +414,7 @@ function openAnswer(personId, field, refused = false) {
   }
   $('answerForm').hidden = Boolean(options) || readOnly;
   // A suggested surname is in the box, so Save keeps it as the name and a change takes it off.
-  $('answerInput').value = (field.key === 'name' && surnameFor(person) ? `${value} ${surnameFor(person)}` : value) || '';
+  $('answerInput').value = prefillOf(person, field.key);
   state.answer.prefill = $('answerInput').value;
   $('answerInput').inputMode = AGES.includes(field.key) ? 'numeric' : ''; // a phone shows its number keys for an age
   $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
@@ -484,7 +484,10 @@ function closeAnswer() {
 
 // Whether Save writes the box. An answer heard again while the card was open is kept over
 // what the box was opened with, unless something was typed into it.
-const keepsTyped = (person, open, typed) => person?.[open.key] === open.was || typed !== open.prefill;
+const keepsTyped = (person, open, typed) => prefillOf(person, open.key) === open.prefill || typed !== open.prefill;
+
+// What the box opens with: the answer, and for a name the surname suggested beside it.
+const prefillOf = (person, key) => (person && key === 'name' && surnameFor(person) ? `${person.name} ${surnameFor(person)}` : person?.[key]) || '';
 
 // Sets, or with nothing given clears, the answer that is open. An answer the
 // enumerator has set by hand has been checked, so it is no longer in question.

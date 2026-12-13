@@ -161,11 +161,27 @@ const appSrc = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'
 const piece = (name, context) => vm.runInNewContext(appSrc.match(new RegExp(`^const ${name} = (.*);$`, 'm'))[1], context);
 
 test('Save keeps a name heard again while the card was open, unless something was typed', () => {
-  const keepsTyped = piece('keepsTyped', {});
-  const open = { key: 'name', was: 'Sunita', prefill: 'Sunita Verma' };
+  const prefillOf = piece('prefillOf', { surnameFor: piece('surnameFor', { sheet: { surnameFor } }) });
+  const keepsTyped = piece('keepsTyped', { prefillOf });
+  const open = { key: 'name', prefill: 'Sunita Verma' };
   assert.equal(keepsTyped({ name: 'Sunita Sharma' }, open, 'Sunita Verma'), false); // heard while open: the heard name stays
   assert.equal(keepsTyped({ name: 'Sunita Sharma' }, open, 'Sunita Devi'), true); // typed: what was typed is saved
-  assert.equal(keepsTyped({ name: 'Sunita' }, open, 'Sunita Verma'), true); // nothing heard: Save keeps the suggestion
+  assert.equal(keepsTyped(named(linkFamily(family()), 'p2'), open, 'Sunita Verma'), true); // nothing heard: Save keeps the suggestion
+  // The head corrected while the card was open: the box no longer matches what the chip shows.
+  let persons = linkFamily(family());
+  const opened = { key: 'name', prefill: prefillOf(named(persons, 'p2'), 'name') };
+  assert.equal(opened.prefill, 'Sunita Verma');
+  persons = linkFamily(applyUpdates(persons, [{ id: 'p1', name: 'Ramesh Kumar Yadav' }]).persons);
+  assert.equal(keepsTyped(named(persons, 'p2'), opened, 'Sunita Verma'), false);
+});
+
+test('a name shown in the screen’s own script never takes a surname from another script', () => {
+  const persons = linkFamily([
+    { id: 'p1', name: 'Ramesh Verma', relation: 'head', shown: { hi: { name: 'Ramesh Verma' } } },
+    { id: 'p2', name: 'Sunita', relation: 'wife', shown: { hi: { name: 'सुनीता' } } },
+  ]);
+  assert.equal(surnameFor(persons[1], 'hi'), null);
+  assert.equal(surnameFor(persons[1], 'en'), 'Verma');
 });
 
 test('the app starts with an older schema.js that has no surnameFor', () => {
