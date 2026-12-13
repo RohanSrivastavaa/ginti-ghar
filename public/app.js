@@ -419,10 +419,10 @@ function openAnswer(personId, field, refused = false) {
   // It opens at its top, however far down it was left last time, so the answer and why it is red show first.
   $('answer').querySelector('.answercard').scrollTop = 0;
   if (refused && working) working.open = true;
-  // After a tap the keyboard starts in the box for a correction, which typing brings into view.
+  // After a tap the keyboard starts in the box for a correction, scrolled into view.
   // Anywhere else, and after a refused approval, it starts on the heading, so a phone's keyboard
   // does not cover why the answer is red.
-  if (!refused && !options && !readOnly) $('answerInput').focus({ preventScroll: true });
+  if (!refused && !options && !readOnly) $('answerInput').focus();
   else $('answerLabel').focus({ preventScroll: true });
 }
 
