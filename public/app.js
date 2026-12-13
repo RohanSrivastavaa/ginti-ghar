@@ -355,12 +355,13 @@ function bubble(line) {
 
 // Opens one answer for a closer look: the words it came from, and a way to
 // correct it by hand. A wrong census answer is worse than an empty one, so the
-// enumerator should be able to check any of them in one tap.
-function openAnswer(personId, field) {
+// enumerator should be able to check any of them in one tap. A refused approval opens the
+// first red answer this way too (openFirstRed), with how it was made already shown.
+function openAnswer(personId, field, refused = false) {
   const person = state.persons.find((p) => p.id === personId);
   if (!person) return;
   const value = person[field.key];
-  state.answer = { personId, key: field.key };
+  state.answer = { personId, key: field.key, household: state.household.id };
   $('answerWho').textContent = person.name || t('newMember');
   // The answer as the sheet shows it: in the screen's language, and an Aadhaar number with only its last four digits.
   $('answerLabel').textContent = value ? `${t(`f.${field.key}`)}: ${shown(person, field.key)}` : t(`f.${field.key}`);
@@ -414,7 +415,23 @@ function openAnswer(personId, field) {
   $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
   $('answerClear').hidden = !value || readOnly;
   $('answer').hidden = false;
-  if (!options && !readOnly) $('answerInput').focus();
+  inertBehind(true);
+  // It opens at its top, however far down it was left last time, so the answer and why it is red show first.
+  $('answer').querySelector('.answercard').scrollTop = 0;
+  if (refused && working) working.open = true;
+  // After a tap the keyboard starts in the box for a correction, scrolled into view.
+  // Anywhere else, and after a refused approval, it starts on the heading, so a phone's keyboard
+  // does not cover why the answer is red.
+  if (!refused && !options && !readOnly) $('answerInput').focus();
+  else $('answerLabel').focus({ preventScroll: true });
+}
+
+// Makes everything but the open answer, up to the page itself, inert or not, so neither the
+// keyboard nor a tap reaches the sheet or the tabs behind it.
+function inertBehind(inert) {
+  for (let node = $('answer'); node !== document.body; node = node.parentElement) {
+    for (const other of node.parentElement.children) if (other !== node) other.inert = inert;
+  }
 }
 
 // How an answer was made, a step at a time: what Claude was given, with long numbers
@@ -449,8 +466,13 @@ function workingOf(person, field, source) {
 }
 
 function closeAnswer() {
+  const open = state.answer;
+  if (open) inertBehind(false);
   $('answer').hidden = true;
   state.answer = null;
+  // The keyboard goes back to the answer's chip. A change made here draws the sheet again, so
+  // the chip is found once that is done, in the same household.
+  if (open) setTimeout(() => open.household === state.household.id && document.querySelector(`.chip[data-answer="${open.personId} ${open.key}"]`)?.focus());
 }
 
 // Sets, or with nothing given clears, the answer that is open. An answer the
@@ -573,7 +595,10 @@ function fieldChip(person, field, editable, fresh, provisional = false, preview 
     badge.style.background = 'var(--warn-bg)';
     badge.style.color = 'var(--warn-ink)';
   }
-  if (editable) chip.type = 'button';
+  if (editable) {
+    chip.type = 'button';
+    chip.dataset.answer = `${person.id} ${field.key}`; // found again by a refused approval (openFirstRed), and when its answer closes
+  }
   const label = t(`f.${field.key}`);
   if (value) chip.append(`${label}: `, el('b', '', shown(person, field.key)), wrong ? ` ${t('digits', { n: field.digits })}` : '', unsure ? el('i', '', t('check')) : '', badge);
   else chip.textContent = `+ ${label}`;
@@ -583,6 +608,18 @@ function fieldChip(person, field, editable, fresh, provisional = false, preview 
 
 // How many of a person's answers are red: the app was unsure, or a number is the wrong length.
 const redCount = (person) => FIELDS.filter((f) => needsReview(person, f.key) || looksWrong(f, person[f.key])).length;
+// The first red answer, in the order the card shows its answers.
+const firstRed = (person) => FIELDS.find((f) => needsReview(person, f.key) || looksWrong(f, person[f.key]));
+
+// A refused approval opens the first red answer, as a tap on it would, so the enumerator lands
+// on what to fix instead of looking for it. The answer is scrolled into view first, so it is
+// there when the answer closes.
+function openFirstRed(person) {
+  const field = firstRed(person);
+  if (!field) return;
+  document.querySelector(`.chip[data-answer="${person.id} ${field.key}"]`)?.scrollIntoView({ block: 'center' });
+  openAnswer(person.id, field, true);
+}
 
 // A person folds down to one line: name, age and relation, and how much is filled.
 function personCard(person, editable, provisional, saved, preview, offlineKeys = new Set()) {
@@ -653,7 +690,10 @@ function personCard(person, editable, provisional, saved, preview, offlineKeys =
     approve.type = 'button';
     approve.addEventListener('click', () => {
       const red = redCount(saved);
-      if (!saved.approved && red) return notice(t('approveCheck', { n: red }));
+      if (!saved.approved && red) {
+        notice(t('approveCheck', { n: red }));
+        return openFirstRed(saved);
+      }
       if (sample) return;
       if (saved.approved) delete saved.approved;
       else saved.approved = true;
@@ -2485,6 +2525,8 @@ async function start() {
     drawTranscript();
   });
   $('answerClose').addEventListener('click', closeAnswer);
+  $('answerLabel').tabIndex = -1; // where the keyboard starts in an answer (openAnswer)
+  document.addEventListener('keydown', (event) => event.key === 'Escape' && state.answer && closeAnswer());
   $('answerClear').addEventListener('click', () => setAnswer(''));
   $('answerOk').addEventListener('click', confirmAnswer);
   $('answer').addEventListener('click', (event) => event.target === $('answer') && closeAnswer()); // a tap outside the card closes it
