@@ -20,6 +20,17 @@ Built for the India Runs on Voice finale (Scaler × Wispr Flow).
 
 You can also play a recorded visit, including a Kannada demo when the screen is set to Kannada. Open [the sample household](https://gintighar.starksi.dev/?showcase=1) to see the checks on a filled sheet.
 
+## Who it is for
+
+The census is the first door. The same doorstep form happens every month.
+
+- **31 lakh** census enumerators and supervisors.
+- **10.4 lakh** ASHA health workers.
+- **13.3 lakh** anganwadi workers.
+- **17.4 lakh** Bank Mitras (business correspondents).
+
+Sources: PIB, 25 April 2026 (31 lakh). Government factsheets of August and September 2026, as reported (10.40 lakh ASHAs, 13.31 lakh anganwadi workers). Finance Ministry in Parliament, as reported on 3 August 2026 (17.36 lakh business correspondents on 17 July 2026).
+
 ## Results
 
 Tested with real voices in Hindi, Hinglish and Kannada.
