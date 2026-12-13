@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { FIELDS, numberHider, crossChecks, clashOf, needsReview, looksWrong, aadhaarLooksWrong, hasMarker, quoteFound } from '../public/schema.js';
 import { checkReply } from '../src/extract.js';
 
@@ -90,6 +92,22 @@ test('the head is approved with no red answer, and the son has a red answer and 
   const vikas = person('Vikas');
   assert.ok(!vikas.approved);
   assert.deepEqual(red(vikas), ['age']);
+});
+
+// firstRed in public/app.js, run on its own: the answer a refused approval opens.
+const appSrc = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const firstRed = vm.runInNewContext(appSrc.match(/^const firstRed = (.*);$/m)[1], { FIELDS, needsReview, looksWrong });
+
+test('a refused approval of the son opens his red age, and the approved head has no red answer to open', () => {
+  assert.equal(firstRed(person('Vikas')).key, 'age');
+  assert.equal(firstRed(person('Harish Chandra')), undefined);
+});
+
+test('a refused approval opens the red answer the card shows first, whichever check made each one red', () => {
+  const member = { id: 'p9', name: 'Asha Rani', mobile: '98765', age: '30', review: ['age'] };
+  assert.equal(firstRed(member).key, 'age'); // age comes before mobile on the card
+  delete member.review;
+  assert.equal(firstRed(member).key, 'mobile'); // five digits, not ten
 });
 
 test('the showcase opens on the conversation it was built from', () => {
