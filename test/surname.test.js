@@ -162,17 +162,22 @@ const piece = (name, context) => vm.runInNewContext(appSrc.match(new RegExp(`^co
 
 test('Save keeps a name heard again while the card was open, unless something was typed', () => {
   const prefillOf = piece('prefillOf', { surnameFor: piece('surnameFor', { sheet: { surnameFor } }) });
-  const keepsTyped = piece('keepsTyped', { prefillOf });
-  const open = { key: 'name', prefill: 'Sunita Verma' };
-  assert.equal(keepsTyped({ name: 'Sunita Sharma' }, open, 'Sunita Verma'), false); // heard while open: the heard name stays
-  assert.equal(keepsTyped({ name: 'Sunita Sharma' }, open, 'Sunita Devi'), true); // typed: what was typed is saved
-  assert.equal(keepsTyped(named(linkFamily(family()), 'p2'), open, 'Sunita Verma'), true); // nothing heard: Save keeps the suggestion
+  const answerState = piece('answerState', { prefillOf, needsReview });
+  const keepsTyped = piece('keepsTyped', { answerState });
+  const persons = linkFamily(family());
+  const sunita = named(persons, 'p2');
+  const open = { key: 'name', prefill: prefillOf(sunita, 'name'), seen: answerState(sunita, 'name') }; // as openAnswer keeps it
+  assert.equal(open.prefill, 'Sunita Verma');
+  const after = (updates) => named(linkFamily(applyUpdates(persons, updates).persons), 'p2');
+  assert.equal(keepsTyped(sunita, open, 'Sunita Verma'), true); // nothing heard: Save keeps the suggestion
+  assert.equal(keepsTyped(after([{ id: 'p2', name: 'Sunita Sharma' }]), open, 'Sunita Verma'), false); // heard while open: the heard name stays
+  assert.equal(keepsTyped(after([{ id: 'p2', name: 'Sunita Sharma' }]), open, 'Sunita Devi'), true); // typed: what was typed is saved
   // The head corrected while the card was open: the box no longer matches what the chip shows.
-  let persons = linkFamily(family());
-  const opened = { key: 'name', prefill: prefillOf(named(persons, 'p2'), 'name') };
-  assert.equal(opened.prefill, 'Sunita Verma');
-  persons = linkFamily(applyUpdates(persons, [{ id: 'p1', name: 'Ramesh Kumar Yadav' }]).persons);
-  assert.equal(keepsTyped(named(persons, 'p2'), opened, 'Sunita Verma'), false);
+  assert.equal(keepsTyped(after([{ id: 'p1', name: 'Ramesh Kumar Yadav' }]), open, 'Sunita Verma'), false);
+  // The same full name heard while the card was open, but unsure: its red mark is not saved away unseen.
+  const unsure = after([{ id: 'p2', name: 'Sunita Verma', unsure: ['name'] }]);
+  assert.ok(needsReview(unsure, 'name'));
+  assert.equal(keepsTyped(unsure, open, 'Sunita Verma'), false);
 });
 
 test('a name shown in the screen’s own script never takes a surname from another script', () => {

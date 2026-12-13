@@ -416,6 +416,7 @@ function openAnswer(personId, field, refused = false) {
   // A suggested surname is in the box, so Save keeps it as the name and a change takes it off.
   $('answerInput').value = prefillOf(person, field.key);
   state.answer.prefill = $('answerInput').value;
+  state.answer.seen = answerState(person, field.key);
   $('answerInput').inputMode = AGES.includes(field.key) ? 'numeric' : ''; // a phone shows its number keys for an age
   $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
   $('answerClear').hidden = !value || readOnly;
@@ -484,7 +485,10 @@ function closeAnswer() {
 
 // Whether Save writes the box. An answer heard again while the card was open is kept over
 // what the box was opened with, unless something was typed into it.
-const keepsTyped = (person, open, typed) => prefillOf(person, open.key) === open.prefill || typed !== open.prefill;
+const keepsTyped = (person, open, typed) => answerState(person, open.key) === open.seen || typed !== open.prefill;
+
+// What the open card was showing: the box, the answer under it, and whether it was red.
+const answerState = (person, key) => JSON.stringify([prefillOf(person, key), person?.[key] ?? null, Boolean(person && needsReview(person, key))]);
 
 // What the box opens with: the answer, and for a name the surname suggested beside it.
 const prefillOf = (person, key) => (person && key === 'name' && surnameFor(person) ? `${person.name} ${surnameFor(person)}` : person?.[key]) || '';
