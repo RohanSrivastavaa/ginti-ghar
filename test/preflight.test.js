@@ -129,7 +129,7 @@ test('Against a server with no keys, the preflight crosses both keys, passes the
   assert.match(stdout, voice ? /^✓ Voiceprints on$/m : /^✗ Voiceprints off/m);
   const models = MODEL_FILES.every((file) => fs.existsSync(new URL(`../models/${file}`, import.meta.url)));
   assert.match(stdout, models ? /^✓ Models folder/m : /^✗ Models folder: missing/m);
-  assert.match(stdout, /^✓ Demo visit: the household, its 22 recorded lines and 2 questions load$/m);
+  assert.match(stdout, /^✓ Demo visit: the household, its 22 recorded lines and 7 Try it lines load$/m);
   assert.match(stdout, /^✓ Sample household: showcase\.js loads and \/\?showcase=1 opens it$/m);
   assert.match(stdout, /^[✓!] Network: \d+ ms to the server/m);
   assert.match(stdout, /^· Limits: the server does not report its caps or what is left; nothing is used up for this laptop$/m);

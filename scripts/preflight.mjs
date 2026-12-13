@@ -215,7 +215,7 @@ async function checkConfig() {
 
 async function checkDemo() {
   const broken = await brokenOf(DEMO_FILES);
-  if (!broken.length) return line('pass', `Demo visit: the household, its ${DEMO.length} recorded lines and 2 questions load`);
+  if (!broken.length) return line('pass', `Demo visit: the household, its ${DEMO.length} recorded lines and ${ASK_FILES.length} Try it lines load`);
   return line('fail', `Demo visit: ${broken.length} of ${DEMO_FILES.length} files do not load (${some(broken)})`, UPDATE);
 }
 
