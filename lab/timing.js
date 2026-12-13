@@ -121,9 +121,8 @@ export function typedCounts(key, typical, form = 'full') {
 export function appReds(persons, extraNames = []) {
   const extra = [...extraNames];
   let total = 0;
-  // Extra people are named as on the sheet, before a family link adds a surname.
-  for (const [i, person] of markClashes(linkFamily(persons)).entries()) {
-    const at = extra.indexOf(persons[i].name);
+  for (const person of markClashes(linkFamily(persons))) {
+    const at = extra.indexOf(person.name);
     if (at >= 0) {
       extra.splice(at, 1);
       continue;

@@ -1,4 +1,4 @@
-import { tidyHomes, FIELDS, KEYS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, surnameAdded, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+import { tidyHomes, FIELDS, KEYS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, surnameFor, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
@@ -410,7 +410,8 @@ function openAnswer(personId, field, refused = false) {
     choices.append(choice);
   }
   $('answerForm').hidden = Boolean(options) || readOnly;
-  $('answerInput').value = value || '';
+  // A suggested surname is in the box, so Save keeps it as the name and a change takes it off.
+  $('answerInput').value = (field.key === 'name' && surnameFor(person) ? `${value} ${surnameFor(person)}` : value) || '';
   $('answerInput').inputMode = AGES.includes(field.key) ? 'numeric' : ''; // a phone shows its number keys for an age
   $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
   $('answerClear').hidden = !value || readOnly;
@@ -440,10 +441,12 @@ function inertBehind(inert) {
 function workingOf(person, field, source) {
   const checks = source?.checks;
   const linked = person.linked?.[field.key];
-  if (!checks && !linked) return null;
+  const surname = field.key === 'name' && surnameFor(person, language());
+  if (!checks && !linked && !surname) return null;
   const box = el('details', 'working');
   box.append(el('summary', '', t('w.title')));
-  if (linked) box.append(el('p', '', t(linked.heard === undefined ? 'w.linked' : 'w.surname')));
+  if (linked) box.append(el('p', '', t('w.linked')));
+  if (surname) box.append(el('p', '', t('w.surname')));
   if (!checks) return box;
   if (source.sent) box.append(el('small', '', t('w.sent')), el('p', 'sent', source.sent));
   const list = el('ul');
@@ -573,7 +576,9 @@ function shown(person, key) {
   if (!value) return value;
   if (key === 'aadhaar') return maskAadhaar(value);
   if (ENUMS[key]?.includes(value)) return t(`o.${value}`);
-  return person.shown?.[language()]?.[key] || value;
+  // A name shows with the surname suggested for it (linkFamily), which is never stored.
+  const surname = key === 'name' && surnameFor(person, language());
+  return [person.shown?.[language()]?.[key] || value, surname].filter(Boolean).join(' ');
 }
 
 // One answer on the sheet. An empty one shows as "+ Label", ready to be filled by hand.
@@ -584,7 +589,7 @@ function fieldChip(person, field, editable, fresh, provisional = false, preview 
   const unsure = needsReview(person, field.key);
   editable &&= !provisional;
   // An answer to check is red, and says so in words as well as colour.
-  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh && !provisional ? ' new' : '') + (wrong || unsure ? ' review' : '') + (surnameAdded(person, field.key) ? ' surname' : ''));
+  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh && !provisional ? ' new' : '') + (wrong || unsure ? ' review' : '') + (field.key === 'name' && surnameFor(person, language()) ? ' surname' : ''));
   if (fresh && preview) chip.style.animation = 'none';
   if (provisional) {
     chip.style.borderStyle = 'dashed';
@@ -641,7 +646,10 @@ function personCard(person, editable, provisional, saved, preview, offlineKeys =
   const headline = saved || person;
   const name = shown(headline, 'name');
   const who = el('div', 'who');
-  who.append(el('strong', '', name || t('newMember')), el('span', '', [headline.age && t('years', { n: headline.age }), shown(headline, 'relation')].filter(Boolean).join(' · ')));
+  const strong = el('strong', '', name || t('newMember'));
+  const surname = surnameFor(headline, language());
+  if (surname) strong.replaceChildren(name.slice(0, -surname.length), el('span', 'surname', surname));
+  who.append(strong, el('span', '', [headline.age && t('years', { n: headline.age }), shown(headline, 'relation')].filter(Boolean).join(' · ')));
   const counts = el('div', 'counts');
   if (saved) {
     const total = preview ? requiredFor(saved).length : required.length;

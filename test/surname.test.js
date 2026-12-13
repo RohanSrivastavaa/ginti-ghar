@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { linkFamily, applyUpdates, confirmValue, surnameAdded, needsReview, reviewKeys, keepApprovals, markClashes } from '../public/schema.js';
+import { linkFamily, applyUpdates, confirmValue, surnameFor, needsReview, reviewKeys, keepApprovals, markClashes, clashOf, toCsv, encodeShare, decodeShare } from '../public/schema.js';
 
 const family = () => [
   { id: 'p1', name: 'Ramesh Kumar Verma', relation: 'head', sex: 'male' },
@@ -10,14 +10,12 @@ const family = () => [
 ];
 const named = (persons, id) => persons.find((p) => p.id === id);
 
-test('members who gave only a first name take the head’s surname, marked as a suggestion', () => {
+test('members who gave only a first name are shown with the head’s surname, and the stored name stays as heard', () => {
   const persons = linkFamily(family());
-  assert.equal(named(persons, 'p2').name, 'Sunita Verma');
-  assert.equal(named(persons, 'p3').name, 'Kiran Verma');
-  assert.equal(named(persons, 'p4').name, 'Meena Verma');
-  for (const id of ['p2', 'p3', 'p4']) assert.ok(surnameAdded(named(persons, id), 'name'));
-  assert.ok(!surnameAdded(named(persons, 'p1'), 'name'));
-  assert.equal(named(persons, 'p1').spouse_name, 'Sunita Verma'); // the family links carry the whole name
+  for (const id of ['p2', 'p3', 'p4']) assert.equal(surnameFor(named(persons, id)), 'Verma');
+  assert.deepEqual(persons.map((p) => p.name), ['Ramesh Kumar Verma', 'Sunita', 'Kiran', 'Meena']);
+  assert.equal(surnameFor(named(persons, 'p1')), null);
+  assert.equal(named(persons, 'p3').mother_name, 'Sunita'); // links copy the name as heard
 });
 
 test('a surname suggestion is never red and does not hold back an approval', () => {
@@ -30,7 +28,7 @@ test('a surname suggestion is never red and does not hold back an approval', () 
   }
 });
 
-test('a name said with a surname, a son-in-law and an unknown relation are left alone', () => {
+test('a name said with a surname, a son-in-law, a grandson, an unknown relation and a married sister get nothing', () => {
   const persons = linkFamily([
     { id: 'p1', name: 'Ramesh Verma', relation: 'head' },
     { id: 'p2', name: 'Sunita Sharma', relation: 'wife' },
@@ -38,68 +36,106 @@ test('a name said with a surname, a son-in-law and an unknown relation are left 
     { id: 'p4', name: 'Pinky' },
     { id: 'p5', name: 'Geeta', relation: 'sister', marital_status: 'currently married' },
     { id: 'p6', name: '(second child of Ramesh)', relation: 'son' },
+    { id: 'p7', name: 'Arjun', relation: 'grandson' },
   ]);
-  assert.deepEqual(persons.map((p) => p.name), ['Ramesh Verma', 'Sunita Sharma', 'Arun', 'Pinky', 'Geeta', '(second child of Ramesh)']);
-  assert.ok(persons.every((p) => !surnameAdded(p, 'name')));
+  assert.ok(persons.every((p) => surnameFor(p) === null));
 });
 
-test('a head with a one-word name gives no surname', () => {
-  const persons = linkFamily([{ id: 'p1', name: 'Ramesh', relation: 'head' }, { id: 'p2', name: 'Sunita', relation: 'wife' }]);
-  assert.equal(persons[1].name, 'Sunita');
-  assert.ok(!surnameAdded(persons[1], 'name'));
-});
-
-test('a head whose last word usually ends a first name gives no surname', () => {
-  for (const head of ['Harish Chandra', 'Ramesh Kumar', 'हरीश चंद्र']) {
+test('a head with a one-word name, or a last word that ends first names, gives no surname', () => {
+  for (const head of ['Ramesh', 'Harish Chandra', 'Ramesh Kumar', 'हरीश चंद्र']) {
     const persons = linkFamily([{ id: 'p1', name: head, relation: 'head' }, { id: 'p2', name: 'Vikas', relation: 'son' }]);
-    assert.equal(persons[1].name, 'Vikas', head);
+    assert.equal(surnameFor(persons[1]), null, head);
   }
 });
 
-test('Devanagari names take the surname, and so does the name shown on screen', () => {
+test('nothing is suggested when the head’s name, the member’s name or the relation is in doubt', () => {
+  for (const [id, key] of [['p1', 'name'], ['p2', 'name'], ['p2', 'relation']]) {
+    const persons = linkFamily(family().map((p) => (p.id === id ? { ...p, review: [key] } : p)));
+    assert.equal(surnameFor(named(persons, 'p2')), null, `${id} ${key}`);
+  }
+});
+
+test('a parent or spouse with another surname means no suggestion: a grandson with Rao parents gets nothing', () => {
   const persons = linkFamily([
-    { id: 'p1', name: 'रमेश कुमार वर्मा', relation: 'head' },
-    { id: 'p2', name: 'सुनीता', relation: 'wife' },
+    { id: 'p1', name: 'Ramesh Verma', relation: 'head', sex: 'male' },
+    { id: 'p2', name: 'Arjun', relation: 'son', father_name: 'Suresh Rao', mother_name: 'Lata Rao' },
+    { id: 'p3', name: 'Pooja', relation: 'daughter-in-law', father_name: 'Mohan Sharma' },
+    { id: 'p4', name: 'Vijay', relation: 'grandson', father_name: 'Suresh Rao', mother_name: 'Lata Rao' },
+    { id: 'p5', name: 'Kiran', relation: 'son', father_name: 'Ramesh Verma', mother_name: 'not stated' },
   ]);
-  assert.equal(persons[1].name, 'सुनीता वर्मा');
-  const shown = linkFamily([
+  assert.deepEqual(persons.map((p) => surnameFor(p)), [null, null, null, null, 'Verma']);
+});
+
+test('the parent-age red mark still fires for a member with a suggested surname', () => {
+  const persons = markClashes(linkFamily([
+    { id: 'p1', name: 'Ramesh Kumar Verma', relation: 'head', sex: 'male', age: '50' },
+    { id: 'p2', name: 'Sunita', relation: 'wife', sex: 'female', age: '40' },
+    { id: 'p3', name: 'Kiran', relation: 'son', sex: 'male', age: '35' },
+  ]));
+  const kiran = named(persons, 'p3');
+  assert.equal(surnameFor(kiran), 'Verma');
+  assert.equal(clashOf(kiran, 'age').rule, 'parentGap');
+  assert.equal(clashOf(kiran, 'age').args.parent, 'Sunita');
+});
+
+test('two Sunitas are not merged: a new Sunita Verma is a new member', () => {
+  let persons = linkFamily(family());
+  persons = linkFamily(applyUpdates(persons, [{ id: null, name: 'Sunita Verma', relation: 'sister' }]).persons);
+  assert.equal(persons.length, 5);
+  assert.equal(named(persons, 'p2').name, 'Sunita');
+  assert.equal(named(persons, 'p5').name, 'Sunita Verma');
+});
+
+test('a full name heard later wins, and stays when the head’s name is corrected', () => {
+  let persons = linkFamily(family());
+  persons = linkFamily(applyUpdates(persons, [{ id: 'p2', name: 'Sunita Verma' }, { id: 'p3', name: 'Kiran Sharma' }]).persons);
+  assert.equal(surnameFor(named(persons, 'p2')), null);
+  persons = linkFamily(applyUpdates(persons, [{ id: 'p1', name: 'Ramesh Kumar Yadav' }]).persons);
+  assert.equal(named(persons, 'p2').name, 'Sunita Verma');
+  assert.equal(named(persons, 'p3').name, 'Kiran Sharma');
+  assert.equal(surnameFor(named(persons, 'p4')), null); // her mother now has another surname than the head
+});
+
+test('a suggestion follows a corrected head’s name', () => {
+  let persons = linkFamily(family());
+  persons = linkFamily(applyUpdates(persons, [{ id: 'p1', name: 'Ramesh Kumar Yadav' }]).persons);
+  assert.equal(surnameFor(named(persons, 'p2')), 'Yadav');
+  assert.equal(named(persons, 'p2').name, 'Sunita');
+});
+
+test('a name the enumerator edits or saves is plain from then on', () => {
+  let persons = linkFamily(family());
+  // Typed by hand without the surname, and saved unchanged, as setAnswer does it.
+  for (const [id, typed] of [['p2', 'Sunita'], ['p3', 'Kiran']]) {
+    const p = named(persons, id);
+    p.name = typed;
+    confirmValue(p, 'name');
+  }
+  persons = linkFamily(persons);
+  assert.equal(surnameFor(named(persons, 'p2')), null);
+  assert.equal(surnameFor(named(persons, 'p3')), null);
+  assert.equal(surnameFor(named(persons, 'p4')), 'Verma');
+});
+
+test('a suggestion shows in the screen’s own script beside a name written there', () => {
+  const persons = linkFamily([
     { id: 'p1', name: 'Ramesh Verma', relation: 'head', shown: { hi: { name: 'रमेश वर्मा' } } },
     { id: 'p2', name: 'Sunita', relation: 'wife', shown: { hi: { name: 'सुनीता' } } },
+    { id: 'p3', name: 'सुनीता', relation: 'daughter' },
   ]);
-  assert.equal(shown[1].name, 'Sunita Verma');
-  assert.equal(shown[1].shown.hi.name, 'सुनीता वर्मा');
+  assert.equal(surnameFor(persons[1], 'hi'), 'वर्मा');
+  assert.equal(surnameFor(persons[1], 'en'), 'Verma');
+  assert.equal(surnameFor(persons[2]), null); // a name in another script than the head's
 });
 
-test('a changed head’s surname moves only the names it filled', () => {
-  let persons = linkFamily([...family(), { id: 'p5', name: 'Pooja Sharma', relation: 'daughter-in-law' }]);
-  persons = linkFamily(applyUpdates(persons, [{ id: 'p1', name: 'Ramesh Kumar Yadav' }]).persons);
-  assert.equal(named(persons, 'p2').name, 'Sunita Yadav');
-  assert.equal(named(persons, 'p5').name, 'Pooja Sharma');
-  persons = linkFamily(applyUpdates(persons, [{ id: 'p1', name: 'Ramesh' }]).persons);
-  assert.equal(named(persons, 'p2').name, 'Sunita'); // no surname to take, so the name as heard
-  assert.ok(!surnameAdded(named(persons, 'p2'), 'name'));
-});
-
-test('a surname the family says later replaces the suggestion', () => {
-  let persons = linkFamily(family());
-  persons = linkFamily(applyUpdates(persons, [{ id: 'p2', name: 'Sunita Sharma' }]).persons);
-  assert.equal(named(persons, 'p2').name, 'Sunita Sharma');
-  assert.ok(!surnameAdded(named(persons, 'p2'), 'name'));
-});
-
-test('a name the enumerator edits or keeps is plain and stays as it is', () => {
-  let persons = linkFamily(family());
-  // Typed by hand without the surname, as setAnswer does it.
-  const sunita = named(persons, 'p2');
-  sunita.name = 'Sunita';
-  confirmValue(sunita, 'name');
-  // Kept as filled, with the OK button.
-  confirmValue(named(persons, 'p3'), 'name');
-  persons = linkFamily(persons);
-  persons = linkFamily(applyUpdates(persons, [{ id: 'p1', name: 'Ramesh Kumar Yadav' }]).persons);
-  assert.equal(named(persons, 'p2').name, 'Sunita');
-  assert.equal(named(persons, 'p3').name, 'Kiran Verma');
-  assert.ok(!surnameAdded(named(persons, 'p2'), 'name'));
-  assert.ok(!surnameAdded(named(persons, 'p3'), 'name'));
-  assert.equal(named(persons, 'p4').name, 'Meena Yadav');
+test('the export writes the full name and lists the surname to check, and a share code carries it', async () => {
+  const persons = linkFamily(family());
+  const csv = toCsv([{ house: '14', building: '3', block: '2', status: 'pending', persons }]);
+  const sunita = csv.split('\r\n').find((row) => row.includes('"wife"'));
+  assert.ok(sunita.includes('"Sunita Verma"'));
+  assert.ok(sunita.includes('Name: surname suggested from the head'));
+  const shared = await decodeShare(await encodeShare(persons));
+  assert.equal(shared[1].name, 'Sunita');
+  assert.equal(surnameFor(shared[1]), 'Verma');
+  assert.equal(surnameFor(shared[0]), null);
 });
