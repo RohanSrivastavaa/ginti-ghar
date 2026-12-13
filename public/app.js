@@ -1,4 +1,7 @@
 import { tidyHomes, FIELDS, KEYS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+// Read through the module, not named above, so an older schema.js still kept on the phone
+// (sw.js) cannot stop the app from starting: the sheet then shows no suggested surname.
+import * as sheet from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
@@ -410,7 +413,10 @@ function openAnswer(personId, field, refused = false) {
     choices.append(choice);
   }
   $('answerForm').hidden = Boolean(options) || readOnly;
-  $('answerInput').value = value || '';
+  // A suggested surname is in the box, so Save keeps it as the name and a change takes it off.
+  $('answerInput').value = prefillOf(person, field.key);
+  state.answer.prefill = $('answerInput').value;
+  state.answer.seen = answerState(person, field.key);
   $('answerInput').inputMode = AGES.includes(field.key) ? 'numeric' : ''; // a phone shows its number keys for an age
   $('answerInput').setAttribute('aria-label', t(`f.${field.key}`));
   $('answerClear').hidden = !value || readOnly;
@@ -440,10 +446,12 @@ function inertBehind(inert) {
 function workingOf(person, field, source) {
   const checks = source?.checks;
   const linked = person.linked?.[field.key];
-  if (!checks && !linked) return null;
+  const surname = field.key === 'name' && surnameFor(person, language());
+  if (!checks && !linked && !surname) return null;
   const box = el('details', 'working');
   box.append(el('summary', '', t('w.title')));
   if (linked) box.append(el('p', '', t('w.linked')));
+  if (surname) box.append(el('p', '', t('w.surname')));
   if (!checks) return box;
   if (source.sent) box.append(el('small', '', t('w.sent')), el('p', 'sent', source.sent));
   const list = el('ul');
@@ -474,6 +482,16 @@ function closeAnswer() {
   // the chip is found once that is done, in the same household.
   if (open) setTimeout(() => open.household === state.household.id && document.querySelector(`.chip[data-answer="${open.personId} ${open.key}"]`)?.focus());
 }
+
+// Whether Save writes the box. An answer heard again while the card was open is kept over
+// what the box was opened with, unless something was typed into it.
+const keepsTyped = (person, open, typed) => answerState(person, open.key) === open.seen || typed !== open.prefill;
+
+// What the open card was showing: the box, the answer under it, and whether it was red.
+const answerState = (person, key) => JSON.stringify([prefillOf(person, key), person?.[key] ?? null, Boolean(person && needsReview(person, key))]);
+
+// What the box opens with: the answer, and for a name the surname suggested beside it.
+const prefillOf = (person, key) => (person && key === 'name' && surnameFor(person) ? `${person.name} ${surnameFor(person)}` : person?.[key]) || '';
 
 // Sets, or with nothing given clears, the answer that is open. An answer the
 // enumerator has set by hand has been checked, so it is no longer in question.
@@ -565,6 +583,9 @@ function el(tag, className, text) {
   return node;
 }
 
+// The surname suggested beside a member's name (linkFamily), or null.
+const surnameFor = (person, lang) => sheet.surnameFor?.(person, lang) ?? null;
+
 // An answer as the sheet shows it: a fixed option in the screen's language, an Aadhaar
 // number with only its last four digits, and anything else as Claude wrote it for a
 // reader of this language, when it did. What is stored stays in plain English.
@@ -573,7 +594,9 @@ function shown(person, key) {
   if (!value) return value;
   if (key === 'aadhaar') return maskAadhaar(value);
   if (ENUMS[key]?.includes(value)) return t(`o.${value}`);
-  return person.shown?.[language()]?.[key] || value;
+  // A name shows with the surname suggested for it (linkFamily), which is never stored.
+  const surname = key === 'name' && surnameFor(person, language());
+  return [person.shown?.[language()]?.[key] || value, surname].filter(Boolean).join(' ');
 }
 
 // One answer on the sheet. An empty one shows as "+ Label", ready to be filled by hand.
@@ -584,7 +607,7 @@ function fieldChip(person, field, editable, fresh, provisional = false, preview 
   const unsure = needsReview(person, field.key);
   editable &&= !provisional;
   // An answer to check is red, and says so in words as well as colour.
-  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh && !provisional ? ' new' : '') + (wrong || unsure ? ' review' : ''));
+  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh && !provisional ? ' new' : '') + (wrong || unsure ? ' review' : '') + (field.key === 'name' && surnameFor(person, language()) ? ' surname' : ''));
   if (fresh && preview) chip.style.animation = 'none';
   if (provisional) {
     chip.style.borderStyle = 'dashed';
@@ -641,7 +664,10 @@ function personCard(person, editable, provisional, saved, preview, offlineKeys =
   const headline = saved || person;
   const name = shown(headline, 'name');
   const who = el('div', 'who');
-  who.append(el('strong', '', name || t('newMember')), el('span', '', [headline.age && t('years', { n: headline.age }), shown(headline, 'relation')].filter(Boolean).join(' · ')));
+  const strong = el('strong', '', name || t('newMember'));
+  const surname = surnameFor(headline, language());
+  if (surname) strong.replaceChildren(name.slice(0, -surname.length), el('span', 'surname', surname));
+  who.append(strong, el('span', '', [headline.age && t('years', { n: headline.age }), shown(headline, 'relation')].filter(Boolean).join(' · ')));
   const counts = el('div', 'counts');
   if (saved) {
     const total = preview ? requiredFor(saved).length : required.length;
@@ -2532,6 +2558,8 @@ async function start() {
   $('answer').addEventListener('click', (event) => event.target === $('answer') && closeAnswer()); // a tap outside the card closes it
   $('answerForm').addEventListener('submit', (event) => {
     event.preventDefault();
+    const person = state.persons.find((p) => p.id === state.answer.personId);
+    if (!keepsTyped(person, state.answer, $('answerInput').value)) return closeAnswer();
     setAnswer($('answerInput').value);
   });
   $('newHouseBtn').addEventListener('click', nextHousehold);

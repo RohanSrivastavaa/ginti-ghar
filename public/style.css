@@ -251,6 +251,9 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .chip.on { border: 1.5px solid transparent; background: #eef0f4; color: var(--ink); }
 .chip b { font-weight: 700; }
 .chip.new { background: var(--new-bg); color: var(--new-ink); animation: pop 0.5s; }
+/* a name whose surname was taken from the head's, not heard: a suggestion, not something to fix */
+.chip.surname { background: #fef9c3; color: var(--ink); border-color: #eab308; }
+.who strong .surname { padding: 0 4px; border-radius: 4px; background: #fef9c3; box-shadow: inset 0 0 0 1px #eab308; color: var(--ink); font-size: inherit; }
 /* an answer to check: the app was unsure of it, or a number is the wrong length */
 .chip.review { background: var(--review-bg); color: var(--review-ink); border-color: #dc2626; }
 .chip i { margin-inline-start: 6px; padding: 1px 8px; border-radius: 999px; background: #b91c1c; color: #fff; font-size: 13px; font-weight: 700; font-style: normal; white-space: nowrap; }

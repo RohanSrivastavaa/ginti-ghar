@@ -458,8 +458,10 @@ export function toCsv(households) {
   const head = ['House no.', 'Building no.', 'Block', 'Status', ...FIELDS.map((f) => `Q${f.q} ${f.label}`), 'Agreed to recording', 'Approved', 'To check'];
   // Whether the family agreed to the phone listening, and when they were asked.
   const agreed = (h) => (h.consent ? `${h.consent.given ? 'yes' : 'no'}, ${h.consent.at}` : '');
-  const toCheck = (p) => FIELDS.filter((f) => needsReview(p, f.key)).map((f) => f.label).join('; ');
-  const rows = households.flatMap((h) => h.persons.map((p) => [h.house, h.building, h.block, h.status, ...FIELDS.map((f) => (f.key === 'aadhaar' ? maskAadhaar(p[f.key]) : p[f.key])), agreed(h), p.approved ? 'yes' : 'no', toCheck(p)]));
+  // A surname suggested from the head's name is written with the name, and listed to check.
+  const toCheck = (p) => [...FIELDS.filter((f) => needsReview(p, f.key)).map((f) => f.label), ...(surnameFor(p) ? ['Name: surname suggested from the head'] : [])].join('; ');
+  const answer = (p, key) => (key === 'aadhaar' ? maskAadhaar(p[key]) : key === 'name' && surnameFor(p) ? `${p.name} ${surnameFor(p)}` : p[key]);
+  const rows = households.flatMap((h) => h.persons.map((p) => [h.house, h.building, h.block, h.status, ...FIELDS.map((f) => answer(p, f.key)), agreed(h), p.approved ? 'yes' : 'no', toCheck(p)]));
   return [head, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
 }
 
@@ -541,6 +543,29 @@ export function keepApprovals(before, after) {
   return after;
 }
 
+const SAME_SURNAME = ['wife', 'husband', 'son', 'daughter', 'daughter-in-law', 'father', 'mother', 'brother'];
+// Last words that usually end a first name rather than give a family name: "Harish Chandra", "Kamla Devi".
+const NOT_SURNAMES = ['kumar', 'kumari', 'devi', 'chandra', 'chand', 'prasad', 'lal', 'nath', 'bai', 'begum', 'khatun', 'rani',
+  'कुमार', 'कुमारी', 'देवी', 'चंद्र', 'चन्द्र', 'चंद', 'चन्द', 'प्रसाद', 'लाल', 'नाथ', 'बाई', 'बेगम', 'खातून', 'रानी'];
+
+// The scripts names on the sheet are written in. A name and a surname from two of them, or
+// from one not listed, are never put together.
+const SCRIPTS = ['Latin', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Arabic', 'Ol_Chiki', 'Meetei_Mayek']
+  .map((script) => new RegExp(`\\p{Script=${script}}`, 'u'));
+const scriptOf = (name) => SCRIPTS.findIndex((script) => script.test(name));
+
+// The surname suggested for a member's name (linkFamily), as a reader of `lang` would see it
+// beside the name, or null when there is none to show. The stored name never has it, and a
+// name shown in the screen's own script never gets a surname from another script.
+export function surnameFor(person, lang) {
+  const surname = person.linked?.surname;
+  if (!surname || surname.name !== person.name) return null;
+  const own = person.shown?.[lang]?.name;
+  if (!own) return surname.value;
+  const theirs = surname.shown?.[lang];
+  return theirs && scriptOf(own) >= 0 && scriptOf(own) === scriptOf(theirs) ? theirs : null;
+}
+
 // Family links the family never says out loud: the head's wife is married to the head,
 // the head's children have the head and the wife as parents. Only empty answers are filled,
 // and nothing heard is ever overwritten. A spouse link is green unless the name it copies is
@@ -595,6 +620,26 @@ export function linkFamily(persons) {
       link(child, 'father_name', nameOf(son), true);
       link(child, 'mother_name', nameOf(wife), true);
     }
+  }
+  // A member who gave only a first name, and whose relation to the head usually shares the
+  // head's surname, is shown with the last word of the head's name, marked as a suggestion.
+  // The stored name never changes, so finding people, voices, links and checks all use the name
+  // as heard. Any doubt about the names or the relation, a parent or spouse with another
+  // surname, or a name the enumerator typed or kept, and nothing is suggested.
+  const lastOf = (name) => {
+    const words = String(name).trim().split(/\s+/);
+    return words.length > 1 ? words.at(-1) : null;
+  };
+  const surname = nameOf(head) && !needsReview(head, 'name') && !needsReview(head, 'relation') && lastOf(head.name);
+  if (!surname || NOT_SURNAMES.includes(surname.toLowerCase())) return next;
+  const otherSurname = (name) => Boolean(nameOf({ name }) && lastOf(name)) && lastOf(name).toLowerCase() !== surname.toLowerCase();
+  for (const p of next) {
+    const kin = SAME_SURNAME.includes(relation(p)) || (relation(p) === 'sister' && p.marital_status === 'never married');
+    if (!kin || !nameOf(p) || lastOf(p.name) || scriptOf(p.name) < 0 || scriptOf(p.name) !== scriptOf(surname) || isConfirmed(p, 'name')) continue;
+    if (needsReview(p, 'name') || needsReview(p, 'relation') || [p.father_name, p.mother_name, p.spouse_name].some(otherSurname)) continue;
+    // The surname as the screen shows the head's name in each language.
+    const shown = Object.fromEntries(Object.entries(head.shown || {}).filter(([, f]) => f.name && lastOf(f.name)).map(([code, f]) => [code, lastOf(f.name)]));
+    p.linked = { ...p.linked, surname: { value: surname, name: p.name, shown } };
   }
   return next;
 }
@@ -759,7 +804,7 @@ async function through(bytes, stream) {
 }
 
 export async function encodeShare(persons) {
-  const rows = persons.map((p) => [...KEYS.map((k) => (k === 'aadhaar' ? maskAadhaar(p[k]) : p[k] ?? '')), reviewKeys(p), p.shown || 0]); // the answers to check, and what was written for the screen, travel with the sheet
+  const rows = persons.map((p) => [...KEYS.map((k) => (k === 'aadhaar' ? maskAadhaar(p[k]) : p[k] ?? '')), reviewKeys(p), p.shown || 0, (surnameFor(p) && p.linked.surname) || 0]); // the answers to check, what was written for the screen, and a suggested surname travel with the sheet
   const bytes = await through(new TextEncoder().encode(JSON.stringify(rows)), new CompressionStream('deflate-raw'));
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
@@ -778,6 +823,7 @@ export async function decodeShare(text) {
     });
     if (row[KEYS.length]?.length) person.review = row[KEYS.length];
     if (row[KEYS.length + 1]) person.shown = row[KEYS.length + 1];
+    if (row[KEYS.length + 2]) person.linked = { surname: row[KEYS.length + 2] };
     return person;
   });
 }
