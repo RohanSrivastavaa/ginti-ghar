@@ -1,4 +1,4 @@
-import { tidyHomes, FIELDS, KEYS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
+import { tidyHomes, FIELDS, KEYS, ENUMS, SECTIONS, requiredFor, missingFor, looksWrong, needsReview, reviewKeys, setReview, confirmValue, forgetReviewState, scoredRiskOf, setShown, maskAadhaar, progress, applyUpdates, linkFamily, surnameAdded, markClashes, clashOf, keepApprovals, quoteFound, askList, readback, encodeShare, decodeShare, toCsv } from './schema.js';
 import { LANGS, t, language, savedLanguage, setLanguage, rightToLeft } from './i18n.js';
 import { DEMO, DEMO_HOUSE, demoShown } from './demo.js';
 import { DEMO as DEMO_KN, DEMO_HOUSE as DEMO_HOUSE_KN, demoShown as demoShownKn } from './demo-kn.js';
@@ -443,7 +443,7 @@ function workingOf(person, field, source) {
   if (!checks && !linked) return null;
   const box = el('details', 'working');
   box.append(el('summary', '', t('w.title')));
-  if (linked) box.append(el('p', '', t('w.linked')));
+  if (linked) box.append(el('p', '', t(linked.heard === undefined ? 'w.linked' : 'w.surname')));
   if (!checks) return box;
   if (source.sent) box.append(el('small', '', t('w.sent')), el('p', 'sent', source.sent));
   const list = el('ul');
@@ -584,7 +584,7 @@ function fieldChip(person, field, editable, fresh, provisional = false, preview 
   const unsure = needsReview(person, field.key);
   editable &&= !provisional;
   // An answer to check is red, and says so in words as well as colour.
-  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh && !provisional ? ' new' : '') + (wrong || unsure ? ' review' : ''));
+  const chip = el(editable ? 'button' : 'span', 'chip' + (value ? ' on' : '') + (fresh && !provisional ? ' new' : '') + (wrong || unsure ? ' review' : '') + (surnameAdded(person, field.key) ? ' surname' : ''));
   if (fresh && preview) chip.style.animation = 'none';
   if (provisional) {
     chip.style.borderStyle = 'dashed';

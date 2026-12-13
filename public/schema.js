@@ -547,13 +547,26 @@ export function keepApprovals(before, after) {
 // red; a parent link is red (step-children, a second marriage). `person.linked` remembers
 // what was filled this way, so it follows the name if the name is corrected later, and stops
 // once the enumerator has checked it or something else was written.
+const SAME_SURNAME = ['wife', 'husband', 'son', 'daughter', 'daughter-in-law', 'grandson', 'granddaughter', 'father', 'mother', 'brother'];
+// Last words that usually end a first name rather than give a family name: "Harish Chandra", "Kamla Devi".
+const NOT_SURNAMES = ['kumar', 'kumari', 'devi', 'chandra', 'chand', 'prasad', 'lal', 'nath', 'bai', 'begum', 'khatun', 'rani',
+  'कुमार', 'कुमारी', 'देवी', 'चंद्र', 'चन्द्र', 'चंद', 'चन्द', 'प्रसाद', 'लाल', 'नाथ', 'बाई', 'बेगम', 'खातून', 'रानी'];
+
+// Whether an answer is a name whose surname was taken from the head's (linkFamily), not heard.
+export const surnameAdded = (person, key) => person.linked?.[key]?.heard !== undefined && person.linked[key].value === person[key];
+
 export function linkFamily(persons) {
   const next = persons.map((p) => ({ ...p }));
   for (const p of next) {
     for (const [key, value] of Object.entries(p.linked || {})) {
       const checked = value.red && !hasBaselineReview(p, key);
       if (p[key] !== value.value || checked) continue;
-      delete p[key];
+      if (value.heard === undefined) delete p[key];
+      // A name given a surname goes back to the name as heard, unless the enumerator kept it.
+      else if (!isConfirmed(p, key)) {
+        p[key] = value.heard;
+        for (const [code, name] of Object.entries(value.shown)) p.shown = { ...p.shown, [code]: { ...p.shown?.[code], [key]: name } };
+      }
       if (value.red) setReview(p, key, false);
     }
     delete p.linked;
@@ -570,6 +583,28 @@ export function linkFamily(persons) {
   };
   const head = one(of('head'));
   if (!head) return next;
+  // A member who gave only a first name, and whose relation to the head usually shares the
+  // head's surname, gets the last word of the head's name. It is a suggestion, not a red mark:
+  // `linked.name.heard` keeps the name as heard, so the surname follows the head's name, and
+  // a name the family said with a surname, or the enumerator typed or kept, is never touched.
+  const words = (name) => String(name).trim().split(/\s+/);
+  const latin = (name) => /[a-z]/i.test(name);
+  const last = nameOf(head) && words(head.name).length > 1 ? words(head.name).at(-1) : null;
+  const surname = last && !NOT_SURNAMES.includes(last.toLowerCase()) ? last : null;
+  for (const p of next) {
+    const kin = SAME_SURNAME.includes(relation(p)) || (relation(p) === 'sister' && p.marital_status === 'never married');
+    if (!surname || !kin || !nameOf(p) || words(p.name).length > 1 || latin(p.name) !== latin(surname) || isConfirmed(p, 'name')) continue;
+    const shown = Object.fromEntries(Object.entries(p.shown || {}).filter(([, f]) => f.name).map(([code, f]) => [code, f.name]));
+    p.linked = { ...p.linked, name: { value: `${p.name.trim()} ${surname}`, heard: p.name, shown } };
+    p.name = p.linked.name.value;
+    // The name as the screen shows it takes the head's surname as the screen shows it, or the
+    // stored name shows instead.
+    for (const [code, name] of Object.entries(shown)) {
+      const theirs = head.shown?.[code]?.name;
+      const { name: gone, ...rest } = p.shown[code];
+      p.shown = { ...p.shown, [code]: theirs && words(theirs).length > 1 ? { ...rest, name: `${name} ${words(theirs).at(-1)}` } : rest };
+    }
+  }
   const spouse = one(next.filter((p) => ['wife', 'husband'].includes(relation(p))));
   if (spouse) {
     link(spouse, 'marital_status', 'currently married', false);

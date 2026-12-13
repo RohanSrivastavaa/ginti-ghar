@@ -125,6 +125,7 @@ const UI = {
   'w.clear': 'It was heard clearly',
   'w.agrees': 'It agrees with the other answers',
   'w.linked': 'Filled from the family’s relations, not from words that were said.',
+  'w.surname': 'Surname taken from the head of the family, not heard for this person.',
   'w.risk': 'Our model did not find it risky',
   // Why the learned check turned an answer red (markRisky in risk.js): the first line, then the reason.
   'r.risky': 'Our model thinks this answer may be wrong.',
