@@ -45,8 +45,10 @@ const PROVIDERS = [
 
 // What the main page imports before it can show anything.
 const PAGE_FILES = ['app.js', 'schema.js', 'i18n.js', 'demo.js', 'voiceprints.js', 'style.css', 'vendor/qrcode.mjs'];
-// The demo visit: the household in demo.js, a recording for each of its lines, and the two questions the phone asks aloud.
-const DEMO_FILES = ['demo.js', ...DEMO.map((line, i) => `demo-audio/${String(i + 1).padStart(2, '0')}.mp3`), 'ask-audio/start.mp3', 'ask-audio/others.mp3'];
+// The demo visit: the household in demo.js, a recording for each of its lines, and the questions
+// the phone asks aloud in Try it, as GUIDE_ASKS in app.js names them.
+const ASK_FILES = [...fs.readFileSync(path.join(root, 'public/app.js'), 'utf8').matchAll(/'(ask-audio\/[\w-]+\.mp3)'/g)].map((found) => found[1]);
+const DEMO_FILES = ['demo.js', ...DEMO.map((line, i) => `demo-audio/${String(i + 1).padStart(2, '0')}.mp3`), ...ASK_FILES];
 // The shortest demo recording, already in the repo: one line of Hindi.
 const SAMPLE_CLIP = 'demo-audio/07.mp3';
 // What `npm run models` fetches (scripts/fetch-models.mjs).

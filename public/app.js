@@ -1456,11 +1456,12 @@ function openShowcase() {
 // ---------- the phone asks, the visitor answers ----------
 
 // For someone trying the app alone on a copy with keys. The enumerator's part is played
-// from two recordings, each asking a few simple things at once, the way an enumerator
-// talks. The visitor answers aloud as the family, in as many breaths as they like, and
-// the sheet fills from what they say the usual way. The mic is off while a recording
-// plays, so only the answers are heard. It is a taste of a visit, not a whole one: what
-// the sheet still lacks stays on the To ask page.
+// from six recordings, each asking a few simple things at once, the way an enumerator
+// talks, and a last one that thanks the family. The visitor answers aloud as the family,
+// in as many breaths as they like, and the sheet fills from what they say the usual way.
+// The mic is off while a recording plays, so only the answers are heard. It is a taste of
+// a visit, not a whole one: what the sheet still lacks stays on the To ask page.
+// scripts/voice-asks.mjs voices these words, so a line changed here is voiced again there.
 const GUIDE_ASKS = [
   {
     file: 'ask-audio/start.mp3',
@@ -1472,6 +1473,33 @@ const GUIDE_ASKS = [
     file: 'ask-audio/others.mp3',
     words: 'ठीक है। अब बताइए, घर में और कौन-कौन रहता है? सबके नाम, उम्र, और मुखिया से उनका रिश्ता।',
     short: 'घर में और कौन-कौन: नाम, उम्र, रिश्ता',
+  },
+  {
+    file: 'ask-audio/study-work.mp3',
+    words: 'अच्छा। अब बाकी सब के बारे में: कौन कहाँ तक पढ़ा है, कौन अभी स्कूल या कॉलेज जाता है, और कौन क्या काम करता है?',
+    short: 'बाकी सबकी पढ़ाई और काम',
+  },
+  {
+    file: 'ask-audio/marriage.mp3',
+    words: 'घर में किस-किस की शादी हुई है? किसकी शादी किस उम्र में हुई थी, और उनके पति या पत्नी का नाम क्या है?',
+    short: 'किसकी शादी हुई, किस उम्र में, किससे',
+  },
+  {
+    file: 'ask-audio/birthplace.mp3',
+    words: 'सब लोग कहाँ पैदा हुए थे? कोई कहीं और से आकर यहाँ रहने लगा है, तो कहाँ से आया, क्यों आया, और यहाँ कितने साल से है?',
+    short: 'जन्म कहाँ हुआ, कहाँ से आए, कितने साल से यहाँ',
+  },
+  {
+    file: 'ask-audio/language.mp3',
+    words: 'घर में कौन सी भाषा बोलते हैं, और किसको कौन सी दूसरी भाषा आती है? और आख़िरी बात, क्या किसी को देखने, सुनने, बोलने या चलने में कोई दिक़्क़त है?',
+    short: 'भाषाएँ, और किसी को कोई दिक़्क़त',
+  },
+  // Said once the last answer has been read. It asks nothing, so Try it ends with it.
+  {
+    file: 'ask-audio/thanks.mp3',
+    words: 'बहुत धन्यवाद जी। आपने जो बताया, वो सब फ़ॉर्म में भर गया है।',
+    short: 'धन्यवाद',
+    last: true,
   },
 ];
 const GUIDE_SETTLE_MS = 1500; // the speaker needs about this long to settle once the microphone has opened
@@ -1531,6 +1559,7 @@ async function guideAsk() {
   render();
   await playSound(ask.file);
   if (state.guide !== guide) return; // stopped while the line was playing
+  if (ask.last) return guideAsk(); // a thanks waits for no answer: Try it stops here
   // Once said, the line joins the conversation, straight after the note of his name, so
   // that it and the answer reach Claude as one unbroken stretch.
   if (ask.enumerator && !state.enumerator) state.borrowedName = true;

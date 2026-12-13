@@ -167,7 +167,7 @@ test('A server that answers every path with the main page fails the files, the k
   assert.equal(code, 1);
   assert.match(stdout, /^✗ Main page loads, but not app\.js, schema\.js, i18n\.js, …$/m);
   assert.match(stdout, /^✗ Keys: \/api\/config gave an answer in the wrong shape$/m);
-  assert.match(stdout, /^✗ Demo visit: 25 of 25 files do not load/m);
+  assert.match(stdout, /^✗ Demo visit: (\d+) of \1 files do not load/m);
   assert.match(stdout, /^✗ Sample household: showcase\.js does not load, the app does not open it$/m);
   assert.match(stdout, /latest main/);
   assert.match(stdout, /^✗ Network: a wrong answer when timing the server$/m);
